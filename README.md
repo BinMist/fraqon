@@ -1,6 +1,8 @@
 # Fraqon
 
-跨平台截图工具。纯 Rust 原生实现，不使用 WebView，macOS 与 Windows 共用一套自绘 UI。
+截图工具。纯 Rust 原生实现，不使用 WebView，全部界面自绘。
+
+**V1 只发 macOS**；Windows 放进 V2，但代码分层保留（业务 crate 不出现 `cfg(target_os)`），V2 是补平台实现而非重写。
 
 ## 状态
 

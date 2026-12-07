@@ -1,28 +1,31 @@
 # Fraqon 项目规划
 
-跨平台截图工具 · 规划版本 v0.4 · 2026-12-07 · 目标：**跨平台 + 高性能**
+macOS 截图工具（跨平台架构）· 规划版本 v0.5 · 2026-12-07 · 目标：**V1 只发 macOS**
 
 ---
 
 ## 1. 定位
 
-**Fraqon** 是一个以「即时感」为第一指标的跨平台截图工具。纯 Rust 原生实现，不使用 WebView。v1 覆盖 **macOS 与 Windows**，两平台同一套 UI 代码。
+**Fraqon** 是一个以「即时感」为第一指标的截图工具。纯 Rust 原生实现，不使用 WebView。
+
+**V1 只发 macOS。** Windows 挪到 V2，但代码分层不为「暂时单平台」而塌掉：业务 crate 里仍然不出现 `cfg(target_os)`，平台差异只存在于 `*-mac` 与 `fraqon-platform` 内部。这样 V2 是补一个 `fraqon-capture-win` 加打包，而不是重写。
 
 三条可量化的硬指标，其他一切让位于它们：
 
 | 指标 | 目标 | 说明 |
 |---|---|---|
-| F1 到覆盖层可交互 | ≤ 80 ms（p95，两平台） | macOS 预热窗口实测 25.9 ms，Windows 待测 |
+| F1 到覆盖层可交互 | ≤ 80 ms（p95） | 空窗口 25.9 ms；带 Skia 全屏绘制 p95 53–78 ms |
 | 空闲常驻内存 | ≤ 80 MB | 含一次未压缩屏幕缓冲 |
-| 安装包 | ≤ 25 MB（两平台） | 不含可选 OCR 模型 |
+| 安装包 | ≤ 25 MB | 不含可选 OCR 模型 |
 
-**范围**：目标是吸收 SnipLite 与 Tendedero 的功能并集，同时覆盖 macOS 与 Windows。功能清单、来源、优先级与逐项工期见 [`FEATURES.md`](FEATURES.md)，这里只记结论：
+**范围**：目标是吸收 SnipLite 与 Tendedero 的功能并集，**先在 macOS 上做完**。功能清单、来源、优先级与逐项工期见 [`FEATURES.md`](FEATURES.md)，这里只记结论：
 
-- 全集约 **240 人日**，单人加缓冲后 **14–16 个月**
+- 功能全集约 **240 人日**（含双平台），单人加缓冲后 **14–16 个月**
+- **只做 macOS 并不显著缩短工期**：Windows 专项（第二套捕获、双平台打包、IME 复验）大约省 10–15 人日，真正省掉的是联调与验证负担——不用两套捕获同时对齐、不用两块屏幕切着调 UI
 - 分四阶段：**P0 核心闭环**（约 6 个月）→ **P1 增强** → **P2 生态与检索**
 - 首个可发布版建议收敛在「区域截图 + 标注 + 贴图 + 本地 OCR + 二维码」，滚动截图与录屏放入 P1
 
-**不做**：云同步、协作、移动端、Linux。
+**不做**：V1 不做 Windows；两类都不做云同步、协作、移动端、Linux。
 
 ---
 
@@ -34,7 +37,7 @@
 | 窗口 / 事件 / 热键 / 托盘 | `winit` + `global-hotkey` + `tray-icon` | 三平台一致，IME 事件原生支持 |
 | 渲染 | `skia-safe` | GPU 加速、文字与阴影质量最优、跨平台视觉一致 |
 | 捕获（macOS） | `ScreenCaptureKit`（`objc2`） | 低延迟、支持单窗口 |
-| 捕获（Windows） | `Windows.Graphics.Capture`（`windows` crate） | 现代 API，支持 D3D11 纹理直出 |
+| 捕获（Windows） | `Windows.Graphics.Capture`（`windows` crate） | **V2**，抽象 trait 先留好位置 |
 | 编码 | `zune-png` / `image-webp` | SIMD |
 | 设置 | `toml` + `serde` | 用户可读可改 |
 | OCR（M5 可选） | `ort` + PP-OCR | 独立评估，不进 v1 承诺 |
@@ -64,12 +67,14 @@ fraqon-app        组装、生命周期、事件分发
    ├── fraqon-pin       贴图窗口
    ├── fraqon-capture   捕获抽象 trait
    │     ├── fraqon-capture-mac   ScreenCaptureKit
-   │     └── fraqon-capture-win   Windows.Graphics.Capture
+   │     └── fraqon-capture-win   Windows.Graphics.Capture（V2，当前编译为空 crate）
    ├── fraqon-platform  热键、托盘、剪贴板、权限、自启
    └── fraqon-core      纯逻辑，零平台依赖，100% 单测
 ```
 
 铁律：**业务 crate 里不出现 `cfg(target_os)`**。平台差异只允许存在于 `*-mac` / `*-win` 和 `fraqon-platform` 内部，对外用 trait 抹平。
+
+这条在 V1 只做 macOS 之后**不放松**。它是 V2 的唯一保险：一旦为了「反正只跑 macOS」而在业务层写平台判断，Windows 移植就会从「补一个 crate」变成「翻遍每个 crate」。
 
 ### 3.2 窗口模型
 
@@ -108,7 +113,7 @@ fraqon-app        组装、生命周期、事件分发
 
 | 阶段 | 指标 | 当前 |
 |---|---|---|
-| 预热窗口唤醒 → 首帧 | ≤ 80 ms | macOS 25.9 ms ✅ / Windows 待测 |
+| 预热窗口唤醒 → 首帧 | ≤ 80 ms | 空窗口 25.9 ms、全屏 Skia p95 53–78 ms ⚠️ |
 | 抓帧 → 可显示 | ≤ 40 ms | 待测 |
 | 选区松手 → 剪贴板 | ≤ 50 ms | 待测 |
 | 空闲常驻内存 | ≤ 80 MB | 待测 |
@@ -119,7 +124,7 @@ fraqon-app        组装、生命周期、事件分发
 
 ## 5. 里程碑
 
-每个里程碑都要在 **macOS 与 Windows 上同时验收**，不允许"先做完 Mac 再移植"。
+每个里程碑只在 **macOS 上验收**。原「双平台同时验收」的规则随 V1 范围收敛作废，Windows 相关项统一挪到 V2。
 
 ### M0 · 骨架与三个技术验证（进行中）
 
@@ -127,7 +132,7 @@ fraqon-app        组装、生命周期、事件分发
 |---|---|---|
 | 预热窗口唤醒延迟 | 隐藏态 `show + 首绘` ≤ 80 ms | ✅ macOS 25.9 ms（空窗口） |
 | Skia 真实首帧 | 全屏覆盖层 `show → present` ≤ 80 ms（p95） | ⚠️ macOS p95 53–78 ms，达标但余量仅 1.7 ms；M1 需评估 Metal 后端 |
-| 中文输入法在自绘文本框 | `winit` IME 事件 + 候选窗定位正确 | ⏳ 决定自绘还是退回 Slint |
+| 中文输入法在自绘文本框 | macOS `winit` IME 事件 + 候选窗定位正确 | ⏳ 决定自绘还是退回 Slint（V1 只验 macOS，风险减半） |
 | ScreenCaptureKit 抓帧 | 抓一帧到可显示 ≤ 40 ms，含权限两条路径 | ⏳ |
 
 已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-overlay` 覆盖层渲染器（Skia 零拷贝绘制到呈现缓冲）、`fraqon-app` 首帧探针；27 个单测全绿，`clippy -D warnings` 与 `cargo fmt --check` 通过，CI 覆盖 macOS 与 Windows。数值见 [`BENCH.md`](BENCH.md)。
@@ -136,7 +141,7 @@ fraqon-app        组装、生命周期、事件分发
 
 选区与捕获（多屏、HiDPI、窗口/元素吸附、放大镜取色）、标注七件套与可重编辑文本、自绘控件库与工具栏、设置页、贴图窗口全套、输出与命名、本地 OCR 与二维码、热键托盘自启、双平台打包签名。
 
-验收：混合缩放多屏下选区误差 ≤ 1 物理像素；连续 200 次标注操作内存无增长；撤销 100 步与初始像素一致；两平台唤醒延迟均 ≤ 80 ms。
+验收：混合缩放多屏下选区误差 ≤ 1 物理像素；连续 200 次标注操作内存无增长；撤销 100 步与初始像素一致；唤醒延迟 ≤ 80 ms（p95）。
 
 ### P1 · 增强（约 3 个月，59 人日）
 
@@ -155,8 +160,8 @@ fraqon-app        组装、生命周期、事件分发
 | 风险 | 影响 | 对策 |
 |---|---|---|
 | 自绘控件工作量被低估 | 里程碑全线延期 | 控件全部数据驱动、先做四种基础控件（按钮/开关/下拉/滑块），其余临时用它们拼 |
-| `winit` IME 在 Windows 上行为差异 | 文本工具不可用 | M0 两平台各测一遍，不留到 M2 |
-| 两套捕获实现延迟不一致 | 体验割裂 | 抽象层定义统一的"取一帧"语义，各自适配，不用公共封装硬套 |
+| 单平台目标让架构悄悄腐化 | V2 移植变成重写 | 业务 crate 禁止 `cfg(target_os)`；CI 保留 Windows 编译任务（只编译不运行），守住分层 |
+| Windows 恢复时才发现 API 假设错 | V2 返工 | 与平台相关的假设（坐标系、权限、剪贴板、热键）一律写在 trait 契约里并加注释说明 Windows 语义 |
 | macOS TCC 权限每次重装失效 | 用户以为坏了 | Developer ID 签名 + 公证；应用内检测权限状态并引导 |
 | 多屏不同缩放坐标错位 | 最致命 | 四空间 newtype + 每屏独立窗口 + 像素级回归用例 |
 | Skia 包体积超预算 | 25 MB 目标失守 | 关闭 PDF/SVG 特性，按需裁剪字体 |
@@ -169,9 +174,10 @@ fraqon-app        组装、生命周期、事件分发
 
 ## 7. 待定
 
-1. **Windows 是否首发同步**：架构上已按双平台设计，但 M1–M2 的实现顺序建议 macOS 先行，Windows 紧随其后各跟一个里程碑。
-2. **签名证书**：macOS 需 Developer ID；Windows 想免 SmartScreen 警告需要 OV/EV 证书，成本较高，可先用未签名 + 说明。
-3. **设置页是否纯自绘**：当前定为自绘（跨平台一套代码）。若 M4 前发现工期吃紧，可临时降级为"平台原生设置窗"，但会引入两份 UI。
+1. **macOS 最低系统版本**：`ScreenCaptureKit` 要求 macOS 12.3+，`SCScreenshotManager` 要求 14+。当前倾向最低 13，用 `SCStream` 单帧抓取；是否抬到 14 换取更简单的 API 需在 M0 抓帧验证时定。
+2. **V2 的触发条件**：V1 在 macOS 上把 P0 做得够稳（连续两周无阻断缺陷）之后再开 Windows，不设固定时间点。
+3. **签名证书**：macOS 需 Developer ID + 公证，这是 TCC 权限持久化的前提，属于 V1 阻塞项；Windows 证书随 V2。
+4. **设置页是否纯自绘**：当前定为自绘。单平台之后「原生设置窗」的诱惑变大了，但仍不建议——一旦设置页用 AppKit，自绘控件库就永远建不起来，而控件库是 P0 里 15 人日的硬投入。
 
 ---
 
@@ -182,5 +188,5 @@ fraqon-app        组装、生命周期、事件分发
 | Rust | 1.99.1，edition 2024 ✅ |
 | skia-safe | 0.158，首次编译 27 s ✅ |
 | macOS | 26.6.2，内置屏 3024×1964 @2x |
-| Windows | 需真实机器或虚拟机，用于捕获与 IME 验证 |
+| Windows | V1 不验证；CI 只编译，V2 前需真机 |
 | git | ✅ 已初始化 |
