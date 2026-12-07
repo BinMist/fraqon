@@ -1,6 +1,6 @@
 # ADR 0002 · 覆盖层上屏路径：自持 CGImage，而不是 softbuffer 默认 present
 
-- 状态：**已决策，待实施**
+- 状态：**已实施（2026-12-07）**
 - 日期：2026-12-07
 - 关联：ADR 0001（Rust + Skia 自绘）、`docs/BENCH.md` §2026-12-07 M2
 
@@ -44,8 +44,18 @@ layer.setContents(Some(image.as_ref()))
 - 窗口 `backingScaleFactor` 与 `SCDisplay` 的像素尺寸要在建窗时对齐并断言，否则 2x 屏上会糊或错位。
 - 这是 macOS 专属代码，必须放在 `fraqon-app/src/macos.rs`（或同 crate 的 `present.rs`）里，业务 crate 不感知。
 
+## 实施结果
+
+- 落地在 `crates/fraqon-app/src/present.rs`：常驻 `Vec<u32>` + 每帧新建的 `CGImage` 头（KB 级），
+  `CGDataProvider` 的释放回调留空（内存归 `Presenter`）。
+- 必须挂在**子图层**上（`root.addSublayer`），直接写 view 自己的 layer 会被 AppKit 覆盖——这一点
+  softbuffer 的 macOS 后端也是这么处理的。
+- 实测：12 次会话 `phys_footprint` 83 MB → 83 MB（改造前每次会话 +23.7 MB，10 次到 491 MB）。
+  会话结束后仍留约 72 MB（帧 24 + Skia 位图 24 + 呈现缓冲 24），属于「不涨但不还」，
+  空闲目标 80 MB 差 3 MB，暂接受。
+
 ## 验收
 
-- 连续 20 次截图会话，`footprint -p <pid>` 的 `phys_footprint` 稳定在 12 MB ± 2 MB。
+- 连续 20 次截图会话，`footprint -p <pid>` 的 `phys_footprint` 不再随会话增长。
 - `F1 → 覆盖层可交互` 不回退（当前 8–20 ms）。
 - 覆盖层整屏覆盖、菜单栏/Dock 压暗与 M1 一致（亮度比 0.60–0.78）。

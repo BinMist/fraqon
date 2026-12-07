@@ -1,0 +1,187 @@
+//! 覆盖层上屏：自持像素缓冲 + 自持 `CGImage`，直接挂到 `CALayer.contents`。
+//!
+//! 为什么不用 `softbuffer`（见 `docs/adr/0002-overlay-present-path.md`）：
+//! 它的 macOS 后端每次 `present()` 都 `vec![0; w*h]` 新分配一整屏，再通过
+//! `CGDataProvider` 挂到图层上。实测每次会话进程 `phys_footprint` 永久 +23.7 MB
+//! （3024×1964 一整屏），十次会话线性涨到 491 MB，常驻托盘应用扛不住。
+//!
+//! 这里的做法是：
+//! 1. 像素缓冲只分配一次，随窗口尺寸重建；
+//! 2. `CGDataProvider` 直接引用这块缓冲，释放回调留空——内存归 `Presenter` 管；
+//! 3. 每帧新建的只是 `CGImage` 头部（KB 级），图层 retains 它，旧的自然释放。
+//!
+//! 注意：像素写入与 `present()` 必须在同一线程顺序执行（这里都在主线程的
+//! `RedrawRequested` 里），否则 Core Animation 可能合成到半帧。
+
+#![cfg(target_os = "macos")]
+
+use std::ffi::c_void;
+
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_core_graphics::{
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo, CGImageComponentInfo, CGImagePixelFormatInfo,
+};
+use objc2_quartz_core::{CALayer, CATransaction};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
+
+/// 一块常驻像素缓冲 + 挂到图层上的能力。
+pub(crate) struct Presenter {
+    /// 挂在窗口根图层下的子图层。不直接写 view 自己的 layer：
+    /// view-controlled layer 的 contents 由 AppKit 管，写进去会被覆盖（softbuffer 也这么做）。
+    layer: Retained<CALayer>,
+    root: Retained<CALayer>,
+    width: u32,
+    height: u32,
+    /// BGRA8888（小端内存即 BGRX），与 Skia 的 `ColorType::BGRA8888` 对齐。
+    buffer: Vec<u32>,
+    /// 底图与像素尺寸的比值（Retina 上是 2.0），`contentsScale` 用它。
+    contents_scale: f64,
+}
+
+// SAFETY: `CALayer` 只在主线程使用；`Presenter` 由 App 独占持有，
+// 不会跨线程移动（App 本身活在事件循环主线程上）。
+unsafe impl Send for Presenter {}
+
+impl Presenter {
+    /// 绑定窗口的图层。`winit` 的 macOS 窗口是 layer-backed 的，取 view 的 layer 即可。
+    pub(crate) fn new(
+        window: &Window,
+        width: u32,
+        height: u32,
+        contents_scale: f64,
+    ) -> Option<Self> {
+        let root = window_layer(window)?;
+        let layer = CALayer::new();
+        layer.setAnchorPoint(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        layer.setGeometryFlipped(true);
+        layer.setContentsScale(contents_scale);
+        layer.setFrame(root.bounds());
+        root.addSublayer(&layer);
+        Some(Self {
+            layer,
+            root,
+            width,
+            height,
+            buffer: vec![0; (width as usize) * (height as usize)],
+            contents_scale,
+        })
+    }
+
+    /// 尺寸变了就重建缓冲（少见，只在窗口重排时发生）。
+    pub(crate) fn resize(&mut self, width: u32, height: u32, contents_scale: f64) {
+        if width == self.width && height == self.height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.contents_scale = contents_scale;
+        self.buffer = vec![0; (width as usize) * (height as usize)];
+        self.layer.setContentsScale(contents_scale);
+        self.layer.setFrame(self.root.bounds());
+    }
+
+    pub(crate) fn buffer_mut(&mut self) -> &mut [u32] {
+        &mut self.buffer
+    }
+
+    /// 把当前缓冲提交给图层。
+    pub(crate) fn present(&self) {
+        let len = self.buffer.len() * std::mem::size_of::<u32>();
+        // SAFETY: 缓冲在 `Presenter` 生命周期内恒定且不移动（Vec 只在 resize 时换，
+        // resize 会重建 CGImage）；释放回调留空，因为内存由我们自己持有。
+        let provider = unsafe {
+            CGDataProvider::with_data(
+                std::ptr::null_mut(),
+                self.buffer.as_ptr().cast::<c_void>(),
+                len,
+                None,
+            )
+        };
+        let Some(provider) = provider else {
+            tracing::error!("CGDataProvider 创建失败");
+            return;
+        };
+
+        let Some(space) = CGColorSpace::new_device_rgb() else {
+            return;
+        };
+
+        // BGRA8888（小端序内存里是 B,G,R,X）+ premultiplied first，
+        // 和 softbuffer 之前用的位图信息一致，颜色不会翻转。
+        let bitmap_info = CGBitmapInfo(
+            CGImageAlphaInfo::NoneSkipFirst.0
+                | CGImageComponentInfo::Integer.0
+                | CGImageByteOrderInfo::Order32Little.0
+                | CGImagePixelFormatInfo::Packed.0,
+        );
+
+        // SAFETY: provider 指向的缓冲在本次提交期间有效；`CGImage::new` 会 retain provider。
+        let image = unsafe {
+            CGImage::new(
+                self.width as usize,
+                self.height as usize,
+                8,
+                32,
+                self.width as usize * 4,
+                Some(&space),
+                bitmap_info,
+                Some(&provider),
+                std::ptr::null(),
+                false,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        };
+        let Some(image) = image else {
+            tracing::error!("CGImage 创建失败");
+            return;
+        };
+
+        // 图层默认带 0.25 s 的 contents 淡入动画，必须关掉，否则覆盖层会「闪一下」。
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: CGImage 是 CALayer.contents 的合法类型；图层会 retain 它，
+        // 这里交出去的引用只需要在这次调用期间有效。
+        unsafe {
+            let obj: &objc2::runtime::AnyObject = objc2_core_foundation::CFRetained::as_ptr(&image)
+                .cast::<objc2::runtime::AnyObject>()
+                .as_ref();
+            self.layer.setContents(Some(obj));
+        }
+        CATransaction::commit();
+    }
+
+    /// 收尾：把图层内容清掉，别让已经销毁的窗口留一张整屏图。
+    pub(crate) fn clear(&self) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: contents 只是对象引用，传 None 即清空。
+        unsafe { self.layer.setContents(None) };
+        CATransaction::commit();
+    }
+}
+
+fn window_layer(window: &Window) -> Option<Retained<CALayer>> {
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    let _mtm = MainThreadMarker::new()?;
+    // SAFETY: ns_view 由 winit 提供，窗口在本调用期间存活；AppKit 调用都在主线程。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>();
+        view.setWantsLayer(true);
+        let layer = view.layer();
+        match layer.as_ref() {
+            Some(layer) => tracing::info!(
+                "图层就绪 {:?}，opaque={}",
+                layer.bounds().size,
+                layer.isOpaque()
+            ),
+            None => tracing::error!("view.layer() 为 None，覆盖层无法上屏"),
+        }
+        layer
+    }
+}

@@ -14,6 +14,7 @@ fraqon-overlay.workspace = true
 fraqon-platform.workspace = true
 fraqon-ui.workspace = true
 skia-safe = "0.158"
+# softbuffer 只留给非 macOS 目标；macOS 上屏改走 present.rs（ADR 0002）。
 softbuffer = "0.4"
 
 winit = "0.30"
@@ -27,6 +28,9 @@ workspace = true
 # 覆盖层要压过菜单栏，winit 的 WindowLevel 只到 NSFloatingWindowLevel，
 # 够不到 NSStatusWindowLevel，只能直接拿 NSWindow 改。
 objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSResponder", "NSApplication", "NSGraphics"] }
 
 # 托盘与菜单：系统原生控件，比手写 NSStatusItem 省事且行为正确。

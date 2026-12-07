@@ -8,6 +8,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod present;
 mod tray;
 #[cfg(target_os = "macos")]
 use macos::{AppEvent, MenuAction};

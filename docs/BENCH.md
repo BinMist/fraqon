@@ -131,3 +131,14 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 
 1. **`SCScreenshotManager` 每次新建 `SCContentFilter` + `SCStreamConfiguration` 是固定成本大头**（帧到达 200 ms → 126 ms）。已按「显示器 + 选区」做 `filter/config` 单飞缓存（`MacCapture::cache`），命中后 `timing.filter` ≈ 0。
 2. **softbuffer 的 macOS 后端每次 `present()` 都新分配一整屏像素缓冲**（`src/backends/cg.rs`：`vec![0; w*h]` → `Box::into_raw` → `CGDataProvider::with_data`），交给 `CALayer.contents`。实测每完成一次截图会话 `phys_footprint` 稳定 +23.7 MB（正好 3024×1964×4），连按 R 重抓每次也 +23.7 MB，10 次会话线性涨到 491 MB。这是常驻进程里必须解掉的问题，`purge_all_caches` / `malloc_zone_pressure_relief` 都无效（不是 Skia 缓存、也不是 malloc 碎片）。修法见 `docs/adr/0002-overlay-present-path.md`。
+
+### 上屏路径改造（ADR 0002）实测
+
+| 项 | 改造前 | 改造后 |
+|---|---|---|
+| 会话后 `phys_footprint` | 219 → 491 MB（每次 +23.7 MB，线性） | 83 → 83 MB（12 次会话不涨） |
+| 冷启空闲 `phys_footprint` | 11 MB | 12 MB |
+| F1 → 可交互 | 8–20 ms | 9–20 ms（无回退） |
+
+会话结束后仍留约 72 MB（整屏帧 + Skia 位图 + 呈现缓冲各 24 MB），不涨也不再还，
+空闲目标 80 MB 差 3 MB。再往下压要么复用缓冲（收益小），要么等 Metal 后端。

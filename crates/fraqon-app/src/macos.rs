@@ -10,10 +10,10 @@
 //! 2. 覆盖层窗口必须等帧就绪再 `set_visible(true)`，否则截到的是自己。
 //! 3. 覆盖层不进原生全屏，用 `NSWindow` 提到 `NSStatusWindowLevel + 1` 再铺满整屏。
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::present::Presenter;
 use fraqon_capture::{Frame, RectInPixels};
 use fraqon_core::geometry::{Logical, Point};
 use fraqon_core::selection::SelectionMachine;
@@ -27,8 +27,6 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Window, WindowLevel};
-
-type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
 /// 托盘菜单动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +61,7 @@ pub(crate) fn run() {
 
 struct App {
     window: Option<Arc<Window>>,
-    surface: Option<Surface>,
+    presenter: Option<Presenter>,
     renderer: Option<OverlayRenderer>,
     scene: OverlayScene,
     selection: SelectionMachine,
@@ -85,7 +83,7 @@ impl App {
     fn new(proxy: EventLoopProxy<AppEvent>) -> Self {
         Self {
             window: None,
-            surface: None,
+            presenter: None,
             renderer: None,
             scene: OverlayScene {
                 theme: Theme::DARK,
@@ -175,18 +173,12 @@ impl App {
         window.set_cursor(CursorIcon::Crosshair);
         cover_screen(&window);
 
-        let context = softbuffer::Context::new(window.clone()).expect("softbuffer context");
-        let mut surface =
-            softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface");
-        surface
-            .resize(
-                NonZeroU32::new(size.width).expect("width"),
-                NonZeroU32::new(size.height).expect("height"),
-            )
-            .expect("resize");
-
+        let presenter = Presenter::new(&window, size.width, size.height, self.scale);
+        if presenter.is_none() {
+            tracing::error!("取窗口图层失败，覆盖层可能无法上屏");
+        }
         self.renderer = Some(OverlayRenderer::new(size.width, size.height));
-        self.surface = Some(surface);
+        self.presenter = presenter;
         self.selection.cancel();
         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
         self.scene.backdrop = None;
@@ -201,8 +193,11 @@ impl App {
         if let Some(window) = self.window.as_ref() {
             window.set_visible(false);
         }
+        if let Some(presenter) = self.presenter.as_ref() {
+            presenter.clear();
+        }
+        self.presenter = None;
         self.window = None;
-        self.surface = None;
         self.renderer = None;
         self.frame = None;
         self.scene.backdrop = None;
@@ -259,9 +254,13 @@ impl App {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_backdrop(self.scene.backdrop.as_ref());
                 }
+                if std::env::var("FRAQON_DUMP_FRAME").is_ok() {
+                    let _ = save_png("/tmp/fraqon-frame.png", &frame);
+                }
                 self.frame = Some(frame);
                 if let Some(window) = self.window.as_ref() {
                     window.set_visible(true);
+                    tracing::info!("窗口上屏 visible={:?}", window.is_visible());
                 }
                 self.redraw();
             }
@@ -279,13 +278,12 @@ impl App {
     }
 
     fn paint(&mut self) {
-        let (Some(surface), Some(renderer)) = (self.surface.as_mut(), self.renderer.as_ref())
+        let (Some(presenter), Some(renderer)) = (self.presenter.as_mut(), self.renderer.as_ref())
         else {
             return;
         };
-        let mut buffer = surface.buffer_mut().expect("buffer");
-        renderer.draw_into(&mut buffer, &self.scene);
-        buffer.present().expect("present");
+        renderer.draw_into(presenter.buffer_mut(), &self.scene);
+        presenter.present();
 
         // 首帧可交互 = 蒙版已经上屏、用户能开始拉框，不等抓帧。
         if !self.interactive_logged {
@@ -361,11 +359,8 @@ impl ApplicationHandler<AppEvent> for App {
         match event {
             WindowEvent::Resized(size) => {
                 self.size = size;
-                if let Some(surface) = self.surface.as_mut() {
-                    let _ = surface.resize(
-                        NonZeroU32::new(size.width.max(1)).expect("width"),
-                        NonZeroU32::new(size.height.max(1)).expect("height"),
-                    );
+                if let Some(presenter) = self.presenter.as_mut() {
+                    presenter.resize(size.width.max(1), size.height.max(1), self.scale);
                 }
                 self.renderer = Some(OverlayRenderer::new(size.width, size.height));
                 if let (Some(backdrop), Some(renderer)) =
