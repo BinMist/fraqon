@@ -1,16 +1,22 @@
-//! M0 探针：验证「预热窗口的唤醒延迟」。
+//! M0 探针：Skia 真实首帧。
 //!
-//! 启动时创建覆盖层窗口但保持隐藏（预热态），然后模拟按下 F1 的唤醒路径：
-//! `set_visible(true)` + `request_redraw()`，测量到首帧绘制的耗时。
-//! 目标：≤ 80 ms。按 Esc 退出。
+//! 测量「按下 F1」到「覆盖层像素真正上屏」的完整耗时，分三段：
+//! 唤醒 → 光栅绘制 → 拷贝与呈现。窗口、渲染器与全屏缓冲都在计时前预热，
+//! 模拟常驻状态；每轮隐藏 300 ms 后再唤醒，取 `FRAQON_SAMPLES` 轮后自动退出。
 
-use std::time::Instant;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use tao::dpi::LogicalSize;
-use tao::event::{ElementState, Event, WindowEvent};
+use fraqon_overlay::{OverlayRenderer, OverlayScene};
+use fraqon_ui::Theme;
+use tao::event::{ElementState, Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
 use tao::keyboard::Key;
 use tao::window::WindowBuilder;
+
+/// 两轮之间的隐藏时长，模拟两次截图之间的空闲。
+const GAP: Duration = Duration::from_millis(300);
 
 fn main() {
     tracing_subscriber::fmt()
@@ -20,67 +26,106 @@ fn main() {
         )
         .init();
 
-    tracing::info!(
-        "默认热键 {} · 捕获后端显示器数 {}",
-        fraqon_platform::Hotkey::default().label(),
-        fraqon_capture::backend::create().display_count()
-    );
+    let samples: usize = std::env::var("FRAQON_SAMPLES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+        .max(1);
 
     let boot = Instant::now();
     let event_loop = EventLoop::new();
+    let monitor = event_loop
+        .primary_monitor()
+        .or_else(|| event_loop.available_monitors().next())
+        .expect("no monitor available");
+    let size = monitor.size();
+    let position = monitor.position();
+    tracing::info!(
+        "显示器 {:?} @{}x · 默认热键 {}",
+        size,
+        monitor.scale_factor(),
+        fraqon_platform::Hotkey::default().label()
+    );
 
-    // 预热：窗口创建后不显示，常驻在内存里。
-    let window = WindowBuilder::new()
-        .with_title("Fraqon")
-        .with_inner_size(LogicalSize::new(560.0, 320.0))
-        .with_decorations(false)
-        .with_resizable(false)
-        .with_always_on_top(true)
-        .with_transparent(true)
-        .with_visible(false)
-        .build(&event_loop)
-        .expect("failed to create overlay window");
+    let window = Rc::new(
+        WindowBuilder::new()
+            .with_title("Fraqon 覆盖层探针")
+            .with_inner_size(size)
+            .with_position(position)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_always_on_top(true)
+            .with_visible(false)
+            .build(&event_loop)
+            .expect("failed to create overlay window"),
+    );
 
-    tracing::info!("窗口创建完成，预热耗时 {:?}", boot.elapsed());
+    let context = softbuffer::Context::new(window.clone()).expect("softbuffer context");
+    let mut surface =
+        softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface");
+    surface
+        .resize(
+            NonZeroU32::new(size.width).expect("width"),
+            NonZeroU32::new(size.height).expect("height"),
+        )
+        .expect("resize");
 
-    if let Some(monitor) = window.current_monitor() {
-        tracing::info!(
-            "显示器：{} · 物理 {:?} · 缩放因子 {}",
-            monitor.name().as_deref().unwrap_or("<unknown>"),
-            monitor.size(),
-            monitor.scale_factor()
-        );
+    // 预热：渲染器、Skia 光栅表面与软缓冲全屏表面都在计时前就绪。
+    let renderer = OverlayRenderer::new(size.width, size.height);
+    let scene = OverlayScene::sample(size.width, size.height, Theme::DARK);
+    {
+        let mut buffer = surface.buffer_mut().expect("buffer");
+        renderer.draw_into(&mut buffer, &scene);
+        buffer.present().expect("present");
     }
+    tracing::info!("预热完成：{:?}", boot.elapsed());
 
+    let mut done = 0usize;
     let mut wakeup: Option<Instant> = None;
-    let mut reported = false;
-    let mut shown = false;
+    let mut deadline: Option<Instant> = None;
+    let mut totals: Vec<f64> = Vec::with_capacity(samples);
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
         match event {
-            // 模拟按下 F1：预热态窗口第一次显示的时刻就是唤醒起点。
-            Event::NewEvents(tao::event::StartCause::Init) if !shown => {
-                shown = true;
+            Event::NewEvents(StartCause::Init) => {
                 wakeup = Some(Instant::now());
                 window.set_visible(true);
                 window.request_redraw();
             }
-            // tao 把重绘事件放在顶层，而不是 WindowEvent 里。
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                deadline = None;
+                wakeup = Some(Instant::now());
+                window.set_visible(true);
+                window.request_redraw();
+            }
             Event::RedrawRequested(_) => {
-                if let Some(t) = wakeup
-                    && !reported
-                {
-                    reported = true;
-                    let cost = t.elapsed();
-                    let verdict = if cost.as_millis() <= 80 {
-                        "PASS"
-                    } else {
-                        "FAIL"
-                    };
-                    tracing::info!("唤醒到首帧：{cost:?} [{verdict}]，目标 ≤ 80ms");
+                let start = Instant::now();
+                let mut buffer = surface.buffer_mut().expect("buffer");
+                renderer.draw_into(&mut buffer, &scene);
+                let raster = start.elapsed();
+                buffer.present().expect("present");
+                let presented = start.elapsed();
+
+                if let Some(t) = wakeup.take() {
+                    let total = t.elapsed();
+                    let ms = total.as_secs_f64() * 1e3;
+                    totals.push(ms);
+                    done += 1;
+                    let wake_cost = (total - presented).as_secs_f64() * 1e3;
+                    tracing::info!(
+                        "#{done} 唤醒→上屏 {ms:.1}ms · 其中等待 {wake_cost:.1}ms · 光栅 {:.1}ms · 呈现 {:.1}ms",
+                        raster.as_secs_f64() * 1e3,
+                        (presented - raster).as_secs_f64() * 1e3,
+                    );
                 }
+
+                if done >= samples {
+                    report(&mut totals);
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                window.set_visible(false);
+                deadline = Some(Instant::now() + GAP);
             }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::KeyboardInput { event, .. } => {
@@ -88,13 +133,33 @@ fn main() {
                         && event.logical_key == Key::Escape
                     {
                         *control_flow = ControlFlow::Exit;
+                        return;
                     }
                 }
-                WindowEvent::CloseRequested => *control_flow = ControlFlow::Exit,
+                WindowEvent::CloseRequested => {
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 _ => {}
             },
-            Event::LoopDestroyed => tracing::info!("退出"),
             _ => {}
         }
+
+        *control_flow = match deadline {
+            Some(t) => ControlFlow::WaitUntil(t),
+            None => ControlFlow::Wait,
+        };
     });
+}
+
+/// 输出中位数与 p95，并按 80 ms 阈值给结论。
+fn report(totals: &mut [f64]) {
+    totals.sort_by(f64::total_cmp);
+    let n = totals.len();
+    let median = totals[n / 2];
+    let p95 = totals[((n as f64 * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(n - 1)];
+    let verdict = if p95 <= 80.0 { "PASS" } else { "FAIL" };
+    tracing::info!("样本 {n} · 中位 {median:.1}ms · p95 {p95:.1}ms · 目标 ≤80ms → {verdict}");
 }

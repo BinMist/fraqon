@@ -9,6 +9,7 @@ rust-version.workspace = true
 fraqon-core.workspace = true
 fraqon-capture.workspace = true
 fraqon-ui.workspace = true
+skia-safe = "0.158"
 
 [lints]
 workspace = true

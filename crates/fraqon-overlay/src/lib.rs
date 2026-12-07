@@ -12,3 +12,7 @@
 
 #[derive(Debug, Default)]
 pub struct Overlay;
+
+pub mod renderer;
+
+pub use renderer::{OverlayRenderer, OverlayScene};

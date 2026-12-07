@@ -8,8 +8,10 @@ rust-version.workspace = true
 [dependencies]
 fraqon-capture.workspace = true
 fraqon-core.workspace = true
+fraqon-overlay.workspace = true
 fraqon-platform.workspace = true
 fraqon-ui.workspace = true
+softbuffer = "0.4"
 
 tao = "0.34"
 tracing.workspace = true

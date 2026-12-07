@@ -125,11 +125,12 @@ fraqon-app        组装、生命周期、事件分发
 
 | 验证项 | 通过标准 | 状态 |
 |---|---|---|
-| 预热窗口唤醒延迟 | 隐藏态 `show + 首绘` ≤ 80 ms | ✅ macOS 25.9 ms |
+| 预热窗口唤醒延迟 | 隐藏态 `show + 首绘` ≤ 80 ms | ✅ macOS 25.9 ms（空窗口） |
+| Skia 真实首帧 | 全屏覆盖层 `show → present` ≤ 80 ms（p95） | ⚠️ macOS p95 53–78 ms，达标但余量仅 1.7 ms；M1 需评估 Metal 后端 |
 | 中文输入法在自绘文本框 | `winit` IME 事件 + 候选窗定位正确 | ⏳ 决定自绘还是退回 Slint |
 | ScreenCaptureKit 抓帧 | 抓一帧到可显示 ≤ 40 ms，含权限两条路径 | ⏳ |
 
-已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-app` 唤醒延迟探针；24 个单测全绿，CI 覆盖 macOS 与 Windows。
+已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-overlay` 覆盖层渲染器（Skia 零拷贝绘制到呈现缓冲）、`fraqon-app` 首帧探针；27 个单测全绿，`clippy -D warnings` 与 `cargo fmt --check` 通过，CI 覆盖 macOS 与 Windows。数值见 [`BENCH.md`](BENCH.md)。
 
 ### P0 · 核心闭环（约 6 个月，122 人日）
 

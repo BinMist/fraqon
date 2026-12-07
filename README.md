@@ -4,13 +4,16 @@
 
 ## 状态
 
-M0（骨架与技术验证）进行中。可运行的只有唤醒延迟探针，尚无截图功能。
+M0（骨架与技术验证）进行中。已有覆盖层渲染器与首帧探针，尚无截图功能。
+
+已验证：预热窗口唤醒 25.9 ms（空窗口）；Skia 全屏覆盖层首帧中位 33–52 ms、p95 53–78 ms。数值与结论见 [`docs/BENCH.md`](docs/BENCH.md)。
 
 ## 快速开始
 
 ```bash
 cargo test --workspace          # 单元测试
-cargo run -p fraqon-app         # 唤醒延迟探针，按 Esc 退出
+cargo run --release -p fraqon-app                  # 首帧探针，画一次覆盖层后退出
+FRAQON_SAMPLES=20 cargo run --release -p fraqon-app  # 20 轮采样，打印中位与 p95
 ```
 
 ## 结构
