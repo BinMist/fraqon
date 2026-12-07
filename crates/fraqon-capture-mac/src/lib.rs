@@ -87,6 +87,9 @@ impl StageTiming {
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayInfo {
     pub display_id: u32,
+    /// 该屏在全局坐标里的原点与尺寸（点）。原点约定与 CG 一致：主屏左上角为 (0,0)，y 向下。
+    /// 多屏时靠它把「光标在哪块屏」映射到 SCK 的显示器下标。
+    pub origin: (f64, f64),
     pub points: Size,
     pub pixels: Size,
     pub scale: f64,
@@ -157,6 +160,7 @@ impl MacCapture {
                 DisplayEntry {
                     info: DisplayInfo {
                         display_id,
+                        origin: (frame.origin.x, frame.origin.y),
                         points,
                         pixels,
                         scale,

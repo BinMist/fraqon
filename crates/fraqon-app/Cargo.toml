@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-arboard = "3"
+chrono = "0.4"
 fraqon-capture.workspace = true
 fraqon-capture-mac = { workspace = true }
 fraqon-core.workspace = true
@@ -31,7 +31,8 @@ objc2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSResponder", "NSApplication", "NSGraphics"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSEvent", "NSResponder", "NSApplication", "NSGraphics", "NSPasteboard", "NSBitmapImageRep"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSString"] }
 
 # 托盘与菜单：系统原生控件，比手写 NSStatusItem 省事且行为正确。
 tray-icon = "0.27"

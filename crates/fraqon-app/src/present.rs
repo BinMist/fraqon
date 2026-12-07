@@ -175,7 +175,7 @@ fn window_layer(window: &Window) -> Option<Retained<CALayer>> {
         view.setWantsLayer(true);
         let layer = view.layer();
         match layer.as_ref() {
-            Some(layer) => tracing::info!(
+            Some(layer) => tracing::debug!(
                 "图层就绪 {:?}，opaque={}",
                 layer.bounds().size,
                 layer.isOpaque()

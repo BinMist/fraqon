@@ -11,6 +11,7 @@
 //! 3. 覆盖层不进原生全屏，用 `NSWindow` 提到 `NSStatusWindowLevel + 1` 再铺满整屏。
 
 use std::sync::Arc;
+
 use std::time::Instant;
 
 use crate::present::Presenter;
@@ -32,6 +33,7 @@ use winit::window::{CursorIcon, Window, WindowLevel};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuAction {
     Capture,
+    Reveal,
     Quit,
 }
 
@@ -40,7 +42,12 @@ pub(crate) enum MenuAction {
 pub(crate) enum AppEvent {
     Hotkey,
     Menu(MenuAction),
-    Frame(Result<Frame, String>),
+    /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
+    Frame(Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), String>),
+    /// 启动预热：后端已就绪且管线已跑过一次。
+    Warm(Arc<fraqon_capture_mac::MacCapture>),
+    /// 后台编好的 PNG，回主线程追加到剪贴板（`NSPasteboard` 只能在主线程动）。
+    Encoded(Vec<u8>),
 }
 
 pub(crate) fn run() {
@@ -77,6 +84,10 @@ struct App {
     interactive_logged: bool,
     capture_in_flight: bool,
     capture_started: Option<Instant>,
+    /// 常驻抓帧后端。首次抓到帧后由后台线程交回来，之后一直复用。
+    capture: Option<Arc<fraqon_capture_mac::MacCapture>>,
+    /// 本次会话抓哪块屏（`MacCapture` 的显示器下标）。多屏时跟随光标所在屏。
+    display_index: usize,
 }
 
 impl App {
@@ -102,6 +113,8 @@ impl App {
             interactive_logged: false,
             capture_in_flight: false,
             capture_started: None,
+            capture: None,
+            display_index: 0,
         }
     }
 
@@ -133,7 +146,22 @@ impl App {
             Err(err) => tracing::error!("全局热键注册失败：{err}"),
         }
 
-        // 3. 托盘。
+        // 3. 预热抓帧后端：枚举显示器 + 建一次 filter/config 是 100 ms 级的固定成本，
+        //    放在启动时摊掉，别让第一次按 F1 的人等它。
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                use fraqon_capture::ScreenCapture;
+                let Ok(capture) = fraqon_capture_mac::MacCapture::new() else {
+                    // 没权限就等真正的截图时报错，这里不占用日志噪音。
+                    return;
+                };
+                let _ = capture.grab_display(0);
+                let _ = proxy.send_event(AppEvent::Warm(Arc::new(capture)));
+            });
+        }
+
+        // 4. 托盘。
         match crate::tray::build(self.proxy.clone()) {
             Ok(tray) => {
                 self.tray = Some(tray);
@@ -149,13 +177,28 @@ impl App {
             tracing::debug!("已有会话在跑，忽略这次的触发");
             return;
         }
-        let monitor = event_loop
-            .primary_monitor()
+        let cursor = global_cursor_points();
+        let monitors = event_loop.available_monitors().collect::<Vec<_>>();
+        let monitor = pick_monitor(&monitors, cursor)
+            .or_else(|| event_loop.primary_monitor())
             .or_else(|| event_loop.available_monitors().next())
             .expect("no monitor available");
         let size = monitor.size();
         self.size = size;
         self.scale = monitor.scale_factor();
+        // 把 winit 的显示器（物理像素、主屏左上为原点）换算成点，去和 SCK 的显示器对齐。
+        let scale = monitor.scale_factor();
+        let pos = monitor.position();
+        let origin = (pos.x as f64 / scale, pos.y as f64 / scale);
+        self.display_index = self
+            .capture
+            .as_ref()
+            .map(|capture| match_display(capture, origin, size, scale))
+            .unwrap_or(0);
+        tracing::debug!(
+            "会话落在显示器 {}（原点 {origin:?}，{scale}x）",
+            self.display_index
+        );
 
         let window = Arc::new(
             event_loop
@@ -171,7 +214,7 @@ impl App {
                 .expect("create overlay window"),
         );
         window.set_cursor(CursorIcon::Crosshair);
-        cover_screen(&window);
+        cover_screen(&window, size, scale);
 
         let presenter = Presenter::new(&window, size.width, size.height, self.scale);
         if presenter.is_none() {
@@ -228,16 +271,22 @@ impl App {
         self.capture_in_flight = true;
         self.capture_started = Some(Instant::now());
         let proxy = self.proxy.clone();
+        let warm = self.capture.clone();
+        let display = self.display_index;
         std::thread::spawn(move || {
-            let result = capture_once().map_err(|e| e.to_string());
+            let result = capture_once(warm, display).map_err(|e| e.to_string());
             let _ = proxy.send_event(AppEvent::Frame(result));
         });
     }
 
-    fn handle_frame(&mut self, result: Result<Frame, String>) {
+    fn handle_frame(
+        &mut self,
+        result: Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), String>,
+    ) {
         self.capture_in_flight = false;
         match result {
-            Ok(frame) => {
+            Ok((frame, capture)) => {
+                self.capture = Some(capture);
                 tracing::info!(
                     "帧到达（{}）· {:.0}×{:.0}",
                     self.capture_started
@@ -254,9 +303,6 @@ impl App {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_backdrop(self.scene.backdrop.as_ref());
                 }
-                if std::env::var("FRAQON_DUMP_FRAME").is_ok() {
-                    let _ = save_png("/tmp/fraqon-frame.png", &frame);
-                }
                 self.frame = Some(frame);
                 if let Some(window) = self.window.as_ref() {
                     window.set_visible(true);
@@ -266,6 +312,8 @@ impl App {
             }
             Err(err) => {
                 tracing::error!("抓帧失败：{err}");
+                // 后端可能已经过期（比如显示器热插拔），丢掉它，下次重建。
+                self.capture = None;
                 self.end_capture();
             }
         }
@@ -314,15 +362,9 @@ impl App {
         };
 
         let started = Instant::now();
-        match arboard::Clipboard::new().and_then(|mut clipboard| {
-            clipboard.set_image(arboard::ImageData {
-                width: cropped.size.width as usize,
-                height: cropped.size.height as usize,
-                bytes: std::borrow::Cow::Borrowed(&cropped.rgba),
-            })
-        }) {
+        match crate::output::write_tiff(&cropped) {
             Ok(()) => tracing::info!(
-                "已复制 {:.0}×{:.0} 到剪贴板，耗时 {:?}",
+                "已复制 {:.0}×{:.0} 到剪贴板（TIFF），耗时 {:?}",
                 cropped.size.width,
                 cropped.size.height,
                 started.elapsed()
@@ -330,10 +372,18 @@ impl App {
             Err(err) => tracing::error!("写剪贴板失败：{err}"),
         }
 
-        match save_png("/tmp/fraqon-shot.png", &cropped) {
-            Ok(()) => tracing::info!("另存 /tmp/fraqon-shot.png"),
-            Err(err) => tracing::warn!("PNG 落盘失败：{err}"),
-        }
+        // PNG 编码 50 ms 级，放后台：编完再追加到剪贴板 + 落盘，主线程不等它。
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || match crate::output::encode_png(&cropped) {
+            Ok(png) => {
+                match crate::output::save(&png) {
+                    Ok(saved) => tracing::info!("已保存 {}", saved.path.display()),
+                    Err(err) => tracing::warn!("落盘失败：{err}"),
+                }
+                let _ = proxy.send_event(AppEvent::Encoded(png));
+            }
+            Err(err) => tracing::error!("PNG 编码失败：{err}"),
+        });
         self.end_capture();
     }
 }
@@ -433,8 +483,18 @@ impl ApplicationHandler<AppEvent> for App {
                 self.trigger_at = Some(Instant::now());
                 self.begin_capture(event_loop);
             }
+            AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(),
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
             AppEvent::Frame(result) => self.handle_frame(result),
+            AppEvent::Warm(capture) => {
+                tracing::info!("抓帧管线预热完成");
+                self.capture = Some(capture);
+            }
+            AppEvent::Encoded(png) => match crate::output::append_png(&png) {
+                Ok(true) => tracing::info!("PNG 已追加到剪贴板（{} KB）", png.len() / 1024),
+                Ok(false) => tracing::debug!("剪贴板已被接管，跳过 PNG 追加"),
+                Err(err) => tracing::warn!("追加 PNG 失败：{err}"),
+            },
         }
     }
 
@@ -466,42 +526,33 @@ impl App {
 }
 
 /// 抓一帧整屏。抽成函数是为了让线程体保持最小。
-fn capture_once() -> Result<Frame, fraqon_capture::CaptureError> {
+fn capture_once(
+    warm: Option<Arc<fraqon_capture_mac::MacCapture>>,
+    display: usize,
+) -> Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), fraqon_capture::CaptureError> {
     use fraqon_capture::ScreenCapture;
 
     if !MacSystem::has_screen_permission() {
         return Err(fraqon_capture::CaptureError::PermissionDenied);
     }
-    let started = Instant::now();
-    let capture = fraqon_capture_mac::MacCapture::new()?;
-    tracing::debug!("枚举显示器 {:?}", started.elapsed());
-    capture.grab_display(0)
-}
-
-fn save_png(path: &str, frame: &Frame) -> Result<(), String> {
-    use skia_safe::{AlphaType, ColorType, Data, ImageInfo};
-
-    let info = ImageInfo::new(
-        (frame.size.width as i32, frame.size.height as i32),
-        ColorType::RGBA8888,
-        AlphaType::Unpremul,
-        None,
-    );
-    let data = Data::new_copy(&frame.rgba);
-    let image = skia_safe::images::raster_from_data(&info, data, frame.size.width as usize * 4)
-        .ok_or("raster_from_data 失败")?;
-    #[allow(deprecated)]
-    let encoded = image
-        .encode_to_data(skia_safe::EncodedImageFormat::PNG)
-        .ok_or("PNG 编码失败")?;
-    std::fs::write(path, encoded.as_bytes()).map_err(|e| e.to_string())
+    let capture = match warm {
+        Some(capture) => capture,
+        None => {
+            let started = Instant::now();
+            let capture = Arc::new(fraqon_capture_mac::MacCapture::new()?);
+            tracing::debug!("枚举显示器 {:?}", started.elapsed());
+            capture
+        }
+    };
+    let frame = capture.grab_display(display)?;
+    Ok((frame, capture))
 }
 
 /// 把覆盖层窗口提到菜单栏之上，并铺满整块屏幕。
 ///
 /// winit 的 `WindowLevel` 最高只到 `NSFloatingWindowLevel`（3），够不到菜单栏
 /// （25）。普通窗口会被系统压到菜单栏下方，截到的帧整体下沉 32 pt。
-fn cover_screen(window: &Window) {
+fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSScreen, NSStatusWindowLevel, NSWindowCollectionBehavior};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -527,13 +578,90 @@ fn cover_screen(window: &Window) {
                 | NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary,
         );
-        if let Some(screen) = NSScreen::mainScreen(mtm) {
-            ns_window.setFrame_display(screen.frame(), true);
+        // 多屏：找和这块窗口同尺寸同缩放的那块 NSScreen，别一律铺主屏。
+        let screens = NSScreen::screens(mtm);
+        let want_w = size.width as f64 / scale;
+        let want_h = size.height as f64 / scale;
+        let target = screens.iter().find(|screen| {
+            let frame = screen.frame();
+            (frame.size.width - want_w).abs() < 1.0 && (frame.size.height - want_h).abs() < 1.0
+        });
+        match target {
+            Some(screen) => ns_window.setFrame_display(screen.frame(), true),
+            None => {
+                if let Some(screen) = NSScreen::mainScreen(mtm) {
+                    ns_window.setFrame_display(screen.frame(), true);
+                }
+            }
         }
     }
 }
 
-/// 把已经还回分配器的页再还给系统。
+/// 光标在全局坐标里的位置（点，主屏左上为原点、y 向下）。
+///
+/// `NSEvent::mouseLocation` 用的是 AppKit 的**左下**原点，所以要用主屏高度翻一下。
+fn global_cursor_points() -> Option<(f64, f64)> {
+    use objc2_app_kit::{NSEvent, NSScreen};
+
+    let mtm = objc2::MainThreadMarker::new()?;
+    let screen = NSScreen::mainScreen(mtm)?;
+    let height = screen.frame().size.height;
+    let at = NSEvent::mouseLocation();
+    Some((at.x, height - at.y))
+}
+
+/// 光标落在哪块 winit 显示器上。命中不到就返回 `None`（调用方退回主屏）。
+fn pick_monitor(
+    monitors: &[winit::monitor::MonitorHandle],
+    cursor: Option<(f64, f64)>,
+) -> Option<winit::monitor::MonitorHandle> {
+    let (cx, cy) = cursor?;
+    monitors
+        .iter()
+        .find(|monitor| {
+            let scale = monitor.scale_factor();
+            let pos = monitor.position();
+            let size = monitor.size();
+            let x0 = pos.x as f64 / scale;
+            let y0 = pos.y as f64 / scale;
+            let w = size.width as f64 / scale;
+            let h = size.height as f64 / scale;
+            cx >= x0 && cx < x0 + w && cy >= y0 && cy < y0 + h
+        })
+        .cloned()
+}
+
+/// 把 winit 显示器的「原点 + 尺寸」映射到 `MacCapture` 的显示器下标。
+fn match_display(
+    capture: &fraqon_capture_mac::MacCapture,
+    origin: (f64, f64),
+    size: PhysicalSize<u32>,
+    scale: f64,
+) -> usize {
+    match_display_in(&capture.displays(), origin, size, scale)
+}
+
+/// `match_display` 的纯函数版本，方便单测。
+fn match_display_in(
+    displays: &[fraqon_capture_mac::DisplayInfo],
+    origin: (f64, f64),
+    size: PhysicalSize<u32>,
+    scale: f64,
+) -> usize {
+    let want_w = size.width as f64 / scale;
+    let want_h = size.height as f64 / scale;
+    displays
+        .iter()
+        .position(|info| {
+            (info.origin.0 - origin.0).abs() < 1.0
+                && (info.origin.1 - origin.1).abs() < 1.0
+                && (info.points.width - want_w).abs() < 1.0
+                && (info.points.height - want_h).abs() < 1.0
+        })
+        .unwrap_or(0)
+}
+
+/// 把已经回还给分配器的页再还给系统。
 ///
 /// 一次会话里同时存在四份整屏缓冲（帧、Skia 图像、呈现缓冲、裁剪副本，各 24 MB）。
 /// `drop` 只是把内存还回 malloc，macOS 默认不让 RSS 掉下来；菜单栏常驻进程里
@@ -547,5 +675,46 @@ fn release_free_memory() {
     // SAFETY: zone 传 null 表示所有 zone，只做回收，不动活跃内存。
     unsafe {
         let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fraqon_capture_mac::DisplayInfo;
+
+    fn display(x: f64, y: f64, w: f64, h: f64) -> DisplayInfo {
+        DisplayInfo {
+            display_id: 1,
+            origin: (x, y),
+            points: fraqon_core::Size::new(w, h),
+            pixels: fraqon_core::Size::new(w * 2.0, h * 2.0),
+            scale: 2.0,
+        }
+    }
+
+    #[test]
+    fn main_and_secondary_displays_map_to_their_index() {
+        let displays = vec![
+            display(0.0, 0.0, 1512.0, 982.0),
+            display(1512.0, 0.0, 1920.0, 1080.0),
+        ];
+        assert_eq!(
+            match_display_in(&displays, (0.0, 0.0), PhysicalSize::new(3024, 1964), 2.0),
+            0
+        );
+        assert_eq!(
+            match_display_in(&displays, (1512.0, 0.0), PhysicalSize::new(3840, 2160), 2.0),
+            1
+        );
+    }
+
+    #[test]
+    fn 对不上任何屏时退回主屏() {
+        let displays = vec![display(0.0, 0.0, 1512.0, 982.0)];
+        assert_eq!(
+            match_display_in(&displays, (999.0, 999.0), PhysicalSize::new(800, 600), 1.0),
+            0
+        );
     }
 }

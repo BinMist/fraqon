@@ -142,3 +142,39 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 
 会话结束后仍留约 72 MB（整屏帧 + Skia 位图 + 呈现缓冲各 24 MB），不涨也不再还，
 空闲目标 80 MB 差 3 MB。再往下压要么复用缓冲（收益小），要么等 Metal 后端。
+
+## 2026-12-07 · M2 第 2–4 项（预热 / 多屏 / 输出）
+
+### 抓帧预热：常驻后端 + filter/config 复用
+
+启动即起后台线程建 `MacCapture` 并空抓一帧，把枚举显示器与首次建管线的一次性成本挪到按 F1 之前；之后每次会话复用同一个 `Arc<MacCapture>`。
+
+| 配置 | 帧到达（F1 → 帧可用） |
+|---|---|
+| 冷启动、每会话重建 | 200 / 264 ms |
+| `filter/config` 单飞缓存 | 123 / 126 ms |
+| 缓存 + 启动预热 | **89.4 / 90.7 / 91.2 / 97.2 ms** ✅ |
+
+`SCStream` 常驻流没做：稳态唤醒 + 内存开销高于「缓存 + 预热」，收益不覆盖复杂度。
+
+### 多屏
+
+单屏实测会话落在显示器 0，帧到达 79.3 ms；坐标链路是 `NSEvent::mouseLocation`（AppKit 左下原点）→ 翻成左上原点 → 命中 winit monitor →（origin, size, scale）映射 SCK 显示器下标。两个映射单测通过。**双屏 / 混合 DPI 未真机验证**。
+
+### 输出：为什么剪贴板是「先 TIFF 后 PNG」
+
+1. **Skia 编 PNG 一张 1600×1200 固定 53 ms**。`encode_probe` 扫了 quality 100/90/70/50/30/0 六档：耗时全在 35.3–36.1 ms、体积全是 32.8 KB——**PNG 下 `quality` 被忽略**，永远 zlib 默认档。放进主线程就直接顶穿「松手→剪贴板 ≤ 50 ms」。
+2. **TIFF 快得多**，但要看压不压：
+
+   | 方案 | 耗时 | 体积（1600×1200） |
+   |---|---|---|
+   | TIFF 不压缩 | 11.9 ms | 7.50 MB |
+   | TIFF LZW | 34.3 ms | 322 KB |
+
+   整屏不压是 23 MB，粘贴方要吞一整个屏幕的裸位图，不划算；取 LZW。
+
+最终链路：主线程写 LZW TIFF（**28.0 / 29.8 / 33.1 ms** ✅）→ 后台线程编 PNG（约 60 ms 后）→ 主线程 `addTypes` 追加 PNG（不清空已有类型）→ 同一线程顺带落盘。
+
+`NSPasteboard` 只在主线程动（`addTypes_owner` / `setData_forType` 都是 AppKit 调用），所以后台只做纯 CPU 的编码和文件 IO，回投用 `EventLoopProxy`。
+
+验证：截完直接 `pb.data(forType:)` 取两种格式落盘比对，`public.png` 243 KB / `public.tiff` 327 KB，两张图内容与颜色一致（CGImage 用 `CGImageAlphaInfo::Last | Order32Big` 组 RGBA8888，没有 R/B 互换）。

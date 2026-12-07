@@ -1,0 +1,192 @@
+//! 输出：剪贴板（TIFF 先行 + PNG 补位）、自动落盘与命名。
+//!
+//! 两条约束决定了这里的分工：
+//!
+//! 1. **窗口内不能长时间卡主线程**。Skia 编 PNG 一张 1600×1200 要 53 ms
+//!    （Skia 的 PNG 不走 `quality` 参数，永远 zlib 默认档），超出「松手→剪贴板
+//!    ≤ 50 ms」。所以主线程只做 TIFF（12–34 ms），PNG 交给后台线程。
+//! 2. **粘贴方各有偏好**。`arboard` 在 macOS 只写 TIFF；浏览器和一部分 IM
+//!    更认 PNG。这里 `NSPasteboard` 先声明 TIFF，PNG 编好后用 `addTypes`
+//!    追加，不清空已有内容，两种都能取。
+
+#![cfg(target_os = "macos")]
+
+use fraqon_capture::Frame;
+
+/// 截图落盘的结果。
+#[derive(Debug, Clone)]
+pub(crate) struct SavedShot {
+    pub path: std::path::PathBuf,
+}
+
+/// 把裁好的帧编成 PNG。慢（几十毫秒），只在后台线程调用。
+pub(crate) fn encode_png(frame: &Frame) -> Result<Vec<u8>, String> {
+    use skia_safe::{AlphaType, ColorType, Data, ImageInfo};
+
+    let info = ImageInfo::new(
+        (frame.size.width as i32, frame.size.height as i32),
+        ColorType::RGBA8888,
+        AlphaType::Unpremul,
+        None,
+    );
+    let data = Data::new_copy(&frame.rgba);
+    let image = skia_safe::images::raster_from_data(&info, data, frame.size.width as usize * 4)
+        .ok_or("raster_from_data 失败")?;
+    #[allow(deprecated)]
+    let encoded = image
+        .encode_to_data(skia_safe::EncodedImageFormat::PNG)
+        .ok_or("PNG 编码失败")?;
+    Ok(encoded.as_bytes().to_vec())
+}
+
+/// 把帧包成 CGImage（RGBA8888，alpha 在最末字节）。
+fn cg_image(
+    frame: &Frame,
+) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_graphics::{
+        CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
+        CGImageAlphaInfo, CGImageByteOrderInfo, CGImageComponentInfo, CGImagePixelFormatInfo,
+    };
+    use std::ffi::c_void;
+
+    let width = frame.size.width as usize;
+    let height = frame.size.height as usize;
+    let len = width * height * 4;
+    if width == 0 || height == 0 || frame.rgba.len() < len {
+        return None;
+    }
+
+    // SAFETY: 缓冲来自 `Arc<[u8]>`，调用方持有的 `Frame` 活到 CGImage 用完；
+    // 这里不给释放回调，内存归 `Arc`。
+    let provider = unsafe {
+        CGDataProvider::with_data(
+            std::ptr::null_mut(),
+            frame.rgba.as_ptr().cast::<c_void>(),
+            len,
+            None,
+        )
+    }?;
+    let space = CGColorSpace::new_device_rgb()?;
+    let bitmap_info = CGBitmapInfo(
+        CGImageAlphaInfo::Last.0
+            | CGImageComponentInfo::Integer.0
+            | CGImageByteOrderInfo::Order32Big.0
+            | CGImagePixelFormatInfo::Packed.0,
+    );
+    // SAFETY: 同上，provider 在调用期间有效。
+    let image = unsafe {
+        CGImage::new(
+            width,
+            height,
+            8,
+            32,
+            width * 4,
+            Some(&space),
+            bitmap_info,
+            Some(&provider),
+            std::ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }?;
+    Some(CFRetained::from(&image))
+}
+
+/// 同步写 TIFF 到剪贴板：让「松手就能粘」这条路径尽量短。
+///
+/// 用 LZW 压缩：不压是 7.5 MB（1600×1200），压完 322 KB，代价约 20 ms；
+/// 整屏不压要 23 MB，粘贴方吞不动，不划算。
+pub(crate) fn write_tiff(frame: &Frame) -> Result<(), String> {
+    use objc2::AnyThread;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypeTIFF,
+    };
+    use objc2_foundation::{NSDictionary, NSNumber, NSString};
+
+    let image = cg_image(frame).ok_or("CGImage 创建失败")?;
+
+    // SAFETY: 主线程调用；CGImage 在本次调用期间有效。
+    unsafe {
+        let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+        let value: &AnyObject = &NSNumber::new_i64(5);
+        let props: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::from_slices(
+            &[&*NSString::from_str("NSImageCompressionMethod")],
+            &[value],
+        );
+        let tiff = rep
+            .representationUsingType_properties(NSBitmapImageFileType::TIFF, &props)
+            .ok_or("TIFF 编码失败")?;
+
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        if !pasteboard.setData_forType(Some(&tiff), NSPasteboardTypeTIFF) {
+            return Err("NSPasteboard 写 TIFF 失败".into());
+        }
+    }
+    Ok(())
+}
+
+/// PNG 编好后追加到同一个剪贴板条目上。
+///
+/// `addTypes` 只声明新类型、不清空内容，先写的 TIFF 还在；若用户中途已经
+/// 复制了别的东西，这次追加会被系统忽略（返回 `false`），不算错误。
+pub(crate) fn append_png(png: &[u8]) -> Result<bool, String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    use objc2_foundation::NSData;
+
+    // SAFETY: 主线程调用；`NSData` 复制字节，不持有 Rust 侧借用。
+    unsafe {
+        let types = objc2_foundation::NSArray::from_slice(&[NSPasteboardTypePNG]);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        if pasteboard.addTypes_owner(&types, None) == 0 {
+            return Ok(false);
+        }
+        let data = NSData::with_bytes(png);
+        Ok(pasteboard.setData_forType(Some(&data), NSPasteboardTypePNG))
+    }
+}
+
+/// 截图默认目录：`~/Pictures/Fraqon`。
+pub(crate) fn default_dir() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    std::path::PathBuf::from(home)
+        .join("Pictures")
+        .join("Fraqon")
+}
+
+pub(crate) fn default_path() -> std::path::PathBuf {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    default_dir().join(format!("fraqon-{stamp}.png"))
+}
+
+/// 写盘；同一秒内连拍两张时自动加 `-2`、`-3` 后缀，不覆盖上一张。
+pub(crate) fn save(png: &[u8]) -> Result<SavedShot, String> {
+    let dir = default_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
+
+    let base = default_path();
+    let mut path = base.clone();
+    let mut index = 1;
+    while path.exists() {
+        index += 1;
+        let stem = base
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fraqon");
+        let parent = base.parent().unwrap_or(std::path::Path::new("."));
+        path = parent.join(format!("{stem}-{index}.png"));
+    }
+
+    std::fs::write(&path, png).map_err(|e| format!("写文件失败：{e}"))?;
+    Ok(SavedShot { path })
+}
+
+/// 在 Finder 里打开截图目录。
+pub(crate) fn reveal_dir() {
+    let dir = default_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::process::Command::new("open").arg(&dir).spawn();
+}

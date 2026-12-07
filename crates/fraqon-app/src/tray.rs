@@ -18,8 +18,9 @@ pub(crate) fn build(
 ) -> Result<TrayIcon, String> {
     let menu = Menu::new();
     let capture = MenuItem::with_id("capture", "截图  F1", true, None);
+    let reveal = MenuItem::with_id("reveal", "打开截图文件夹", true, None);
     let quit = MenuItem::with_id("quit", "退出 Fraqon", true, None);
-    menu.append_items(&[&capture, &PredefinedMenuItem::separator(), &quit])
+    menu.append_items(&[&capture, &reveal, &PredefinedMenuItem::separator(), &quit])
         .map_err(|e| e.to_string())?;
 
     // 一次性挂上全局处理器：muda 的菜单事件在 AppKit 的 action 里产生，
@@ -27,6 +28,7 @@ pub(crate) fn build(
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         let action = match event.id().0.as_str() {
             "capture" => Some(AppEvent::Menu(crate::MenuAction::Capture)),
+            "reveal" => Some(AppEvent::Menu(crate::MenuAction::Reveal)),
             "quit" => Some(AppEvent::Menu(crate::MenuAction::Quit)),
             _ => None,
         };
