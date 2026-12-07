@@ -105,6 +105,30 @@ fraqon-app        组装、生命周期、事件分发
 
 已覆盖用例：副屏在主屏左侧（全局负坐标）、混合缩放（2x + 1x）、反向拖拽归一化、4K 选区越界裁剪。
 
+### 3.4 输入模型（M0 实测）
+
+自绘文本框不需要自己实现 `NSTextInputClient`，`winit` 已经把 IME 协议接完。实测事件序列（在自绘输入框里打 `nihao`，3024×1964 @2x）：
+
+| 动作 | `winit` 事件 | 光标锚点（物理像素） |
+|---|---|---|
+| 切到拼音 | `Ime::Enabled` | — |
+| 敲 `n` | `Ime::Preedit("n", Some((1,1)))` | 132 → 161 |
+| 敲到 `ni hao` | `Preedit("ni hao", Some((6,6)))`，共 5 次 | 一路推进到 280 |
+| 空格选词 | `Preedit("", None)` → `Commit("你好")` | 回退到 132 → 提交后 236 |
+| 切回 ABC | `Ime::Disabled` | — |
+| 敲 `a` | `KeyboardInput{ text: Some("a") }` | — |
+
+候选窗贴着光标弹出，位置随预编辑长度推进（截图留档于 M0 记录）。由此定下四条实现规则：
+
+1. **IME 启用期间，字母键不进 `KeyboardInput`**：整串输入只通过 `Preedit`/`Commit` 到达，不要指望 `text` 字段。
+2. **`Commit` 前必有一次空 `Preedit`**：收到空串就清预编辑、重排光标，然后再插入提交串。
+3. **每次文本或光标变化都要重设 `set_ime_cursor_area`**，否则候选窗停在旧位置；传 `PhysicalPosition`（逻辑坐标 × scale）才对，传逻辑值会偏一半。
+4. **IME 关闭时**（切到 ABC）字符走 `KeyboardInput.text`，退格/回车/空格走命名键分支——两条通路必须都实现，编辑器才算完整。
+
+**tao 走不通**：`tao 0.34` 的 macOS 后端只在 `insertText` 时发 `ReceivedImeText`，`setMarkedText` 拿到的预编辑串被存进内部变量后丢弃，没有对外事件。用它写自绘文本框，用户打拼音时屏幕上什么都不会出现，直到选词提交。**结论：`fraqon-app` 的窗口层从 tao 迁回 `winit 0.30`，M1 开工前完成。**
+
+探针可复现：`cargo run -p fraqon-ime-probe`，事件流水写入 `/tmp/fraqon-ime.log`。
+
 ---
 
 ## 4. 性能预算与测量
@@ -132,10 +156,10 @@ fraqon-app        组装、生命周期、事件分发
 |---|---|---|
 | 预热窗口唤醒延迟 | 隐藏态 `show + 首绘` ≤ 80 ms | ✅ macOS 25.9 ms（空窗口） |
 | Skia 真实首帧 | 全屏覆盖层 `show → present` ≤ 80 ms（p95） | ⚠️ macOS p95 53–78 ms，达标但余量仅 1.7 ms；M1 需评估 Metal 后端 |
-| 中文输入法在自绘文本框 | macOS `winit` IME 事件 + 候选窗定位正确 | ⏳ 决定自绘还是退回 Slint（V1 只验 macOS，风险减半） |
+| 中文输入法在自绘文本框 | macOS `winit` IME 事件 + 候选窗定位正确 | ✅ 预编辑、光标区间、候选窗锚点、提交串全部正确，见 §3.4 |
 | ScreenCaptureKit 抓帧 | 抓一帧到可显示 ≤ 40 ms，含权限两条路径 | ⏳ |
 
-已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-overlay` 覆盖层渲染器（Skia 零拷贝绘制到呈现缓冲）、`fraqon-app` 首帧探针；27 个单测全绿，`clippy -D warnings` 与 `cargo fmt --check` 通过，CI 覆盖 macOS 与 Windows。数值见 [`BENCH.md`](BENCH.md)。
+已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-overlay` 覆盖层渲染器（Skia 零拷贝绘制到呈现缓冲）、`fraqon-app` 首帧探针、`fraqon-ime-probe` 输入法探针；27 个单测全绿，`clippy -D warnings` 与 `cargo fmt --check` 通过，CI 覆盖 macOS 与 Windows。数值见 [`BENCH.md`](BENCH.md)。
 
 ### P0 · 核心闭环（约 6 个月，122 人日）
 

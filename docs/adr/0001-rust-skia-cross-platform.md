@@ -63,6 +63,12 @@ Fraqon 是截图工具，两个硬性约束：
 
 如果 V2 最终不做，这笔抽象成本就是沉没成本——这一点在立项时已经明确接受。
 
+## 窗口层实现修正（2026-12-07）
+
+`fraqon-app` 最初接线时用了 `tao 0.34`（winit 的 Tauri 分支），M0 验证时发现它的 macOS 后端**不转发 IME 预编辑串**：`setMarkedText` 收到的组合串只存进内部变量，对外只发 `ReceivedImeText`（提交串）。自绘文本框靠它写不出来。
+
+`winit 0.30` 的 `WindowEvent::Ime` 完整（`Enabled` / `Preedit(String, Option<(usize, usize)>)` / `Commit` / `Disabled`），已用探针实测通过。**决定：窗口层统一用 `winit 0.30`，`fraqon-app` 在 M1 开工前从 tao 迁回 winit**，此后的窗口、事件、IME 一律以 winit 为准。
+
 ## 实测补充（2026-12-07）
 
 覆盖层全屏绘制用 CPU 软缓冲呈现，macOS 3024×1964 @2x 实测中位 33–52 ms、p95 53–78 ms（见 [`../BENCH.md`](../BENCH.md)）。峰值只比 80 ms 阈值低 1.7 ms，**余量不足以承载放大镜与标注预览等每帧变化的内容**。

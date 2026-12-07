@@ -5,6 +5,7 @@ members = [
     "crates/fraqon-capture",
     "crates/fraqon-capture-mac",
     "crates/fraqon-capture-win",
+    "crates/fraqon-ime-probe",
     "crates/fraqon-core",
     "crates/fraqon-overlay",
     "crates/fraqon-pin",

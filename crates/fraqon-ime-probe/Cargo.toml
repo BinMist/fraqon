@@ -1,0 +1,18 @@
+[package]
+name = "fraqon-ime-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "M0 探针：验证 winit 的 IME 预编辑在自绘文本框内是否可用"
+
+[dependencies]
+fraqon-ui.workspace = true
+skia-safe = "0.158"
+softbuffer = "0.4"
+winit = "0.30"
+
+[lints]
+workspace = true

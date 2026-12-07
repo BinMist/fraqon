@@ -8,7 +8,7 @@
 
 M0（骨架与技术验证）进行中。已有覆盖层渲染器与首帧探针，尚无截图功能。
 
-已验证：预热窗口唤醒 25.9 ms（空窗口）；Skia 全屏覆盖层首帧中位 33–52 ms、p95 53–78 ms。数值与结论见 [`docs/BENCH.md`](docs/BENCH.md)。
+已验证：预热窗口唤醒 25.9 ms（空窗口）；Skia 全屏覆盖层首帧中位 33–52 ms、p95 53–78 ms（[`docs/BENCH.md`](docs/BENCH.md)）；`winit` 的 IME 预编辑在自绘输入框内可用，`tao` 不可用（[`docs/PLAN.md`](docs/PLAN.md) §3.4）。
 
 ## 快速开始
 
@@ -16,6 +16,7 @@ M0（骨架与技术验证）进行中。已有覆盖层渲染器与首帧探针
 cargo test --workspace          # 单元测试
 cargo run --release -p fraqon-app                  # 首帧探针，画一次覆盖层后退出
 FRAQON_SAMPLES=20 cargo run --release -p fraqon-app  # 20 轮采样，打印中位与 p95
+cargo run -p fraqon-ime-probe                      # IME 探针，打拼音看事件流水，Esc 退出
 ```
 
 ## 结构
