@@ -185,9 +185,9 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 
 | 项目 | 实测 |
 |---|---|
-| `compose_export` 1200×800 | 中位 **2.60 ms**（2.39 / 32.19） |
-| `compose_export` 1600×1200 | 中位 **4.70 ms**（4.38 / 6.04） |
-| `compose_export` 3024×1964 | 中位 **13.51 ms**（12.99 / 17.99） |
+| `compose_export` 1200×800 | 中位 **2.1–2.6 ms**（最好 1.96 / 最差 32.19） |
+| `compose_export` 1600×1200 | 中位 **3.9–4.7 ms**（3.81 / 7.86） |
+| `compose_export` 3024×1964 | 中位 **12.4–13.5 ms**（11.79 / 34.48） |
 | 提交（compose + LZW TIFF + 落盘） | 1200×800 全程 **14.4 ms** 进剪贴板 |
 | 拖出编码（PNG，1200×800） | 6–131 KB 视内容而定，与选区复杂度同量级 |
 
@@ -207,3 +207,5 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 2. **覆盖层吃掉 drop。** 不改 `setIgnoresMouseEvents` 时，拖到哪儿都是自己接住，探针永远收不到；改成拖拽期间忽略鼠标、`draggingSession:endedAtPoint:operation:` 里恢复后一次通过。
 3. **IME 需要 key window。** 只 `set_ime_allowed(true)` 不够，字符进输入上下文但没有 focus client 会被丢掉（日志里只有第一个按键有反应）。补 `makeKeyAndOrderFront` + `NSApp.activate` 后中文正常。
 4. **`ProtocolObject::from_ref` 而不是 `from_retained`。** `NSImage` / `DragSource` 转成 `ProtocolObject<dyn ...>` 时用 `from_ref(&*obj)`，`from_retained` 返回的是 `Retained<ProtocolObject<_>>`，类型对不上。
+
+顺带看了一眼渲染正确性：`annotate_probe` 会把三种标注烧进一张 1200×800 的图写到 `/tmp/annotate_probe.png`（蓝框 + 双翼箭头 + 白字带黑底衬「Fraqon 标注」），肉眼核对无误——文字图元在导出路径上不带任何缩放错位。

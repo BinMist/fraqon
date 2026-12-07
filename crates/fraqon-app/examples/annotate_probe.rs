@@ -41,14 +41,45 @@ fn shapes() -> Vec<Shape> {
             stroke: 3.0,
         },
         Shape::Text {
-            origin: Point::new(80.0, 400.0),
+            origin: Point::new(80.0, 330.0),
             text: "Fraqon 标注".into(),
             size: 14.0,
         },
     ]
 }
 
+/// 把三种标注烧进一张图，人工看一眼渲染对不对。
+fn dump_png() {
+    let f = frame(1200, 800, 2.0);
+    let out = fraqon_overlay::annotate::compose_export(
+        &f,
+        &shapes(),
+        2.0,
+        Theme::by_dark_mode(true),
+    )
+    .expect("compose");
+    let info = skia_safe::ImageInfo::new(
+        (out.size.width as i32, out.size.height as i32),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Unpremul,
+        None,
+    );
+    let data = skia_safe::Data::new_copy(&out.rgba);
+    let image = skia_safe::images::raster_from_data(
+        &info,
+        data,
+        out.size.width as usize * 4,
+    )
+    .expect("image");
+    let png = image
+        .encode_to_data(skia_safe::EncodedImageFormat::PNG)
+        .expect("png");
+    std::fs::write("/tmp/annotate_probe.png", png.as_bytes()).expect("write");
+    println!("已写出 /tmp/annotate_probe.png");
+}
+
 fn main() {
+    dump_png();
     // 1200×800 @2x 是常见的中等选区；1600×1200 用于看面积放大的影响。
     for (w, h) in [(1200i32, 800i32), (1600, 1200), (3024, 1964)] {
         let f = frame(w, h, 2.0);
