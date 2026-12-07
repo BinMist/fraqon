@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/fraqon-core", "crates/fraqon-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.90"
+repository = "https://github.com/<your-account>/fraqon"
+
+[workspace.dependencies]
+fraqon-core = { path = "crates/fraqon-core" }
+
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
