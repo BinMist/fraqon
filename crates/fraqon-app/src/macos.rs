@@ -16,7 +16,8 @@ use std::time::Instant;
 
 use crate::present::Presenter;
 use fraqon_capture::{Frame, RectInPixels};
-use fraqon_core::geometry::{Logical, Point};
+use fraqon_core::annotate::{Annotator, Tool};
+use fraqon_core::geometry::{Logical, Point, Rect};
 use fraqon_core::selection::SelectionMachine;
 use fraqon_overlay::{Backdrop, OverlayRenderer, OverlayScene};
 use fraqon_platform::{Hotkey, MacSystem, Permission, PermissionState, SystemIntegration};
@@ -24,9 +25,9 @@ use fraqon_ui::Theme;
 use tray_icon::TrayIcon;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowLevel};
 
 /// 托盘菜单动作。
@@ -88,6 +89,12 @@ struct App {
     capture: Option<Arc<fraqon_capture_mac::MacCapture>>,
     /// 本次会话抓哪块屏（`MacCapture` 的显示器下标）。多屏时跟随光标所在屏。
     display_index: usize,
+    /// 已确认的选区（逻辑点、窗口坐标）。标注坐标都相对它的左上角。
+    selection_logical: Option<fraqon_core::Rect<Logical>>,
+    annotator: Annotator,
+    modifiers: ModifiersState,
+    /// 是否正在拖一条标注（鼠标按下且没松）。
+    drawing: bool,
 }
 
 impl App {
@@ -102,6 +109,9 @@ impl App {
                 cursor: (0.0, 0.0),
                 show_toolbar: false,
                 backdrop: None,
+                annotate: None,
+                hover: None,
+                scale: 1.0,
             },
             selection: SelectionMachine::new(),
             size: PhysicalSize::new(1, 1),
@@ -115,6 +125,10 @@ impl App {
             capture_started: None,
             capture: None,
             display_index: 0,
+            selection_logical: None,
+            annotator: Annotator::new(),
+            modifiers: ModifiersState::empty(),
+            drawing: false,
         }
     }
 
@@ -215,6 +229,7 @@ impl App {
         );
         window.set_cursor(CursorIcon::Crosshair);
         cover_screen(&window, size, scale);
+        activate_overlay(&window);
 
         let presenter = Presenter::new(&window, size.width, size.height, self.scale);
         if presenter.is_none() {
@@ -223,8 +238,13 @@ impl App {
         self.renderer = Some(OverlayRenderer::new(size.width, size.height));
         self.presenter = presenter;
         self.selection.cancel();
+        self.annotator.clear();
+        self.selection_logical = None;
+        self.drawing = false;
         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
         self.scene.backdrop = None;
+        self.scene.annotate = None;
+        self.scene.scale = self.scale as f32;
         self.interactive_logged = false;
         self.window = Some(window);
 
@@ -245,7 +265,15 @@ impl App {
         self.frame = None;
         self.scene.backdrop = None;
         self.selection.cancel();
+        self.annotator.clear();
+        self.selection_logical = None;
+        self.drawing = false;
+        self.scene.annotate = None;
+        self.scene.hover = None;
         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
+        if let Some(window) = self.window.as_ref() {
+            window.set_ime_allowed(false);
+        }
         self.capture_in_flight = false;
         self.trigger_at = None;
         // Skia 的全局资源缓存会留着刚用过的位图/图像；整屏 3024×1964 一张就
@@ -342,20 +370,282 @@ impl App {
         }
     }
 
-    /// 松手：裁剪 → 剪贴板 → 落 PNG → 收起窗口。
-    fn commit(&mut self, rect: fraqon_core::geometry::Rect<Logical>) {
-        let Some(frame) = self.frame.as_ref() else {
-            tracing::warn!("帧还没到，本次框选作废");
-            self.end_capture();
+    fn editing(&self) -> bool {
+        self.selection_logical.is_some()
+    }
+
+    /// 选区确认 → 进入标注态：窗口不关，工具栏换成工具条。
+    fn enter_edit(&mut self, rect: Rect<Logical>) {
+        self.selection_logical = Some(rect);
+        self.scene.selection = self.to_skia(rect);
+        self.scene.show_toolbar = false;
+        self.scene.hover = None;
+        self.annotator.set_tool(Tool::Rect);
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor(CursorIcon::Default);
+        }
+        self.sync_annotate_view();
+        tracing::info!(
+            "选区确认 {:.0}×{:.0}，进入标注态",
+            rect.size.width,
+            rect.size.height
+        );
+    }
+
+    /// 把标注状态同步给渲染器。所有会改标注的地方都要调用它。
+    fn sync_annotate_view(&mut self) {
+        self.scene.annotate = Some(fraqon_overlay::AnnotateView {
+            scale: self.scale as f32,
+            shapes: self.annotator.shapes().to_vec(),
+            draft: self.annotator.draft().cloned(),
+            text: self.annotator.text_draft().cloned(),
+            tool: self.annotator.tool(),
+            can_undo: self.annotator.can_undo(),
+            can_redo: self.annotator.can_redo(),
+        });
+    }
+
+    fn hit_toolbar(&self, at: PhysicalPosition<f64>) -> Option<fraqon_overlay::ToolbarButton> {
+        // 工具条在逻辑点空间布局：视口、选区、鼠标位置都要先换算成逻辑点。
+        let scale = self.scale as f32;
+        let sel = self.scene.selection;
+        fraqon_overlay::annotate::hit_toolbar(
+            (self.size.width as f64 / self.scale) as f32,
+            (self.size.height as f64 / self.scale) as f32,
+            skia_safe::Rect::from_ltrb(
+                sel.left / scale,
+                sel.top / scale,
+                sel.right / scale,
+                sel.bottom / scale,
+            ),
+            ((at.x / self.scale) as f32, (at.y / self.scale) as f32),
+        )
+    }
+
+    /// 标注态下的按下：先看是不是点了工具条，否则当作落笔。
+    fn edit_press(&mut self, at: PhysicalPosition<f64>) {
+        let hit = self.hit_toolbar(at);
+        tracing::debug!("编辑态按下 {at:?}，工具条命中 {hit:?}");
+        if let Some(button) = hit {
+            self.toolbar_action(button);
+            return;
+        }
+        let Some(sel) = self.selection_logical else {
             return;
         };
-        let scale = self.scale;
-        let Some(cropped) = frame.crop(RectInPixels::new(
-            rect.left() * scale,
-            rect.top() * scale,
-            rect.size.width * scale,
-            rect.size.height * scale,
-        )) else {
+        let p = self.to_logical(at);
+        let inside =
+            p.x >= sel.left() && p.x <= sel.right() && p.y >= sel.top() && p.y <= sel.bottom();
+        if !inside {
+            // 点到选区外面：正在输入的文字先收尾，然后什么都不画。
+            self.finish_typing();
+            self.sync_annotate_view();
+            return;
+        }
+        self.finish_typing();
+        self.annotator
+            .press(Point::new(p.x - sel.left(), p.y - sel.top()));
+        self.drawing = true;
+        if self.annotator.is_typing() {
+            self.set_ime(true, p);
+        }
+        self.sync_annotate_view();
+    }
+
+    fn toolbar_action(&mut self, button: fraqon_overlay::ToolbarButton) {
+        use fraqon_overlay::ToolbarButton as B;
+        match button {
+            B::Rect => self.annotator.set_tool(Tool::Rect),
+            B::Arrow => self.annotator.set_tool(Tool::Arrow),
+            B::Text => self.annotator.set_tool(Tool::Text),
+            B::Undo => {
+                self.annotator.undo();
+            }
+            B::Redo => {
+                self.annotator.redo();
+            }
+            B::Drag => {
+                self.start_drag();
+                return;
+            }
+            B::Done => {
+                self.finish_typing();
+                if let Some(rect) = self.selection_logical {
+                    self.commit(rect);
+                }
+                return;
+            }
+            B::Cancel => {
+                self.end_capture();
+                return;
+            }
+        }
+        self.drawing = false;
+        self.set_ime(false, Point::new(0.0, 0.0));
+        self.sync_annotate_view();
+    }
+
+    /// 开关输入法。文字工具下必须开，否则中文打不进去。
+    fn set_ime(&self, allowed: bool, at: Point<Logical>) {
+        if let Some(window) = self.window.as_ref() {
+            window.set_ime_allowed(allowed);
+            if allowed {
+                let scale = self.scale;
+                window.set_ime_cursor_area(
+                    PhysicalPosition::new(at.x * scale, at.y * scale),
+                    PhysicalSize::new(2.0, 20.0 * scale),
+                );
+            }
+        }
+    }
+
+    fn finish_typing(&mut self) {
+        if self.annotator.finish_text() {
+            self.set_ime(false, Point::new(0.0, 0.0));
+        }
+    }
+
+    fn handle_key(&mut self, key: &Key, text: Option<&str>) {
+        let cmd = self.modifiers.super_key();
+        match key {
+            Key::Named(NamedKey::Escape) => {
+                if self.annotator.is_typing() {
+                    self.annotator.cancel_text();
+                    self.set_ime(false, Point::new(0.0, 0.0));
+                    self.sync_annotate_view();
+                    self.redraw();
+                } else {
+                    self.end_capture();
+                }
+            }
+            Key::Named(NamedKey::Enter) => {
+                if self.annotator.is_typing() {
+                    self.finish_typing();
+                    self.sync_annotate_view();
+                    self.redraw();
+                } else if self.editing()
+                    && let Some(rect) = self.selection_logical
+                {
+                    self.commit(rect);
+                }
+            }
+            Key::Character(ch) if cmd => {
+                let lower = ch.to_lowercase();
+                match lower.as_str() {
+                    "z" => {
+                        if self.modifiers.shift_key() {
+                            self.annotator.redo();
+                        } else {
+                            self.annotator.undo();
+                        }
+                        self.sync_annotate_view();
+                        self.redraw();
+                    }
+                    "c" => {
+                        if self.editing()
+                            && let Some(rect) = self.selection_logical
+                        {
+                            self.commit(rect);
+                        }
+                    }
+                    "r" => self.recapture(),
+                    _ => {}
+                }
+            }
+            // 输入法没接住的直接字符（英文、被注入的 Unicode 串）也要能打进去，
+            // 否则「文字工具点了没反应」；中文走上面的 `Ime::Commit`。
+            Key::Character(ch) if self.annotator.is_typing() => {
+                self.annotator.insert_text(ch);
+                self.sync_annotate_view();
+                self.redraw();
+            }
+            Key::Character(ch) => match ch.as_str() {
+                "1" => self.toolbar_action(fraqon_overlay::ToolbarButton::Rect),
+                "2" => self.toolbar_action(fraqon_overlay::ToolbarButton::Arrow),
+                "3" => self.toolbar_action(fraqon_overlay::ToolbarButton::Text),
+                _ => {}
+            },
+            _ => {}
+        }
+        let _ = text;
+    }
+
+    /// R：丢弃当前帧重抓，标注一起清掉。
+    fn recapture(&mut self) {
+        if let Some(window) = self.window.as_ref() {
+            window.set_visible(false);
+        }
+        self.frame = None;
+        self.annotator.clear();
+        self.selection_logical = None;
+        self.drawing = false;
+        self.selection.cancel();
+        self.scene.annotate = None;
+        self.scene.backdrop = None;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_backdrop(None);
+        }
+        self.request_capture();
+    }
+
+    /// 松手：裁剪 → 剪贴板 → 落 PNG → 收起窗口。
+    /// 按选区裁剪并把标注烧进成品。没有标注就复用原帧，不做多余合成。
+    fn composed_frame(&self, rect: Rect<Logical>) -> Option<Frame> {
+        let frame = self.frame.as_ref()?;
+        let cropped = frame.crop(RectInPixels::new(
+            rect.left() * self.scale,
+            rect.top() * self.scale,
+            rect.size.width * self.scale,
+            rect.size.height * self.scale,
+        ))?;
+        if self.annotator.shapes().is_empty() {
+            return Some(cropped);
+        }
+        let shapes = self.annotator.shapes().to_vec();
+        match fraqon_overlay::annotate::compose_export(
+            &cropped,
+            &shapes,
+            self.scale as f32,
+            self.scene.theme,
+        ) {
+            Some(composed) => Some(composed),
+            None => {
+                tracing::warn!("标注合成失败，回退到未标注版本");
+                Some(cropped)
+            }
+        }
+    }
+
+    /// 「拖出」：起一次 AppKit 拖拽会话，直接把成品丢进别的 App。
+    fn start_drag(&mut self) {
+        let Some(rect) = self.selection_logical else {
+            return;
+        };
+        self.finish_typing();
+        let Some(frame) = self.composed_frame(rect) else {
+            tracing::warn!("没有可用帧，拖拽取消");
+            return;
+        };
+        let png = match crate::output::encode_png(&frame) {
+            Ok(png) => png,
+            Err(err) => {
+                tracing::error!("拖拽编码失败：{err}");
+                return;
+            }
+        };
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if crate::drag::begin_from_window(window, &png) {
+            tracing::debug!("拖拽会话已发起（{} KB）", png.len() / 1024);
+        } else {
+            tracing::warn!("拖拽会话没能发起（可能不在鼠标事件里）");
+        }
+    }
+
+    fn commit(&mut self, rect: fraqon_core::geometry::Rect<Logical>) {
+        tracing::debug!("提交选区");
+        let Some(cropped) = self.composed_frame(rect) else {
             tracing::warn!("选区为空或越界");
             self.end_capture();
             return;
@@ -423,7 +713,17 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::RedrawRequested => self.paint(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.scene.cursor = (position.x as f32, position.y as f32);
-                if let Some(rect) = self.selection.drag_to(self.to_logical(position)) {
+                if self.editing() {
+                    let p = self.to_logical(position);
+                    if self.drawing
+                        && let Some(sel) = self.selection_logical
+                    {
+                        self.annotator
+                            .drag(Point::new(p.x - sel.left(), p.y - sel.top()));
+                    }
+                    self.scene.hover = self.hit_toolbar(position);
+                    self.sync_annotate_view();
+                } else if let Some(rect) = self.selection.drag_to(self.to_logical(position)) {
                     self.scene.selection = self.to_skia(rect);
                 }
                 self.redraw();
@@ -438,34 +738,61 @@ impl ApplicationHandler<AppEvent> for App {
                         f64::from(self.scene.cursor.0),
                         f64::from(self.scene.cursor.1),
                     );
-                    self.selection.press(self.to_logical(at));
-                    self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
+                    if self.editing() {
+                        self.edit_press(at);
+                    } else {
+                        self.selection.press(self.to_logical(at));
+                        self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
+                    }
                     self.redraw();
                 }
                 ElementState::Released => {
-                    if let Some(rect) = self.selection.release() {
-                        self.commit(rect);
+                    if self.editing() {
+                        if self.drawing {
+                            self.drawing = false;
+                            if self.annotator.release() {
+                                tracing::debug!("标注 {} 条", self.annotator.shapes().len());
+                            }
+                            self.sync_annotate_view();
+                        }
+                    } else if let Some(rect) = self.selection.release() {
+                        self.enter_edit(rect);
                     } else {
                         // 单击不拖拽：当作取消，别留一个 0 尺寸选区挂着。
                         self.end_capture();
                     }
+                    self.redraw();
                 }
             },
-            WindowEvent::KeyboardInput { event, .. } => match event.logical_key {
-                Key::Named(NamedKey::Escape) => self.end_capture(),
-                Key::Character(ref ch) if ch.eq_ignore_ascii_case("r") => {
-                    if let Some(window) = self.window.as_ref() {
-                        window.set_visible(false);
-                    }
-                    self.frame = None;
-                    self.scene.backdrop = None;
-                    if let Some(renderer) = self.renderer.as_mut() {
-                        renderer.set_backdrop(None);
-                    }
-                    self.request_capture();
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::Ime(ime) => match ime {
+                Ime::Commit(text) => {
+                    tracing::debug!("IME commit: {text:?}");
+                    self.annotator.insert_text(&text);
+                    self.sync_annotate_view();
+                    self.redraw();
+                }
+                Ime::Preedit(text, _) => {
+                    tracing::debug!("IME preedit: {text:?}");
+                    self.annotator.set_preedit(&text);
+                    self.sync_annotate_view();
+                    self.redraw();
                 }
                 _ => {}
             },
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    tracing::trace!(
+                        "键 {:?} text={:?} typing={}",
+                        event.logical_key,
+                        event.text,
+                        self.annotator.is_typing()
+                    );
+                    self.handle_key(&event.logical_key, event.text.as_deref());
+                }
+            }
             WindowEvent::CloseRequested => self.end_capture(),
             _ => {}
         }
@@ -594,6 +921,36 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64) {
                 }
             }
         }
+    }
+}
+
+/// 把覆盖层变成 key window 并激活本应用。
+///
+/// 不做这一步的后果很具体：不开输入法时键盘事件还能收到，但一旦
+/// `set_ime_allowed(true)`，字符会进输入上下文，而上下文没有焦点客户端，直接
+/// 被丢掉——表现就是「文字工具点了没反应」。
+fn activate_overlay(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSView};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: 都在主线程，且视图/窗口在调用期间存活。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        if let Some(ns_window) = view.window() {
+            ns_window.makeKeyAndOrderFront(None);
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        app.activate();
     }
 }
 

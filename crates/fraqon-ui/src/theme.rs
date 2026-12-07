@@ -33,6 +33,11 @@ impl Color {
         }
     }
 
+    /// 只换透明度，保留三通道。
+    pub const fn with_alpha(self, a: u8) -> Self {
+        Self { a, ..self }
+    }
+
     /// WCAG 2.1 相对亮度，用于对比度计算。
     pub fn relative_luminance(&self) -> f64 {
         fn linearize(channel: u8) -> f64 {

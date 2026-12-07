@@ -178,3 +178,32 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 `NSPasteboard` 只在主线程动（`addTypes_owner` / `setData_forType` 都是 AppKit 调用），所以后台只做纯 CPU 的编码和文件 IO，回投用 `EventLoopProxy`。
 
 验证：截完直接 `pb.data(forType:)` 取两种格式落盘比对，`public.png` 243 KB / `public.tiff` 327 KB，两张图内容与颜色一致（CGImage 用 `CGImageAlphaInfo::Last | Order32Big` 组 RGBA8888，没有 R/B 互换）。
+
+## 2026-12-07 · M3 标注
+
+### 绘制与合成
+
+| 项目 | 实测 |
+|---|---|
+| `compose_export` 1200×800 | 中位 **2.60 ms**（2.39 / 32.19） |
+| `compose_export` 1600×1200 | 中位 **4.70 ms**（4.38 / 6.04） |
+| `compose_export` 3024×1964 | 中位 **13.51 ms**（12.99 / 17.99） |
+| 提交（compose + LZW TIFF + 落盘） | 1200×800 全程 **14.4 ms** 进剪贴板 |
+| 拖出编码（PNG，1200×800） | 6–131 KB 视内容而定，与选区复杂度同量级 |
+
+探针：`cargo run --release -p fraqon-app --example annotate_probe`（3 种尺寸 × 7 次取中位）。第一次采样 32 ms 是 Skia surface 首次分配的固定成本，之后稳定。
+
+### 拖拽贴图验证
+
+用 `/tmp/DropProbe.swift` 起的 AppKit 探针窗口（`registerForDraggedTypes([.tiff, .png, .fileURL])`，收到图就把类型与尺寸写 `/tmp/dropprobe.txt`）：
+
+- 600×400pt 选区（含矩形标注）拖到探针窗口 → `types=["public.tiff","NeXT TIFF v4.0 pasteboard type"]`、`image=1200x800` ✅
+- 会话结束回调 `op=NSDragOperation(1)`（Copy），覆盖层 `ignoresMouseEvents` 自动恢复 ✅
+- 同一次会话里紧接着点「完成」→ `已复制 1200×800（TIFF）14.36 ms` + 落盘 ✅
+
+### 踩坑记录
+
+1. **工具条画在物理像素、命中测试用逻辑点 → 全点不中。** `view.scale=2` 时按钮落在 2 倍坐标上，日志一路 `命中工具条 None`。修法：`draw_toolbar` 内部统一 `canvas.scale(scale)`，`hit_toolbar` 把视口/选区/鼠标位置都除以 scale，两边共用逻辑点口径。
+2. **覆盖层吃掉 drop。** 不改 `setIgnoresMouseEvents` 时，拖到哪儿都是自己接住，探针永远收不到；改成拖拽期间忽略鼠标、`draggingSession:endedAtPoint:operation:` 里恢复后一次通过。
+3. **IME 需要 key window。** 只 `set_ime_allowed(true)` 不够，字符进输入上下文但没有 focus client 会被丢掉（日志里只有第一个按键有反应）。补 `makeKeyAndOrderFront` + `NSApp.activate` 后中文正常。
+4. **`ProtocolObject::from_ref` 而不是 `from_retained`。** `NSImage` / `DragSource` 转成 `ProtocolObject<dyn ...>` 时用 `from_ref(&*obj)`，`from_retained` 返回的是 `Retained<ProtocolObject<_>>`，类型对不上。

@@ -13,6 +13,8 @@
 #[derive(Debug, Default)]
 pub struct Overlay;
 
+pub mod annotate;
 pub mod renderer;
 
+pub use annotate::{AnnotateView, ToolbarButton};
 pub use renderer::{Backdrop, OverlayRenderer, OverlayScene};

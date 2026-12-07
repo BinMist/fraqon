@@ -10,6 +10,8 @@
 use std::sync::Arc;
 
 use fraqon_ui::{Color, Radius, Theme};
+
+use crate::annotate::{AnnotateView, ToolbarButton, draw_annotations, draw_toolbar};
 use skia_safe::{
     AlphaType, Canvas, ClipOp, ColorType, Data, Image, ImageInfo, Paint, PaintStyle, Rect,
     SamplingOptions,
@@ -35,6 +37,12 @@ pub struct OverlayScene {
     pub show_toolbar: bool,
     /// 还没抓到帧时为 `None`：先上蒙版与工具栏，帧到了再补绘底图。
     pub backdrop: Option<Backdrop>,
+    /// 选区已确认、进入标注态时才有值。
+    pub annotate: Option<AnnotateView>,
+    /// 鼠标悬停的工具栏按钮（只影响视觉反馈）。
+    pub hover: Option<ToolbarButton>,
+    /// 画布比例：逻辑点 → 物理像素。
+    pub scale: f32,
 }
 
 impl OverlayScene {
@@ -52,6 +60,9 @@ impl OverlayScene {
             cursor: (w * 0.42, h * 0.38),
             show_toolbar: true,
             backdrop: None,
+            annotate: None,
+            hover: None,
+            scale: 2.0,
         }
     }
 }
@@ -144,10 +155,27 @@ impl OverlayRenderer {
             None
         };
         draw_scrim(canvas, w, h, scene.theme, hole);
+
+        if let Some(view) = scene.annotate.as_ref() {
+            // 标注态：不再画控制点与准星，避免和「正在画的东西」抢注意力。
+            draw_selection_border(canvas, scene.selection, scene.theme);
+            draw_annotations(canvas, scene.selection, view, scene.theme);
+            draw_toolbar(
+                canvas,
+                w,
+                h,
+                scene.selection,
+                scene.theme,
+                view,
+                scene.hover,
+            );
+            return;
+        }
+
         draw_selection(canvas, scene);
         draw_crosshair(canvas, w, h, scene);
         if scene.show_toolbar {
-            draw_toolbar(canvas, w, scene);
+            draw_toolbar_placeholder(canvas, w, scene);
         }
     }
 }
@@ -231,7 +259,16 @@ fn draw_crosshair(canvas: &Canvas, w: f32, h: f32, scene: &OverlayScene) {
     canvas.draw_line((0.0, cy), (w, cy), &paint);
 }
 
-fn draw_toolbar(canvas: &Canvas, w: f32, scene: &OverlayScene) {
+fn draw_selection_border(canvas: &Canvas, sel: Rect, theme: Theme) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(1.0);
+    paint.set_color(skia_color(theme.accent));
+    canvas.draw_rect(sel, &paint);
+}
+
+fn draw_toolbar_placeholder(canvas: &Canvas, w: f32, scene: &OverlayScene) {
     let theme = scene.theme;
     let bar_w = 344.0_f32;
     let bar_h = 44.0_f32;

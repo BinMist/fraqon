@@ -31,7 +31,7 @@ objc2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSEvent", "NSResponder", "NSApplication", "NSGraphics", "NSPasteboard", "NSBitmapImageRep"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSEvent", "NSResponder", "NSApplication", "NSGraphics", "NSPasteboard", "NSBitmapImageRep", "NSImage", "NSDraggingItem", "NSDraggingSession", "NSDragging", "NSPasteboardItem"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSString"] }
 
 # 托盘与菜单：系统原生控件，比手写 NSStatusItem 省事且行为正确。

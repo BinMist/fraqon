@@ -319,3 +319,58 @@ M1 结束时能「抓一次、框一次、进剪贴板」，但每次都要从�
 - 代价：每次重装/换版本都要重新授权屏幕录制权限（TCC 把 ad-hoc 签名当成换了个 app）；首次打开会被 Gatekeeper 拦，分发说明里要写清「右键 → 打开」或 `xattr -dr com.apple.quarantine`。
 - 不做 App Store：沙盒会限制录屏权限与全屏覆盖窗，跟截图工具的产品形态冲突。
 - 保留退路：`packaging/Info.plist` 与 `scripts/bundle.sh` 都不写死签名身份，将来买号只需在打包脚本里补一步 `codesign --options runtime` + `notarytool`，不用改代码。
+
+## 10. M3 · 标注（✅ 2026-12-07）
+
+M2 出来的东西能截图、能进剪贴板，但截到「要指的地方」还得再开别的工具画圈。M3 补的是**从截到能用**的最后一段：框完直接画、直接写、直接拖走。
+
+范围按用户圈定：**矩形 / 箭头 / 文字三种标注 + 撤销重做 + 拖拽贴图**。明确不做：马赛克/模糊、序号、高亮笔、可再选中已有标注（当前只支持叠加与撤销）。
+
+### 10.1 分层与坐标
+
+| 层 | 职责 | 关键约束 |
+|---|---|---|
+| `fraqon-core::annotate` | 纯模型：`Tool` / `Shape` / `TextDraft` / `Annotator`，含撤销栈与 redo 分支 | 不依赖 Skia，坐标一律**相对选区左上角的逻辑点**，20 个单测覆盖 |
+| `fraqon-overlay::annotate` | 工具条布局/命中/绘制、标注绘制、`compose_export` | 工具条按逻辑点设计，画布是物理像素，绘制入口统一 `canvas.scale(scale)` 一次 |
+| `fraqon-app::macos` | 事件路由：松手进入标注态，工具栏点击、落笔、键盘、IME | 输入态与绘制态互斥，`set_ime_allowed` 只在文字工具激活时打开 |
+
+`MIN_EXTENT = 4.0`：拖动范围小于 4 点不算一条标注，避免误点留下碎屑。草稿不进撤销栈，`release` 时才落一条；正在输入的文字按 ⌘Z 先收掉这个草稿，而不是撤回上一条图形。
+
+### 10.2 交互与快捷键
+
+| 操作 | 结果 |
+|---|---|
+| 框选后松手 | 进入标注态：选区不压暗、四周压暗，工具条贴在选区下方 12pt（放不下翻到上方） |
+| 1 / 2 / 3 | 切矩形 / 箭头 / 文字 |
+| 选区内按下拖动 | 落笔；反向拖也成立（`Rect::from_points` 重建） |
+| 文字工具点击 | 置 IME 草稿，`Ime::Preedit/Commit` 走系统输入法，回车收字 |
+| ⌘Z / ⇧⌘Z | 撤销 / 重做；新标注会清空 redo 分支 |
+| ⌘C / Enter | 提交（标注烧进成品） |
+| Esc | 输入中先收字，否则收窗 |
+| ⌘R | 重抓一帧 |
+| 拖出 | 起一次 AppKit 拖拽，成品直接落进目标 App |
+
+### 10.3 拖拽贴图：两个绕不开的坑
+
+1. **拖拽源必须自己定义。** `NSDraggingSession` 要求一个遵循 `NSDraggingSource` 的对象，`NSView` 不符合。`crates/fraqon-app/src/drag.rs` 用 `define_class!` 定义 `FraqonDragSource`，只实现「允许复制」+ 「结束回调」。
+2. **覆盖层会吃掉 drop。** 全屏覆盖窗压在目标 App 上，落点被自己接住，目标永远收不到。做法：拖拽开始前 `setIgnoresMouseEvents(true)`，在 `draggingSession:endedAtPoint:operation:` 里恢复——不能用「拖拽结束后下一帧」之类的时间点猜，AppKit 的会话结束回调是唯一可靠时点。
+
+验证用具名 drop 探针（`/tmp/DropProbe.swift`，注册 `.tiff/.png/.fileURL` 并把收到的图尺寸写文件）：600×400pt 选区拖出 → 探针收到 `1200x800`、`op=Copy`；同一次会话拖完后覆盖层恢复正常，点「完成」仍能正常提交（`已保存 fraqon-20261207-230848.png`）。
+
+### 10.4 导出合成
+
+`compose_export(frame, shapes, scale, theme)`：新建 `raster_n32_premul` surface → 画原帧 → `canvas.scale(scale)` 后重画标注 → `read_pixels` 成新的 RGBA8888 `Frame`。没标注时直接返回裁剪结果，不做多余合成。
+
+| 选区 | compose 中位 | 最好 / 最差 |
+|---|---|---|
+| 1200×800 | 2.60 ms | 2.39 / 32.19 ms |
+| 1600×1200 | 4.70 ms | 4.38 / 6.04 ms |
+| 3024×1964（整屏） | 13.51 ms | 12.99 / 17.99 ms |
+
+跟 TIFF 写入（28–33 ms）叠加，仍在「松手 → 剪贴板 ≤ 50 ms」预算内；真正的瓶颈依旧是 PNG 编码，所以 PNG 仍走后台线程。
+
+### 10.5 已知取舍
+
+- **标注不可再编辑**：落笔即成图元，只能撤销。要「选中已有标注拖动/改色」得引入命中测试 + 选中态 + 控制点，工作量约等于再做半个 M3，等有明确需求再说。
+- **工具条在 Retina 上要先缩放**：画布是物理像素、布局是逻辑点，漏一次 `canvas.scale` 就会「画在 A、点不中」——M3 踩过一次，`hit_toolbar` 和 `draw_toolbar` 现在共用同一套逻辑点口径。
+- **中文输入依赖窗口是 key window**：`set_ime_allowed(true)` 后字符进输入上下文，但窗口不是 key 就会丢。`activate_overlay()` 里 `makeKeyAndOrderFront` + `activate` 是必需步骤。

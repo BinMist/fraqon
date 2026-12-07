@@ -6,8 +6,9 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused))]
 
 #[cfg(target_os = "macos")]
-mod macos;
+mod drag;
 #[cfg(target_os = "macos")]
+mod macos;
 mod output;
 mod present;
 mod tray;
