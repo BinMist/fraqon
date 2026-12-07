@@ -129,6 +129,23 @@ pub(crate) fn write_tiff(frame: &Frame) -> Result<(), String> {
     Ok(())
 }
 
+/// 纯文本进剪贴板：取色结果只有 7 个字符，不值得排队等编码。
+pub(crate) fn write_text(text: &str) -> Result<(), String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_foundation::NSString;
+
+    // SAFETY: 主线程调用；`NSString` 在本次调用期间存活。
+    unsafe {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        let value = NSString::from_str(text);
+        if !pasteboard.setString_forType(&value, NSPasteboardTypeString) {
+            return Err("NSPasteboard 写文本失败".into());
+        }
+    }
+    Ok(())
+}
+
 /// PNG 编好后追加到同一个剪贴板条目上。
 ///
 /// `addTypes` 只声明新类型、不清空内容，先写的 TIFF 还在；若用户中途已经

@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use fraqon_ui::{Color, Radius, Theme};
 
-use crate::annotate::{AnnotateView, ToolbarButton, draw_annotations, draw_toolbar};
+use crate::annotate::{AnnotateView, ToolbarButton, draw_annotations, draw_toolbar, ui_font};
+use fraqon_core::magnifier::Magnifier;
 use skia_safe::{
-    AlphaType, Canvas, ClipOp, ColorType, Data, Image, ImageInfo, Paint, PaintStyle, Rect,
-    SamplingOptions,
+    AlphaType, Canvas, ClipOp, ColorType, Data, FilterMode, Image, ImageInfo, Paint, PaintStyle,
+    Rect, SamplingOptions,
 };
 
 /// 抓到的屏幕帧，作为覆盖层底图。渲染器负责把它包成 Skia 图像并缓存，
@@ -43,6 +44,10 @@ pub struct OverlayScene {
     pub hover: Option<ToolbarButton>,
     /// 画布比例：逻辑点 → 物理像素。
     pub scale: f32,
+    /// 光标下的候选窗口（物理像素），点一下就选它。
+    pub snap: Option<Rect>,
+    /// 放大镜落位（逻辑点）。拖拽或悬停时才有值。
+    pub magnifier: Option<Magnifier>,
 }
 
 impl OverlayScene {
@@ -63,6 +68,8 @@ impl OverlayScene {
             annotate: None,
             hover: None,
             scale: 2.0,
+            snap: None,
+            magnifier: None,
         }
     }
 }
@@ -71,6 +78,8 @@ pub struct OverlayRenderer {
     width: u32,
     height: u32,
     backdrop: Option<Image>,
+    /// 底图原始像素，放大镜读色用（`Backdrop` 内部是 `Arc`，克隆不复制）。
+    backdrop_px: Option<Backdrop>,
 }
 
 impl std::fmt::Debug for OverlayRenderer {
@@ -88,6 +97,7 @@ impl OverlayRenderer {
             width: width.max(1),
             height: height.max(1),
             backdrop: None,
+            backdrop_px: None,
         }
     }
 
@@ -95,6 +105,7 @@ impl OverlayRenderer {
     ///
     /// 这里会复制一次像素到 Skia 的 `Data`，只有抓帧完成时调用一次，不在绘制路径上。
     pub fn set_backdrop(&mut self, backdrop: Option<&Backdrop>) {
+        self.backdrop_px = backdrop.cloned();
         self.backdrop = backdrop.and_then(|b| {
             let info = ImageInfo::new(
                 (b.width as i32, b.height as i32),
@@ -173,7 +184,20 @@ impl OverlayRenderer {
         }
 
         draw_selection(canvas, scene);
+        if let Some(snap) = scene.snap {
+            draw_snap(canvas, snap, scene.theme, scene.scale);
+        }
         draw_crosshair(canvas, w, h, scene);
+        if let Some(magnifier) = scene.magnifier {
+            draw_magnifier(
+                canvas,
+                h,
+                scene,
+                magnifier,
+                self.backdrop.as_ref(),
+                self.backdrop_px.as_ref(),
+            );
+        }
         if scene.show_toolbar {
             draw_toolbar_placeholder(canvas, w, scene);
         }
@@ -266,6 +290,176 @@ fn draw_selection_border(canvas: &Canvas, sel: Rect, theme: Theme) {
     paint.set_stroke_width(1.0);
     paint.set_color(skia_color(theme.accent));
     canvas.draw_rect(sel, &paint);
+}
+
+/// 吸附高亮：整窗描边 + 四角加粗刻线，和「自己拖出来的选区」区分开。
+fn draw_snap(canvas: &Canvas, snap: Rect, theme: Theme, scale: f32) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(2.0 * scale);
+    paint.set_color(skia_color(Color::rgba(
+        theme.accent.r,
+        theme.accent.g,
+        theme.accent.b,
+        200,
+    )));
+    canvas.draw_rect(snap, &paint);
+
+    // 四角的 L 形刻线，长度取短边的 8%，最长 24 逻辑点。
+    let arm = (snap.width().min(snap.height()) * 0.08).clamp(8.0 * scale, 24.0 * scale);
+    paint.set_stroke_width(4.0 * scale);
+    paint.set_color(skia_color(theme.accent));
+    let (l, t, r, b) = (snap.left(), snap.top(), snap.right(), snap.bottom());
+    for (x0, y0, x1, y1) in [
+        (l, t, l + arm, t),
+        (l, t, l, t + arm),
+        (r, t, r - arm, t),
+        (r, t, r, t + arm),
+        (l, b, l + arm, b),
+        (l, b, l, b - arm),
+        (r, b, r - arm, b),
+        (r, b, r, b - arm),
+    ] {
+        canvas.draw_line((x0, y0), (x1, y1), &paint);
+    }
+}
+
+/// 放大镜：光标旁一块 `zoom` 倍的像素窗，附中心取色。
+fn draw_magnifier(
+    canvas: &Canvas,
+    viewport_h: f32,
+    scene: &OverlayScene,
+    magnifier: Magnifier,
+    image: Option<&Image>,
+    pixels: Option<&Backdrop>,
+) {
+    let scale = scene.scale;
+    let panel = Rect::from_xywh(
+        magnifier.panel.left() as f32 * scale,
+        magnifier.panel.top() as f32 * scale,
+        magnifier.panel.size.width as f32 * scale,
+        magnifier.panel.size.height as f32 * scale,
+    );
+
+    // 底板：半透明深色，底图缺失时也要看得见面板在哪。
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(Color::rgba(24, 24, 27, 235)));
+    canvas.draw_round_rect(
+        panel,
+        Radius::SM as f32 * scale,
+        Radius::SM as f32 * scale,
+        &paint,
+    );
+
+    if let Some(image) = image {
+        let src = Rect::from_xywh(
+            magnifier.source.left() as f32 * scale,
+            magnifier.source.top() as f32 * scale,
+            magnifier.source.size.width as f32 * scale,
+            magnifier.source.size.height as f32 * scale,
+        );
+        canvas.save();
+        let clip = skia_safe::RRect::new_rect_xy(
+            panel,
+            Radius::SM as f32 * scale,
+            Radius::SM as f32 * scale,
+        );
+        canvas.clip_rrect(clip, skia_safe::ClipOp::Intersect, true);
+        // 最近邻取样：放大镜的意义就是看清像素边界，插值会把格子糊掉。
+        canvas.draw_image_rect_with_sampling_options(
+            image,
+            Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
+            panel,
+            SamplingOptions::from(FilterMode::Nearest),
+            &paint,
+        );
+
+        // 像素格：一格 = zoom 个逻辑点。
+        let cell = magnifier.zoom * scale;
+        if cell >= 6.0 {
+            let mut grid = Paint::default();
+            grid.set_anti_alias(false);
+            grid.set_style(PaintStyle::Stroke);
+            grid.set_stroke_width(1.0);
+            // 中性灰：纯白网格在浅色界面上完全看不见，纯黑在深色上同理。
+            grid.set_color(skia_color(Color::rgba(140, 140, 140, 110)));
+            let mut x = panel.left();
+            while x <= panel.right() {
+                canvas.draw_line((x, panel.top()), (x, panel.bottom()), &grid);
+                x += cell;
+            }
+            let mut y = panel.top();
+            while y <= panel.bottom() {
+                canvas.draw_line((panel.left(), y), (panel.right(), y), &grid);
+                y += cell;
+            }
+        }
+        canvas.restore();
+    }
+
+    // 面板描边。
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(1.0 * scale);
+    paint.set_color(skia_color(Color::rgba(255, 255, 255, 60)));
+    canvas.draw_round_rect(
+        panel,
+        Radius::SM as f32 * scale,
+        Radius::SM as f32 * scale,
+        &paint,
+    );
+
+    // 中心方块：标出「这一格就是取到的颜色」。
+    let center = panel.center();
+    let half = magnifier.zoom * scale / 2.0;
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(1.5 * scale);
+    paint.set_color(skia_color(scene.theme.accent));
+    canvas.draw_rect(
+        Rect::from_xywh(center.x - half, center.y - half, half * 2.0, half * 2.0),
+        &paint,
+    );
+
+    // 取色文字：贴在面板下方，出屏就贴上方。
+    let hex = pixels.and_then(|b| {
+        let cx = (scene.cursor.0).max(0.0) as usize;
+        let cy = (scene.cursor.1).max(0.0) as usize;
+        fraqon_core::magnifier::hex_at(&b.rgba, b.width as usize, b.height as usize, cx, cy)
+    });
+    let Some(hex) = hex else {
+        return;
+    };
+    let font = ui_font(12.0 * scale, false);
+    let text_w = font.measure_str(&hex, Some(&paint)).0;
+    let pad = 6.0 * scale;
+    let chip_w = text_w + pad * 2.0;
+    let chip_h = 20.0 * scale;
+    let mut cy = panel.bottom() + 6.0 * scale;
+    if cy + chip_h > viewport_h {
+        cy = panel.top() - chip_h - 6.0 * scale;
+    }
+    let chip = Rect::from_xywh(center.x - chip_w / 2.0, cy, chip_w, chip_h);
+
+    paint.set_style(PaintStyle::Fill);
+    paint.set_color(skia_color(Color::rgba(0, 0, 0, 200)));
+    canvas.draw_round_rect(
+        chip,
+        Radius::SM as f32 * scale,
+        Radius::SM as f32 * scale,
+        &paint,
+    );
+
+    paint.set_color(skia_color(Color::rgb(255, 255, 255)));
+    canvas.draw_str(
+        &hex,
+        (
+            chip.left() + pad,
+            chip.top() + chip_h * 0.5 + font.size() * 0.36,
+        ),
+        &font,
+        &paint,
+    );
 }
 
 fn draw_toolbar_placeholder(canvas: &Canvas, w: f32, scene: &OverlayScene) {

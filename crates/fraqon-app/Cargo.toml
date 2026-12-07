@@ -29,8 +29,8 @@ workspace = true
 # 覆盖层要压过菜单栏，winit 的 WindowLevel 只到 NSFloatingWindowLevel，
 # 够不到 NSStatusWindowLevel，只能直接拿 NSWindow 改。
 objc2 = "0.6"
-objc2-core-foundation = "0.3"
-objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace"] }
+objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFDictionary", "CFString", "CFNumber"] }
+objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace", "CGWindow", "CGWindowLevel"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSEvent", "NSResponder", "NSApplication", "NSGraphics", "NSPasteboard", "NSBitmapImageRep", "NSImage", "NSDraggingItem", "NSDraggingSession", "NSDragging", "NSPasteboardItem"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSString"] }

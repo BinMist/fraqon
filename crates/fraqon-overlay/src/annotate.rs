@@ -454,7 +454,7 @@ fn skia_color(c: Color) -> skia_safe::Color {
 }
 
 /// 界面字体：优先苹方，中文标注不至于掉成方框。
-fn ui_font(size: f32, bold: bool) -> Font {
+pub(crate) fn ui_font(size: f32, bold: bool) -> Font {
     use std::sync::OnceLock;
     static TYPEFACE: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
 

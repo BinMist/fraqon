@@ -4,7 +4,9 @@
 
 pub mod annotate;
 pub mod geometry;
+pub mod magnifier;
 pub mod selection;
+pub mod snap;
 
 pub use annotate::{Annotator, Shape, TextDraft, Tool};
 pub use geometry::{DisplaySpace, Global, ImageSpace, Logical, Physical, Point, Rect, Size};

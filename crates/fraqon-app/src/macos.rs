@@ -12,13 +12,15 @@
 
 use std::sync::Arc;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::present::Presenter;
 use fraqon_capture::{Frame, RectInPixels};
 use fraqon_core::annotate::{Annotator, Tool};
-use fraqon_core::geometry::{Logical, Point, Rect};
-use fraqon_core::selection::SelectionMachine;
+use fraqon_core::geometry::{Logical, Point, Rect, Size};
+use fraqon_core::magnifier;
+use fraqon_core::selection::{Phase, SelectionMachine};
+use fraqon_core::snap;
 use fraqon_overlay::{Backdrop, OverlayRenderer, OverlayScene};
 use fraqon_platform::{Hotkey, MacSystem, Permission, PermissionState, SystemIntegration};
 use fraqon_ui::Theme;
@@ -97,6 +99,12 @@ struct App {
     drawing: bool,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
+    /// 当前显示器的全局原点（逻辑点），窗口吸附要把全局矩形换算回来。
+    display_origin: (f64, f64),
+    /// 上次枚举窗口的时间：鼠标移动是高频事件，吸附查询按 40 ms 节流。
+    snap_checked: Option<Instant>,
+    /// 光标下当前吸附到的窗口（窗口坐标、逻辑点）。
+    snap_rect: Option<Rect<Logical>>,
 }
 
 impl App {
@@ -114,6 +122,8 @@ impl App {
                 annotate: None,
                 hover: None,
                 scale: 1.0,
+                snap: None,
+                magnifier: None,
             },
             selection: SelectionMachine::new(),
             size: PhysicalSize::new(1, 1),
@@ -132,6 +142,9 @@ impl App {
             modifiers: ModifiersState::empty(),
             drawing: false,
             pins: Vec::new(),
+            display_origin: (0.0, 0.0),
+            snap_checked: None,
+            snap_rect: None,
         }
     }
 
@@ -178,7 +191,21 @@ impl App {
             });
         }
 
-        // 4. 托盘。
+        // 4. 自动化钩子：`FRAQON_AUTOCAPTURE=<毫秒>` 启动后自动触发一次抓帧。
+        //    合成键盘事件在部分机器上投不进 Carbon 热键，留个不依赖输入的入口给脚本用。
+        if let Some(ms) = std::env::var("FRAQON_AUTOCAPTURE")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::Hotkey);
+            });
+            tracing::info!("自动化钩子已装：{ms} ms 后自动抓帧");
+        }
+
+        // 5. 托盘。
         match crate::tray::build(self.proxy.clone()) {
             Ok(tray) => {
                 self.tray = Some(tray);
@@ -207,6 +234,9 @@ impl App {
         let scale = monitor.scale_factor();
         let pos = monitor.position();
         let origin = (pos.x as f64 / scale, pos.y as f64 / scale);
+        self.display_origin = origin;
+        self.snap_rect = None;
+        self.snap_checked = None;
         self.display_index = self
             .capture
             .as_ref()
@@ -273,6 +303,10 @@ impl App {
         self.drawing = false;
         self.scene.annotate = None;
         self.scene.hover = None;
+        self.scene.snap = None;
+        self.scene.magnifier = None;
+        self.snap_rect = None;
+        self.snap_checked = None;
         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
         if let Some(window) = self.window.as_ref() {
             window.set_ime_allowed(false);
@@ -361,8 +395,10 @@ impl App {
         else {
             return;
         };
+        let started = Instant::now();
         renderer.draw_into(presenter.buffer_mut(), &self.scene);
         presenter.present();
+        tracing::trace!("光栅+呈现 {} µs", started.elapsed().as_micros());
 
         // 首帧可交互 = 蒙版已经上屏、用户能开始拉框，不等抓帧。
         if !self.interactive_logged {
@@ -383,6 +419,9 @@ impl App {
         self.scene.selection = self.to_skia(rect);
         self.scene.show_toolbar = false;
         self.scene.hover = None;
+        self.scene.snap = None;
+        self.scene.magnifier = None;
+        self.snap_rect = None;
         self.annotator.set_tool(Tool::Rect);
         if let Some(window) = self.window.as_ref() {
             window.set_cursor(CursorIcon::Default);
@@ -575,6 +614,7 @@ impl App {
                 "2" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Arrow),
                 "3" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Text),
                 "p" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pin),
+                "c" => self.copy_cursor_color(),
                 _ => {}
             },
             _ => {}
@@ -838,8 +878,12 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                     self.scene.hover = self.hit_toolbar(position);
                     self.sync_annotate_view();
-                } else if let Some(rect) = self.selection.drag_to(self.to_logical(position)) {
-                    self.scene.selection = self.to_skia(rect);
+                } else {
+                    let p = self.to_logical(position);
+                    if let Some(rect) = self.selection.drag_to(p) {
+                        self.scene.selection = self.to_skia(rect);
+                    }
+                    self.refresh_pick(p);
                 }
                 self.redraw();
             }
@@ -952,6 +996,71 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 impl App {
+    /// 刷新吸附目标与放大镜落位。只在选区态调用。
+    fn refresh_pick(&mut self, at: Point<Logical>) {
+        let viewport = Size::new(
+            f64::from(self.size.width) / self.scale,
+            f64::from(self.size.height) / self.scale,
+        );
+        // 没有底图时放大出来是空的，不如不画。
+        self.scene.magnifier = self
+            .scene
+            .backdrop
+            .as_ref()
+            .map(|_| magnifier::layout(at, viewport, magnifier::ZOOM));
+
+        // 拖拽开始后吸附就失效了，`SelectionMachine` 自己会清，这里也别再画高亮。
+        if !matches!(self.selection.phase(), Phase::Idle | Phase::Pressed { .. }) {
+            self.scene.snap = None;
+            return;
+        }
+
+        // 枚举窗口是 1 ms 级的系统调用，鼠标 120 Hz 全查没必要，40 ms 一次够跟手。
+        let due = self
+            .snap_checked
+            .is_none_or(|last| last.elapsed() >= Duration::from_millis(40));
+        if !due {
+            return;
+        }
+        self.snap_checked = Some(Instant::now());
+        let origins = self.display_origin;
+        let started = Instant::now();
+        let rects = crate::snap::window_rects(std::process::id() as i32)
+            .into_iter()
+            .map(|rect| crate::snap::to_local(rect, origins))
+            .collect::<Vec<Rect<Logical>>>();
+        tracing::debug!(
+            "窗口枚举 {} 个，{} µs",
+            rects.len(),
+            started.elapsed().as_micros()
+        );
+        self.snap_rect = snap::pick(&rects, at);
+        self.selection.set_snap(self.snap_rect);
+        self.scene.snap = self.snap_rect.map(|rect| self.to_skia(rect));
+    }
+
+    /// C：把光标下那一点的颜色（`#RRGGBB`）放进剪贴板。
+    fn copy_cursor_color(&mut self) {
+        let Some(backdrop) = self.scene.backdrop.as_ref() else {
+            return;
+        };
+        let x = self.scene.cursor.0.max(0.0) as usize;
+        let y = self.scene.cursor.1.max(0.0) as usize;
+        let Some(hex) = magnifier::hex_at(
+            &backdrop.rgba,
+            backdrop.width as usize,
+            backdrop.height as usize,
+            x,
+            y,
+        ) else {
+            return;
+        };
+        match crate::output::write_text(&hex) {
+            Ok(()) => tracing::info!("取色 {hex} 已复制"),
+            Err(err) => tracing::warn!("取色复制失败：{err}"),
+        }
+    }
+
     fn to_logical(&self, at: PhysicalPosition<f64>) -> Point<Logical> {
         Point::new(at.x / self.scale, at.y / self.scale)
     }

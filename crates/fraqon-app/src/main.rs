@@ -12,6 +12,7 @@ mod macos;
 mod output;
 mod pins;
 mod present;
+mod snap;
 mod tray;
 #[cfg(target_os = "macos")]
 use macos::{AppEvent, MenuAction};
