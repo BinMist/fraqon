@@ -14,7 +14,9 @@
 pub struct Overlay;
 
 pub mod annotate;
+pub mod pin;
 pub mod renderer;
 
 pub use annotate::{AnnotateView, ToolbarButton};
+pub use pin::render_pin;
 pub use renderer::{Backdrop, OverlayRenderer, OverlayScene};

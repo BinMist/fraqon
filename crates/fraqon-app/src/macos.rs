@@ -25,7 +25,7 @@ use fraqon_ui::Theme;
 use tray_icon::TrayIcon;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowLevel};
@@ -95,6 +95,8 @@ struct App {
     modifiers: ModifiersState,
     /// 是否正在拖一条标注（鼠标按下且没松）。
     drawing: bool,
+    /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
+    pins: Vec<crate::pins::PinWindow>,
 }
 
 impl App {
@@ -129,6 +131,7 @@ impl App {
             annotator: Annotator::new(),
             modifiers: ModifiersState::empty(),
             drawing: false,
+            pins: Vec::new(),
         }
     }
 
@@ -423,11 +426,11 @@ impl App {
     }
 
     /// 标注态下的按下：先看是不是点了工具条，否则当作落笔。
-    fn edit_press(&mut self, at: PhysicalPosition<f64>) {
+    fn edit_press(&mut self, event_loop: &ActiveEventLoop, at: PhysicalPosition<f64>) {
         let hit = self.hit_toolbar(at);
         tracing::debug!("编辑态按下 {at:?}，工具条命中 {hit:?}");
         if let Some(button) = hit {
-            self.toolbar_action(button);
+            self.toolbar_action(event_loop, button);
             return;
         }
         let Some(sel) = self.selection_logical else {
@@ -452,7 +455,11 @@ impl App {
         self.sync_annotate_view();
     }
 
-    fn toolbar_action(&mut self, button: fraqon_overlay::ToolbarButton) {
+    fn toolbar_action(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        button: fraqon_overlay::ToolbarButton,
+    ) {
         use fraqon_overlay::ToolbarButton as B;
         match button {
             B::Rect => self.annotator.set_tool(Tool::Rect),
@@ -466,6 +473,10 @@ impl App {
             }
             B::Drag => {
                 self.start_drag();
+                return;
+            }
+            B::Pin => {
+                self.pin_capture(event_loop);
                 return;
             }
             B::Done => {
@@ -505,7 +516,7 @@ impl App {
         }
     }
 
-    fn handle_key(&mut self, key: &Key, text: Option<&str>) {
+    fn handle_key(&mut self, event_loop: &ActiveEventLoop, key: &Key, text: Option<&str>) {
         let cmd = self.modifiers.super_key();
         match key {
             Key::Named(NamedKey::Escape) => {
@@ -559,10 +570,11 @@ impl App {
                 self.sync_annotate_view();
                 self.redraw();
             }
-            Key::Character(ch) => match ch.as_str() {
-                "1" => self.toolbar_action(fraqon_overlay::ToolbarButton::Rect),
-                "2" => self.toolbar_action(fraqon_overlay::ToolbarButton::Arrow),
-                "3" => self.toolbar_action(fraqon_overlay::ToolbarButton::Text),
+            Key::Character(ch) => match ch.to_lowercase().as_str() {
+                "1" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Rect),
+                "2" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Arrow),
+                "3" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Text),
+                "p" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pin),
                 _ => {}
             },
             _ => {}
@@ -613,6 +625,100 @@ impl App {
                 tracing::warn!("标注合成失败，回退到未标注版本");
                 Some(cropped)
             }
+        }
+    }
+
+    /// 「钉住」：把成品钉成一张置顶贴图，覆盖层随即收起。
+    ///
+    /// 贴图窗位置取剪贴区域的屏幕坐标，所以钉住的图和原来的画面完全重合，
+    /// 用户不会看到它「跳」到别处。
+    fn pin_capture(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(rect) = self.selection_logical else {
+            return;
+        };
+        self.finish_typing();
+        let Some(frame) = self.composed_frame(rect) else {
+            tracing::warn!("没有可用帧，钉住取消");
+            return;
+        };
+        // 覆盖层左上角（物理像素→逻辑点）+ 选区偏移 = 贴图窗该出现的位置。
+        let origin = match self
+            .window
+            .as_ref()
+            .and_then(|window| window.outer_position().ok())
+        {
+            Some(pos) => Point::new(
+                f64::from(pos.x) / self.scale + rect.left(),
+                f64::from(pos.y) / self.scale + rect.top(),
+            ),
+            None => Point::new(rect.left(), rect.top()),
+        };
+        self.end_capture();
+        let start = std::time::Instant::now();
+        match crate::pins::PinWindow::new(event_loop, frame, origin) {
+            Some(pin) => {
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                tracing::info!(
+                    "已钉住 {:.0}×{:.0} pt @ ({:.0}, {:.0}) 建窗 {ms:.1} ms",
+                    rect.size.width,
+                    rect.size.height,
+                    origin.x,
+                    origin.y
+                );
+                self.pins.push(pin);
+            }
+            None => tracing::error!("贴图窗创建失败"),
+        }
+    }
+
+    /// 贴图窗自己的事件：拖动、缩放、关闭、复制。
+    fn pin_event(&mut self, id: winit::window::WindowId, event: WindowEvent) {
+        let Some(index) = self.pins.iter().position(|pin| pin.window.id() == id) else {
+            return;
+        };
+        match event {
+            // 修饰键状态是全局的，贴图窗也要更新，否则 ⌘C 判断会用到旧状态。
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::RedrawRequested => self.pins[index].render(),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                // 整块窗口都能拖：无边框窗口没有标题栏，拖拽得自己发起。
+                if let Err(err) = self.pins[index].window.drag_window() {
+                    tracing::warn!("贴图窗拖动失败：{err}");
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 40.0,
+                };
+                self.pins[index].zoom(steps);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => {
+                        self.pins.remove(index);
+                    }
+                    Key::Character(ch)
+                        if self.modifiers.super_key() && ch.eq_ignore_ascii_case("c") =>
+                    {
+                        match crate::output::write_tiff(self.pins[index].frame()) {
+                            Ok(()) => tracing::info!("贴图已复制到剪贴板（TIFF）"),
+                            Err(err) => tracing::error!("贴图复制失败：{err}"),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::CloseRequested => {
+                self.pins.remove(index);
+            }
+            _ => {}
         }
     }
 
@@ -693,9 +799,18 @@ impl ApplicationHandler<AppEvent> for App {
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _id: winit::window::WindowId,
+        id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        // 贴图窗是独立窗口，事件不能落到覆盖层那套状态机上。
+        if self
+            .window
+            .as_ref()
+            .is_none_or(|overlay| overlay.id() != id)
+        {
+            self.pin_event(id, event);
+            return;
+        }
         match event {
             WindowEvent::Resized(size) => {
                 self.size = size;
@@ -739,7 +854,7 @@ impl ApplicationHandler<AppEvent> for App {
                         f64::from(self.scene.cursor.1),
                     );
                     if self.editing() {
-                        self.edit_press(at);
+                        self.edit_press(event_loop, at);
                     } else {
                         self.selection.press(self.to_logical(at));
                         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
@@ -790,7 +905,7 @@ impl ApplicationHandler<AppEvent> for App {
                         event.text,
                         self.annotator.is_typing()
                     );
-                    self.handle_key(&event.logical_key, event.text.as_deref());
+                    self.handle_key(event_loop, &event.logical_key, event.text.as_deref());
                 }
             }
             WindowEvent::CloseRequested => self.end_capture(),

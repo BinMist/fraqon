@@ -19,6 +19,7 @@ pub enum ToolbarButton {
     Undo,
     Redo,
     Drag,
+    Pin,
     Done,
     Cancel,
 }
@@ -40,7 +41,7 @@ const BTN: f32 = 34.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
 
-fn buttons() -> [ToolbarButton; 8] {
+fn buttons() -> [ToolbarButton; 9] {
     [
         ToolbarButton::Rect,
         ToolbarButton::Arrow,
@@ -48,6 +49,7 @@ fn buttons() -> [ToolbarButton; 8] {
         ToolbarButton::Undo,
         ToolbarButton::Redo,
         ToolbarButton::Drag,
+        ToolbarButton::Pin,
         ToolbarButton::Done,
         ToolbarButton::Cancel,
     ]
@@ -55,7 +57,9 @@ fn buttons() -> [ToolbarButton; 8] {
 
 fn button_width(button: ToolbarButton) -> f32 {
     match button {
-        ToolbarButton::Drag | ToolbarButton::Done | ToolbarButton::Cancel => 52.0,
+        ToolbarButton::Drag | ToolbarButton::Pin | ToolbarButton::Done | ToolbarButton::Cancel => {
+            52.0
+        }
         _ => BTN,
     }
 }
@@ -209,6 +213,13 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
     paint.set_style(PaintStyle::Stroke);
 
     match button {
+        ToolbarButton::Pin => {
+            // 图钉：一个圆头 + 一根斜针
+            let mut head = PathBuilder::new();
+            head.add_circle((cx, cy - 3.5), 4.0, None);
+            canvas.draw_path(&head.detach(), &paint);
+            canvas.draw_line((cx, cy + 0.5), (cx - 3.5, cy + 7.0), &paint);
+        }
         ToolbarButton::Drag => {
             // 四向箭头：暗示「拖走」
             canvas.draw_line((cx - 8.0, cy), (cx + 8.0, cy), &paint);

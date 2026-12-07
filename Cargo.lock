@@ -667,6 +667,7 @@ dependencies = [
  "fraqon-capture-mac",
  "fraqon-core",
  "fraqon-overlay",
+ "fraqon-pin",
  "fraqon-platform",
  "fraqon-ui",
  "muda",

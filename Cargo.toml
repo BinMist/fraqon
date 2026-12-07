@@ -25,6 +25,7 @@ fraqon-capture = { path = "crates/fraqon-capture" }
 fraqon-capture-mac = { path = "crates/fraqon-capture-mac" }
 fraqon-core = { path = "crates/fraqon-core" }
 fraqon-overlay = { path = "crates/fraqon-overlay" }
+fraqon-pin = { path = "crates/fraqon-pin" }
 fraqon-platform = { path = "crates/fraqon-platform" }
 fraqon-ui = { path = "crates/fraqon-ui" }
 

@@ -10,6 +10,7 @@ mod drag;
 #[cfg(target_os = "macos")]
 mod macos;
 mod output;
+mod pins;
 mod present;
 mod tray;
 #[cfg(target_os = "macos")]

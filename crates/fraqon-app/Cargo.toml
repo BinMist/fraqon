@@ -11,6 +11,7 @@ fraqon-capture.workspace = true
 fraqon-capture-mac = { workspace = true }
 fraqon-core.workspace = true
 fraqon-overlay.workspace = true
+fraqon-pin.workspace = true
 fraqon-platform.workspace = true
 fraqon-ui.workspace = true
 skia-safe = "0.158"

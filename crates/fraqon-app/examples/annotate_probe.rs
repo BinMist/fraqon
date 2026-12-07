@@ -51,13 +51,9 @@ fn shapes() -> Vec<Shape> {
 /// 把三种标注烧进一张图，人工看一眼渲染对不对。
 fn dump_png() {
     let f = frame(1200, 800, 2.0);
-    let out = fraqon_overlay::annotate::compose_export(
-        &f,
-        &shapes(),
-        2.0,
-        Theme::by_dark_mode(true),
-    )
-    .expect("compose");
+    let out =
+        fraqon_overlay::annotate::compose_export(&f, &shapes(), 2.0, Theme::by_dark_mode(true))
+            .expect("compose");
     let info = skia_safe::ImageInfo::new(
         (out.size.width as i32, out.size.height as i32),
         skia_safe::ColorType::RGBA8888,
@@ -65,12 +61,9 @@ fn dump_png() {
         None,
     );
     let data = skia_safe::Data::new_copy(&out.rgba);
-    let image = skia_safe::images::raster_from_data(
-        &info,
-        data,
-        out.size.width as usize * 4,
-    )
-    .expect("image");
+    let image = skia_safe::images::raster_from_data(&info, data, out.size.width as usize * 4)
+        .expect("image");
+    #[allow(deprecated)]
     let png = image
         .encode_to_data(skia_safe::EncodedImageFormat::PNG)
         .expect("png");
@@ -87,7 +80,8 @@ fn main() {
         let mut samples = Vec::new();
         for _ in 0..7 {
             let t = Instant::now();
-            let out = fraqon_overlay::annotate::compose_export(&f, &s, 2.0, Theme::by_dark_mode(true));
+            let out =
+                fraqon_overlay::annotate::compose_export(&f, &s, 2.0, Theme::by_dark_mode(true));
             samples.push(t.elapsed());
             assert!(out.is_some(), "compose 不应失败");
         }
