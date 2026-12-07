@@ -8,6 +8,7 @@
 |---|---|---|
 | [PLAN.md](PLAN.md) | 产品定位、技术选型、架构、里程碑、风险 | v0.3，现行 |
 | [BENCH.md](BENCH.md) | 性能与体积的实测数值（唯一来源） | 现行 |
+| [REFERENCES.md](REFERENCES.md) | 对标产品与参考实现的仓库地址、技术栈、可读文件 | 现行 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 分层结构与模块边界（M1 起补全） | 待写 |
 | [adr/0001-rust-skia-cross-platform.md](adr/0001-rust-skia-cross-platform.md) | 为什么是 Rust + Skia 自绘而不是 Swift / Tauri / Slint | 已接受 |
 
