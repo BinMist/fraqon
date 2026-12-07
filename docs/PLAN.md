@@ -129,6 +129,26 @@ fraqon-app        组装、生命周期、事件分发
 
 探针可复现：`cargo run -p fraqon-ime-probe`，事件流水写入 `/tmp/fraqon-ime.log`。
 
+### 3.5 抓帧模型（M0 实测）
+
+`SCScreenshotManager::capture_image` 单帧抓一屏的实测（3024×1964 @2x，20 样本）：
+
+| 路径 | 中位 | p95 |
+|---|---|---|
+| 整屏原生像素，转 RGBA | 83.9 ms | 97.9 ms |
+| 整屏缩 1x，转 RGBA | 52.2 ms | 59.7 ms |
+| 选区 1600×1200（2x 像素） | 66.8 ms | 94.6 ms |
+| 旧接口 `CGDisplayCreateImage`（弃用） | 43.5 ms | 83.3 ms |
+
+抓帧延迟**几乎不随像素数变化**——这是 SCK 单帧管线每次重建的固定成本，不是带宽问题。因此：
+
+- 抓帧放到独立线程，事件循环只取 `Arc<Frame>`，绝不在 UI 线程上等抓帧；
+- 覆盖层先上（蒙版 + 工具栏 + 十字准星），帧到了再补绘到底层，F1 的 80 ms 只约束「可交互」；
+- 成品图用 `source_rect` 只抓选区，转换成本随面积下降；
+- 旧 CG 接口留作降级快路径，不进主路径（弃用 API 不保证未来可用）。
+
+**M0 结论：40 ms 抓帧指标在 macOS 14+ 上不成立，改为「帧就绪 ≤ 100 ms（p95）+ 首屏可交互不依赖抓帧」。**
+
 ---
 
 ## 4. 性能预算与测量
@@ -138,7 +158,7 @@ fraqon-app        组装、生命周期、事件分发
 | 阶段 | 指标 | 当前 |
 |---|---|---|
 | 预热窗口唤醒 → 首帧 | ≤ 80 ms | 空窗口 25.9 ms、全屏 Skia p95 53–78 ms ⚠️ |
-| 抓帧 → 可显示 | ≤ 40 ms | 待测 |
+| 抓帧（整屏 2x）→ RGBA 就绪 | ≤ 40 ms | **83.9 ms ❌**（SCK 单帧固定开销，见 BENCH） |
 | 选区松手 → 剪贴板 | ≤ 50 ms | 待测 |
 | 空闲常驻内存 | ≤ 80 MB | 待测 |
 | 冷启动到托盘就绪 | ≤ 300 ms | macOS 337 ms（含窗口预热） |
@@ -150,14 +170,14 @@ fraqon-app        组装、生命周期、事件分发
 
 每个里程碑只在 **macOS 上验收**。原「双平台同时验收」的规则随 V1 范围收敛作废，Windows 相关项统一挪到 V2。
 
-### M0 · 骨架与三个技术验证（进行中）
+### M0 · 骨架与四个技术验证（进行中）
 
 | 验证项 | 通过标准 | 状态 |
 |---|---|---|
 | 预热窗口唤醒延迟 | 隐藏态 `show + 首绘` ≤ 80 ms | ✅ macOS 25.9 ms（空窗口） |
 | Skia 真实首帧 | 全屏覆盖层 `show → present` ≤ 80 ms（p95） | ⚠️ macOS p95 53–78 ms，达标但余量仅 1.7 ms；M1 需评估 Metal 后端 |
 | 中文输入法在自绘文本框 | macOS `winit` IME 事件 + 候选窗定位正确 | ✅ 预编辑、光标区间、候选窗锚点、提交串全部正确，见 §3.4 |
-| ScreenCaptureKit 抓帧 | 抓一帧到可显示 ≤ 40 ms，含权限两条路径 | ⏳ |
+| ScreenCaptureKit 抓帧 | 抓一帧到可显示 ≤ 40 ms，含权限两条路径 | ⚠️ 权限两条路径 ✅（未授权时 `preflight` 真实返回 false 而非空帧）；延迟 **不达标**：整屏 2x 中位 83.9 / p95 97.9 ms，选区 1600×1200 中位 66.8 ms。详见 §3.5 |
 
 已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-overlay` 覆盖层渲染器（Skia 零拷贝绘制到呈现缓冲）、`fraqon-app` 首帧探针、`fraqon-ime-probe` 输入法探针；27 个单测全绿，`clippy -D warnings` 与 `cargo fmt --check` 通过，CI 覆盖 macOS 与 Windows。数值见 [`BENCH.md`](BENCH.md)。
 
@@ -198,7 +218,7 @@ fraqon-app        组装、生命周期、事件分发
 
 ## 7. 待定
 
-1. **macOS 最低系统版本**：`ScreenCaptureKit` 要求 macOS 12.3+，`SCScreenshotManager` 要求 14+。当前倾向最低 13，用 `SCStream` 单帧抓取；是否抬到 14 换取更简单的 API 需在 M0 抓帧验证时定。
+1. ~~**macOS 最低系统版本**~~ → **已定 macOS 14**（2026-12-07）：M0 抓帧选了 `SCScreenshotManager`，它需要 14+，且比自建 `SCStream` 单帧少一层状态机；本项目在 `screencapturekit` 上启用 `macos_14_0` feature，`MACOSX_DEPLOYMENT_TARGET = 14.0`（见 `.cargo/config.toml`）。代价是放弃 13.x 用户，V1 阶段接受。
 2. **V2 的触发条件**：V1 在 macOS 上把 P0 做得够稳（连续两周无阻断缺陷）之后再开 Windows，不设固定时间点。
 3. **签名证书**：macOS 需 Developer ID + 公证，这是 TCC 权限持久化的前提，属于 V1 阻塞项；Windows 证书随 V2。
 4. **设置页是否纯自绘**：当前定为自绘。单平台之后「原生设置窗」的诱惑变大了，但仍不建议——一旦设置页用 AppKit，自绘控件库就永远建不起来，而控件库是 P0 里 15 人日的硬投入。

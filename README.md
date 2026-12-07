@@ -8,7 +8,13 @@
 
 M0（骨架与技术验证）进行中。已有覆盖层渲染器与首帧探针，尚无截图功能。
 
-已验证：预热窗口唤醒 25.9 ms（空窗口）；Skia 全屏覆盖层首帧中位 33–52 ms、p95 53–78 ms（[`docs/BENCH.md`](docs/BENCH.md)）；`winit` 的 IME 预编辑在自绘输入框内可用，`tao` 不可用（[`docs/PLAN.md`](docs/PLAN.md) §3.4）。
+已验证：
+
+- 预热窗口唤醒 25.9 ms（空窗口）；Skia 全屏覆盖层首帧中位 33–52 ms、p95 53–78 ms
+- `winit` 的 IME 预编辑在自绘输入框内可用，`tao` 不可用（[`docs/PLAN.md`](docs/PLAN.md) §3.4）
+- ScreenCaptureKit 单帧抓屏：整屏 2x 中位 83.9 ms、p95 97.9 ms —— **原 40 ms 指标不成立**，改为「首屏可交互不依赖抓帧 + 帧就绪 ≤ 100 ms」，见 [`docs/BENCH.md`](docs/BENCH.md) 与 [`PLAN.md`](docs/PLAN.md) §3.5
+
+**系统要求：macOS 14+**（`SCScreenshotManager`）。
 
 ## 快速开始
 
@@ -17,6 +23,8 @@ cargo test --workspace          # 单元测试
 cargo run --release -p fraqon-app                  # 首帧探针，画一次覆盖层后退出
 FRAQON_SAMPLES=20 cargo run --release -p fraqon-app  # 20 轮采样，打印中位与 p95
 cargo run -p fraqon-ime-probe                      # IME 探针，打拼音看事件流水，Esc 退出
+cargo run --release -p fraqon-capture-mac --example capture_probe      # 抓帧探针（SCK）
+cargo run --release -p fraqon-capture-mac --example legacy_cg_probe    # 抓帧对照（旧 CG 接口）
 ```
 
 ## 结构

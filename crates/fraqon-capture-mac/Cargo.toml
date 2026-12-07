@@ -8,6 +8,11 @@ rust-version.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 fraqon-core.workspace = true
 fraqon-capture.workspace = true
+screencapturekit = { version = "12", features = ["macos_14_0"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+skia-safe = "0.158"
+
 
 [lints]
 workspace = true

@@ -1,0 +1,15 @@
+# Swift 侧桥接（screencapturekit / apple-cf / apple-metal 都用 swift-bridge）
+# 需要两件事：
+# 1. 部署目标抬到 14.0——SCScreenshotManager 是 macOS 14 的 API；
+#    screencapturekit 的 Swift 静态库按 12.3 编译，低于 14 链接会报错。
+# 2. 补上 Swift 兼容库的搜索路径。装了 Xcode 时它在 XcodeDefault.xctoolchain 下，
+#    只装 Command Line Tools 时在 /Library/Developer/CommandLineTools/usr/lib/swift/macosx，
+#    后者没有预期的 toolchain 目录，ld 找不到 libswiftCompatibility56。
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"
+
+[target.aarch64-apple-darwin]
+rustflags = ["-L", "/Library/Developer/CommandLineTools/usr/lib/swift/macosx"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-L", "/Library/Developer/CommandLineTools/usr/lib/swift/macosx"]

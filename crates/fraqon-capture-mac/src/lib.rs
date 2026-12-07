@@ -1,32 +1,273 @@
-//! macOS 捕获后端（ScreenCaptureKit）。
+//! ScreenCaptureKit 抓帧后端。
 //!
 //! 整个 crate 在非 macOS 目标上编译为空，保证 workspace 可以跨平台构建。
 //!
-//! TODO(M0)：接 `SCStream` + `SCContentFilter`，单帧抓取走
-//! `SCScreenshotManager.captureImage`，失败时区分「未授权」与「显示器不可用」。
+//! 用 `SCScreenshotManager` 单帧抓取（macOS 14+），不建长连接：截图场景每次
+//! 只需要一帧，流式的 `SCStream` 反而要付出建流与首帧等待。
+//!
+//! 显示器清单与 `SCDisplay` 在构造时缓存一次，抓帧路径上只剩「建 filter →
+//! 抓图 → 转 RGBA」三步，避免每次重新枚举 shareable content。
+//!
+//! **坐标与像素**：`SCDisplay::frame()` 与 `SCStreamConfiguration::source_rect`
+//! 都以「点」为单位，而输出分辨率由 `width`/`height`（像素）决定。`SCDisplay`
+//! 的 `width()`/`height()` 实测返回的是点的尺寸（Retina 屏上只有一半），所以
+//! 真实像素尺寸走 `CGDisplayPixelsWide/High` 取 `display_id` 的整数像素。
 
 #![cfg(target_os = "macos")]
 
-use fraqon_capture::{CaptureError, Frame, ScreenCapture};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// ScreenCaptureKit 后端。
-#[derive(Debug, Default)]
-pub struct MacCapture;
+use fraqon_capture::{CaptureError, Frame, ScreenCapture};
+use fraqon_core::Size;
+use fraqon_core::geometry::{DisplaySpace, Rect};
+use screencapturekit::cg::CGRect;
+use screencapturekit::screenshot_manager::{CGImageExt, SCScreenshotManager};
+use screencapturekit::shareable_content::{SCDisplay, SCShareableContent};
+use screencapturekit::stream::configuration::SCStreamConfiguration;
+use screencapturekit::stream::content_filter::SCContentFilter;
+
+pub mod permission;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayPixelsWide(display: u32) -> usize;
+    fn CGDisplayPixelsHigh(display: u32) -> usize;
+    fn CGDisplayCopyDisplayMode(display: u32) -> *mut std::ffi::c_void;
+    fn CGDisplayModeGetPixelWidth(mode: *mut std::ffi::c_void) -> usize;
+    fn CGDisplayModeGetPixelHeight(mode: *mut std::ffi::c_void) -> usize;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(obj: *const std::ffi::c_void);
+}
+
+/// 真实像素尺寸。Retina 屏上 `CGDisplayPixelsWide` 给的是点的数量（实测
+/// 1512×982），当前显示模式的 pixel 宽高才是 3024×1964，所以以模式为准。
+fn backing_pixels(display_id: u32) -> (f64, f64) {
+    unsafe {
+        let mode = CGDisplayCopyDisplayMode(display_id);
+        if !mode.is_null() {
+            let pixels = (
+                CGDisplayModeGetPixelWidth(mode) as f64,
+                CGDisplayModeGetPixelHeight(mode) as f64,
+            );
+            CFRelease(mode);
+            if pixels.0 > 0.0 && pixels.1 > 0.0 {
+                return pixels;
+            }
+        }
+        (
+            CGDisplayPixelsWide(display_id) as f64,
+            CGDisplayPixelsHigh(display_id) as f64,
+        )
+    }
+}
+
+/// 一次抓帧的分段耗时，只有探针关心。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StageTiming {
+    /// 组装 `SCContentFilter`。
+    pub filter: Duration,
+    /// `SCScreenshotManager` 调用到 CGImage 就绪。
+    pub capture: Duration,
+    /// CGImage 转紧凑 RGBA8。
+    pub convert: Duration,
+}
+
+impl StageTiming {
+    pub fn total(&self) -> Duration {
+        self.filter + self.capture + self.convert
+    }
+}
+
+/// 一个显示器的几何信息。`points` 用于覆盖层与选区，`pixels` 用于成品图。
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayInfo {
+    pub display_id: u32,
+    pub points: Size,
+    pub pixels: Size,
+    pub scale: f64,
+}
+
+struct DisplayEntry {
+    display: SCDisplay,
+    info: DisplayInfo,
+}
+
+/// macOS 捕获后端。构造即完成权限检查与显示器枚举。
+pub struct MacCapture {
+    displays: Vec<DisplayEntry>,
+}
+
+impl std::fmt::Debug for MacCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MacCapture")
+            .field(
+                "displays",
+                &self.displays.iter().map(|d| d.info).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
 
 impl MacCapture {
-    pub fn new() -> Self {
-        Self
+    /// 枚举显示器。没有录屏权限时直接返回 [`CaptureError::PermissionDenied`]，
+    /// 不去试探性抓取——SCK 在未授权时会给空帧而不是报错，静默错误更难查。
+    pub fn new() -> Result<Self, CaptureError> {
+        if !permission::preflight() {
+            return Err(CaptureError::PermissionDenied);
+        }
+        let content = SCShareableContent::get()
+            .map_err(|e| CaptureError::Backend(format!("SCShareableContent::get 失败：{e}")))?;
+        let displays = content
+            .displays()
+            .into_iter()
+            .map(|display| {
+                let display_id = display.display_id();
+                let frame = display.frame();
+                let points = Size::new(frame.size.width, frame.size.height);
+                let (pixel_width, pixel_height) = backing_pixels(display_id);
+                let pixels = Size::new(pixel_width, pixel_height);
+                let scale = if points.width > 0.0 {
+                    pixels.width / points.width
+                } else {
+                    1.0
+                };
+                DisplayEntry {
+                    info: DisplayInfo {
+                        display_id,
+                        points,
+                        pixels,
+                        scale,
+                    },
+                    display,
+                }
+            })
+            .collect();
+        Ok(Self { displays })
+    }
+
+    pub fn displays(&self) -> Vec<DisplayInfo> {
+        self.displays.iter().map(|d| d.info).collect()
+    }
+
+    pub fn display_info(&self, index: usize) -> Option<DisplayInfo> {
+        self.displays.get(index).map(|d| d.info)
+    }
+
+    /// 整屏抓取，输出原生像素（Retina 为 2x）。覆盖层预览用这个。
+    pub fn grab_with_timing(&self, display: usize) -> Result<(Frame, StageTiming), CaptureError> {
+        self.capture(display, None)
+    }
+
+    /// 只抓一块区域，`roi` 是显示器坐标空间（点），输出该区域的 2x 像素。
+    /// 成品图走这条路径：SCK 在抓取阶段就裁好，省掉整屏 24 MB 的搬运。
+    pub fn grab_region_with_timing(
+        &self,
+        display: usize,
+        roi: Rect<DisplaySpace>,
+    ) -> Result<(Frame, StageTiming), CaptureError> {
+        self.capture(display, Some(roi))
+    }
+
+    fn capture(
+        &self,
+        display: usize,
+        roi: Option<Rect<DisplaySpace>>,
+    ) -> Result<(Frame, StageTiming), CaptureError> {
+        let entry = self
+            .displays
+            .get(display)
+            .ok_or(CaptureError::DisplayUnavailable(display))?;
+        let info = entry.info;
+        let mut timing = StageTiming::default();
+
+        let started = Instant::now();
+        let filter = SCContentFilter::create()
+            .with_display(&entry.display)
+            .with_excluding_windows(&[])
+            .build()
+            .map_err(|e| CaptureError::Backend(format!("建 SCContentFilter 失败：{e}")))?;
+        timing.filter = started.elapsed();
+
+        let mut config = SCStreamConfiguration::new().with_shows_cursor(false);
+        let size = match roi {
+            Some(rect) => {
+                let clamped = rect
+                    .intersection(&Rect::new(0.0, 0.0, info.points.width, info.points.height))
+                    .filter(|r| !r.is_empty())
+                    .ok_or_else(|| CaptureError::Backend("选区落在屏幕外或为空".into()))?;
+                let width = clamped.right() - clamped.left();
+                let height = clamped.bottom() - clamped.top();
+                config = config
+                    .with_source_rect(CGRect::new(clamped.left(), clamped.top(), width, height))
+                    .with_width((width * info.scale).round() as u32)
+                    .with_height((height * info.scale).round() as u32);
+                Size::new(width * info.scale, height * info.scale)
+            }
+            None => {
+                config = config
+                    .with_width(info.pixels.width as u32)
+                    .with_height(info.pixels.height as u32);
+                info.pixels
+            }
+        };
+
+        let started = Instant::now();
+        let image = SCScreenshotManager::capture_image(&filter, &config)
+            .map_err(|e| CaptureError::Backend(format!("SCScreenshotManager 失败：{e}")))?;
+        timing.capture = started.elapsed();
+
+        let started = Instant::now();
+        let bytes = image
+            .rgba_data()
+            .map_err(|e| CaptureError::Backend(format!("CGImage 转 RGBA 失败：{e}")))?;
+        timing.convert = started.elapsed();
+
+        let frame = Frame {
+            size,
+            scale: info.scale,
+            rgba: Arc::from(bytes.into_boxed_slice()),
+        };
+        Ok((frame, timing))
     }
 }
 
 impl ScreenCapture for MacCapture {
     fn display_count(&self) -> usize {
-        // TODO(M0)：从 CGGetActiveDisplayList 读取。
-        0
+        self.displays.len()
     }
 
     fn grab_display(&self, display: usize) -> Result<Frame, CaptureError> {
-        // TODO(M0)：实现真实抓帧。
-        Err(CaptureError::DisplayUnavailable(display))
+        self.grab_with_timing(display).map(|(frame, _)| frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_timing_sums_its_parts() {
+        let timing = StageTiming {
+            filter: Duration::from_millis(1),
+            capture: Duration::from_millis(20),
+            convert: Duration::from_millis(4),
+        };
+        assert_eq!(timing.total(), Duration::from_millis(25));
+    }
+
+    #[test]
+    fn out_of_range_display_is_rejected() {
+        let capture = MacCapture {
+            displays: Vec::new(),
+        };
+        assert_eq!(capture.display_count(), 0);
+        assert!(matches!(
+            capture.grab_display(3),
+            Err(CaptureError::DisplayUnavailable(3))
+        ));
     }
 }
