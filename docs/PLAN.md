@@ -312,6 +312,10 @@ M1 结束时能「抓一次、框一次、进剪贴板」，但每次都要从�
 
 **取舍**：不做 ⌘S 保存对话框。`NSSavePanel` 在 winit 事件循环里跑模态的风险（阻塞主队列 / 与 `ControlFlow::Wait` 打架）大于收益，自动落盘 + 一键打开文件夹够用，等有用户抱怨再说。
 
-### 9.5 阻塞项（需拍板）
+### 9.5 签名与分发（已定，2026-12-07）
 
-Developer ID 签名（$99/年）+ 公证是 TCC 权限持久化的前提；V1 是否只走官网分发（不走 App Store、不上沙盒）——沙盒会限制录屏权限与全屏覆盖窗。未定之前 ad-hoc 签名可用，但每次重装都要重新授权。
+**暂不买 Apple Developer ID**，V1 走 ad-hoc 签名 + 官网直接分发：
+
+- 代价：每次重装/换版本都要重新授权屏幕录制权限（TCC 把 ad-hoc 签名当成换了个 app）；首次打开会被 Gatekeeper 拦，分发说明里要写清「右键 → 打开」或 `xattr -dr com.apple.quarantine`。
+- 不做 App Store：沙盒会限制录屏权限与全屏覆盖窗，跟截图工具的产品形态冲突。
+- 保留退路：`packaging/Info.plist` 与 `scripts/bundle.sh` 都不写死签名身份，将来买号只需在打包脚本里补一步 `codesign --options runtime` + `notarytool`，不用改代码。
