@@ -7,6 +7,10 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod tray;
+#[cfg(target_os = "macos")]
+use macos::{AppEvent, MenuAction};
 
 #[cfg(target_os = "macos")]
 fn main() {

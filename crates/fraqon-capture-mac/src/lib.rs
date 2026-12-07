@@ -15,7 +15,8 @@
 
 #![cfg(target_os = "macos")]
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fraqon_capture::{CaptureError, Frame, ScreenCapture};
@@ -96,9 +97,27 @@ struct DisplayEntry {
     info: DisplayInfo,
 }
 
+/// 一次抓帧的参数指纹：显示器 + 选区（无选区为整屏）。
+/// filter 与 config 按这个键缓存，抓到同一块屏时不再重建。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CaptureKey {
+    display: usize,
+    roi: Option<(u64, u64, u64, u64)>,
+}
+
+struct CachedCapture {
+    filter: SCContentFilter,
+    config: SCStreamConfiguration,
+}
+
 /// macOS 捕获后端。构造即完成权限检查与显示器枚举。
 pub struct MacCapture {
     displays: Vec<DisplayEntry>,
+    /// `filter + config` 复用缓存。两个理由：
+    /// 1. SCK 每新建一套 config 都会在内部挂一份 IOSurface 尺寸的资源池，
+    ///    实测每次新建后 RSS 永久 +24 MB（正好一帧整屏）；复用后不再增长。
+    /// 2. 建 filter/config 是抓帧固定成本的大头，复用直接省掉。
+    cache: Mutex<HashMap<CaptureKey, CachedCapture>>,
 }
 
 impl std::fmt::Debug for MacCapture {
@@ -146,7 +165,10 @@ impl MacCapture {
                 }
             })
             .collect();
-        Ok(Self { displays })
+        Ok(Self {
+            displays,
+            cache: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn displays(&self) -> Vec<DisplayInfo> {
@@ -177,6 +199,20 @@ impl MacCapture {
         display: usize,
         roi: Option<Rect<DisplaySpace>>,
     ) -> Result<(Frame, StageTiming), CaptureError> {
+        // SCK 抓帧会在内部产生大量 autorelease 对象（IOSurface 承载的 CGImage 等）。
+        // 我们的抓帧跑在普通线程上，没有 AppKit 那种自动释放池，这些对象永远
+        // 不会被回收——实测每抓一次 RSS 就涨 24 MB（正好一帧整屏）。
+        // 包一层 autoreleasepool，抓完立刻排空。
+        objc2::rc::autoreleasepool(|_| self.capture_inner(display, roi))
+    }
+}
+
+impl MacCapture {
+    fn capture_inner(
+        &self,
+        display: usize,
+        roi: Option<Rect<DisplaySpace>>,
+    ) -> Result<(Frame, StageTiming), CaptureError> {
         let entry = self
             .displays
             .get(display)
@@ -185,15 +221,7 @@ impl MacCapture {
         let mut timing = StageTiming::default();
 
         let started = Instant::now();
-        let filter = SCContentFilter::create()
-            .with_display(&entry.display)
-            .with_excluding_windows(&[])
-            .build()
-            .map_err(|e| CaptureError::Backend(format!("建 SCContentFilter 失败：{e}")))?;
-        timing.filter = started.elapsed();
-
-        let mut config = SCStreamConfiguration::new().with_shows_cursor(false);
-        let size = match roi {
+        let (key, source_rect, target) = match roi {
             Some(rect) => {
                 let clamped = rect
                     .intersection(&Rect::new(0.0, 0.0, info.points.width, info.points.height))
@@ -201,19 +229,56 @@ impl MacCapture {
                     .ok_or_else(|| CaptureError::Backend("选区落在屏幕外或为空".into()))?;
                 let width = clamped.right() - clamped.left();
                 let height = clamped.bottom() - clamped.top();
-                config = config
-                    .with_source_rect(CGRect::new(clamped.left(), clamped.top(), width, height))
-                    .with_width((width * info.scale).round() as u32)
-                    .with_height((height * info.scale).round() as u32);
-                Size::new(width * info.scale, height * info.scale)
+                let px = (width * info.scale).round() as u32;
+                let py = (height * info.scale).round() as u32;
+                (
+                    CaptureKey {
+                        display,
+                        roi: Some((
+                            clamped.left().to_bits(),
+                            clamped.top().to_bits(),
+                            width.to_bits(),
+                            height.to_bits(),
+                        )),
+                    },
+                    Some((clamped, px, py)),
+                    Size::new(px as f64, py as f64),
+                )
             }
+            None => (CaptureKey { display, roi: None }, None, info.pixels),
+        };
+
+        // 缓存命中就直接拿走；未命中才建一套，并在抓帧完成后写回。
+        let mut cache = self.cache.lock().unwrap();
+        let (filter, config, fresh) = match cache.remove(&key) {
+            Some(entry) => (entry.filter, entry.config, false),
             None => {
-                config = config
-                    .with_width(info.pixels.width as u32)
-                    .with_height(info.pixels.height as u32);
-                info.pixels
+                let filter = SCContentFilter::create()
+                    .with_display(&entry.display)
+                    .with_excluding_windows(&[])
+                    .build()
+                    .map_err(|e| CaptureError::Backend(format!("建 SCContentFilter 失败：{e}")))?;
+                let mut config = SCStreamConfiguration::new().with_shows_cursor(false);
+                config = match source_rect {
+                    Some((rect, px, py)) => config
+                        .with_source_rect(CGRect::new(
+                            rect.left(),
+                            rect.top(),
+                            rect.right() - rect.left(),
+                            rect.bottom() - rect.top(),
+                        ))
+                        .with_width(px)
+                        .with_height(py),
+                    None => config
+                        .with_width(info.pixels.width as u32)
+                        .with_height(info.pixels.height as u32),
+                };
+                (filter, config, true)
             }
         };
+        timing.filter = started.elapsed();
+
+        let size = target;
 
         let started = Instant::now();
         let image = SCScreenshotManager::capture_image(&filter, &config)
@@ -225,6 +290,10 @@ impl MacCapture {
             .rgba_data()
             .map_err(|e| CaptureError::Backend(format!("CGImage 转 RGBA 失败：{e}")))?;
         timing.convert = started.elapsed();
+
+        if fresh {
+            cache.insert(key, CachedCapture { filter, config });
+        }
 
         let frame = Frame {
             size,
@@ -263,6 +332,7 @@ mod tests {
     fn out_of_range_display_is_rejected() {
         let capture = MacCapture {
             displays: Vec::new(),
+            cache: Mutex::new(HashMap::new()),
         };
         assert_eq!(capture.display_count(), 0);
         assert!(matches!(

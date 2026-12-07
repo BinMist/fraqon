@@ -107,3 +107,27 @@
 6. **`draw_scrim` 里不要把整块画布也 `Difference`**。`clip_rect(full, Difference)` 会把裁剪区剪成空集，蒙版完全不出现，截图看起来「跟没加蒙版一样」——这个症状很容易被误判成「窗口没上屏」。另外 `kCGWindowMemoryUsage` 只有 2368 字节也**不能**用来判断窗口有没有内容（正常出图的窗口同样是这个值）。
 
 复现：`./scripts/bundle.sh && ./dist/Fraqon.app/Contents/MacOS/fraqon-app`（Esc 退出，R 重抓一帧）；诊断探针 `cargo run --release -p fraqon-app --example softbuffer_probe`（窗口上屏最小验证）。
+
+## 2026-12-07 · M2 第一项：全局热键 + 菜单栏常驻
+
+release 构建，`dist/Fraqon.app`（ad-hoc 签名），主屏 3024×1964 @2x。
+
+| 环节 | 实测 | 目标 | 结论 |
+|---|---|---|---|
+| F1 → 覆盖层可交互 | **8.2 / 8.9 / 11.0 / 13.5 / 14.0 / 19.4 / 20.1 ms** | ≤ 80 ms（p95） | ✅ 余量 4 倍以上 |
+| 帧到达（热键 → 帧可用） | 200 / 264 ms（冷）/ 123 / 126 ms（`filter+config` 复用后） | ≤ 100 ms（p95） | ⚠️ 复用后接近，仍需流式预热 |
+| 空闲 phys_footprint | **11 MB** | ≤ 80 MB | ✅ |
+| 包体积 | 3.3 MB | ≤ 25 MB | ✅ |
+
+### 内存指标踩坑：RSS 不是内存占用
+
+M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀疑抓帧路径泄漏。逐层排查后确认**量错了指标**：
+
+- 整屏抓帧会把自身那张 IOSurface **只读映射**进本进程，这些页面算进 RSS，但属于 clean / 可回收页。
+- `footprint -p <pid>` 的 `phys_footprint` 才是真实占用。连抓 200 帧（`rss_probe`）后：`RSS 788 MB` vs **`phys_footprint 51–52 MB`**，全程不涨。`leaks` 也只报 14 KB。
+- 结论：**判内存一律用 `footprint`，不要用 `ps -o rss`**。这条写进 `rss_probe` 的注释里做回归口径。
+
+顺带发现两处真问题：
+
+1. **`SCScreenshotManager` 每次新建 `SCContentFilter` + `SCStreamConfiguration` 是固定成本大头**（帧到达 200 ms → 126 ms）。已按「显示器 + 选区」做 `filter/config` 单飞缓存（`MacCapture::cache`），命中后 `timing.filter` ≈ 0。
+2. **softbuffer 的 macOS 后端每次 `present()` 都新分配一整屏像素缓冲**（`src/backends/cg.rs`：`vec![0; w*h]` → `Box::into_raw` → `CGDataProvider::with_data`），交给 `CALayer.contents`。实测每完成一次截图会话 `phys_footprint` 稳定 +23.7 MB（正好 3024×1964×4），连按 R 重抓每次也 +23.7 MB，10 次会话线性涨到 491 MB。这是常驻进程里必须解掉的问题，`purge_all_caches` / `malloc_zone_pressure_relief` 都无效（不是 Skia 缓存、也不是 malloc 碎片）。修法见 `docs/adr/0002-overlay-present-path.md`。

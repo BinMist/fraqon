@@ -5,6 +5,11 @@
 
 use std::fmt;
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::MacSystem;
+
 /// 修饰键。`meta` 在 macOS 上是 ⌘、在 Windows 上是 Win 键。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Modifiers {
@@ -162,12 +167,6 @@ pub trait SystemIntegration: Send + Sync {
     fn permission_state(&self, permission: Permission) -> PermissionState;
     fn request_permission(&self, permission: Permission) -> PermissionState;
     fn register_hotkey(&self, hotkey: Hotkey) -> Result<(), PlatformError>;
-    fn set_clipboard_image(
-        &self,
-        rgba: &[u8],
-        width: usize,
-        height: usize,
-    ) -> Result<(), PlatformError>;
 }
 
 #[cfg(test)]
