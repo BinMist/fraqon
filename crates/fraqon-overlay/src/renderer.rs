@@ -7,11 +7,25 @@
 //! 绘制直接落在呈现缓冲上：用 `wrap_pixels` 把软缓冲的 `0RGB` 内存包成
 //! Skia 光栅表面（BGRA8888），画完即可 present，全帧零额外拷贝。
 
+use std::sync::Arc;
+
 use fraqon_ui::{Color, Radius, Theme};
-use skia_safe::{AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, Rect};
+use skia_safe::{
+    AlphaType, Canvas, ClipOp, ColorType, Data, Image, ImageInfo, Paint, PaintStyle, Rect,
+    SamplingOptions,
+};
+
+/// 抓到的屏幕帧，作为覆盖层底图。渲染器负责把它包成 Skia 图像并缓存，
+/// 每帧重绘时不再复制 24 MB。
+#[derive(Clone, Debug)]
+pub struct Backdrop {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
 
 /// 一次绘制所需的全部状态。后续会扩展为完整的覆盖层状态。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct OverlayScene {
     pub theme: Theme,
     /// 选区，物理像素。
@@ -19,6 +33,8 @@ pub struct OverlayScene {
     /// 鼠标位置，物理像素。
     pub cursor: (f32, f32),
     pub show_toolbar: bool,
+    /// 还没抓到帧时为 `None`：先上蒙版与工具栏，帧到了再补绘底图。
+    pub backdrop: Option<Backdrop>,
 }
 
 impl OverlayScene {
@@ -35,6 +51,7 @@ impl OverlayScene {
             selection: Rect::from_ltrb(left, top, left + sel_w, top + sel_h),
             cursor: (w * 0.42, h * 0.38),
             show_toolbar: true,
+            backdrop: None,
         }
     }
 }
@@ -42,6 +59,7 @@ impl OverlayScene {
 pub struct OverlayRenderer {
     width: u32,
     height: u32,
+    backdrop: Option<Image>,
 }
 
 impl std::fmt::Debug for OverlayRenderer {
@@ -58,7 +76,24 @@ impl OverlayRenderer {
         Self {
             width: width.max(1),
             height: height.max(1),
+            backdrop: None,
         }
+    }
+
+    /// 换底图。`None` 表示擦掉底图（例如用户取消后重新框选）。
+    ///
+    /// 这里会复制一次像素到 Skia 的 `Data`，只有抓帧完成时调用一次，不在绘制路径上。
+    pub fn set_backdrop(&mut self, backdrop: Option<&Backdrop>) {
+        self.backdrop = backdrop.and_then(|b| {
+            let info = ImageInfo::new(
+                (b.width as i32, b.height as i32),
+                ColorType::RGBA8888,
+                AlphaType::Unpremul,
+                None,
+            );
+            let data = Data::new_copy(&b.rgba);
+            skia_safe::images::raster_from_data(&info, data, b.width as usize * 4)
+        });
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -91,7 +126,24 @@ impl OverlayRenderer {
         let canvas = surface.canvas();
         canvas.clear(skia_color(Color::rgba(0, 0, 0, 0)));
 
-        draw_scrim(canvas, w, h, scene.theme);
+        if let Some(image) = self.backdrop.as_ref() {
+            let mut paint = Paint::default();
+            paint.set_anti_alias(true);
+            canvas.draw_image_rect_with_sampling_options(
+                image,
+                None,
+                Rect::from_wh(w, h),
+                SamplingOptions::from(skia_safe::FilterMode::Linear),
+                &paint,
+            );
+        }
+        // 有底图时把选区挖空，用户直接看到成品范围。
+        let hole = if self.backdrop.is_some() && !scene.selection.is_empty() {
+            Some(scene.selection)
+        } else {
+            None
+        };
+        draw_scrim(canvas, w, h, scene.theme, hole);
         draw_selection(canvas, scene);
         draw_crosshair(canvas, w, h, scene);
         if scene.show_toolbar {
@@ -100,11 +152,20 @@ impl OverlayRenderer {
     }
 }
 
-/// 全屏压暗，并叠一层主题色，验证透明叠加路径。
-fn draw_scrim(canvas: &Canvas, w: f32, h: f32, theme: Theme) {
+/// 全屏压暗。有底图且选区非空时，选区内部不压暗——用户看到的就是最终结果。
+fn draw_scrim(canvas: &Canvas, w: f32, h: f32, theme: Theme, hole: Option<Rect>) {
     let full = Rect::from_wh(w, h);
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
+
+    let cut_hole = hole.filter(|r| !r.is_empty());
+    if let Some(hole) = cut_hole {
+        canvas.save();
+        // 只挖掉选区这一块；不要把 full 也 Difference 掉——那会把整块画布剪空，
+        // 蒙版直接消失（M1 踩过：截图看着跟没加蒙版一模一样）。
+        canvas.clip_rect(hole, ClipOp::Difference, true);
+    }
+
     paint.set_color(skia_color(Color::rgba(0, 0, 0, 110)));
     canvas.draw_rect(full, &paint);
 
@@ -115,6 +176,10 @@ fn draw_scrim(canvas: &Canvas, w: f32, h: f32, theme: Theme) {
         8,
     )));
     canvas.draw_rect(full, &paint);
+
+    if cut_hole.is_some() {
+        canvas.restore();
+    }
 }
 
 fn draw_selection(canvas: &Canvas, scene: &OverlayScene) {

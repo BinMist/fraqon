@@ -6,16 +6,25 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+arboard = "3"
 fraqon-capture.workspace = true
+fraqon-capture-mac = { workspace = true }
 fraqon-core.workspace = true
 fraqon-overlay.workspace = true
 fraqon-platform.workspace = true
 fraqon-ui.workspace = true
+skia-safe = "0.158"
 softbuffer = "0.4"
 
-tao = "0.34"
+winit = "0.30"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 覆盖层要压过菜单栏，winit 的 WindowLevel 只到 NSFloatingWindowLevel，
+# 够不到 NSStatusWindowLevel，只能直接拿 NSWindow 改。
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSResponder", "NSApplication", "NSGraphics"] }

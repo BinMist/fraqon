@@ -82,3 +82,28 @@
 
 - `CGDisplayPixelsWide/High` 在 HiDPI 模式下返回的是**点的数量**（1512×982），不是 3024×1964。真实像素要读当前显示模式（`CGDisplayCopyDisplayMode` + `CGDisplayModeGetPixelWidth`）。最初按错的尺寸抓，PNG 存下来只有 1512×982，等于自己把 Retina 降成 1x。
 - `screencapturekit` 的 `screenshot_manager` 模块被 `macos_14_0` feature 门控，不开 feature 编译期就找不到；Swift 静态库按 12.3 编译，部署目标低于 14 时链接失败，且只装 Command Line Tools 时缺 `libswiftCompatibility56` 的搜索路径，需在 `.cargo/config.toml` 里补 `-L`。
+
+### 2026-12-07 · M1 最小闭环（抓帧 → 框选 → 剪贴板）
+
+场景：单屏 3024×1964 @2x，release 构建，`.app` 形态运行，模拟鼠标事件完成一次 300×200 点的框选。
+
+| 环节 | 实测 | 目标 | 结论 |
+|---|---|---|---|
+| 帧到达（建窗 → 帧可用） | 172 / 178 / 205 / 205 / 261 ms；冷启动首帧 519 ms | ≤ 100 ms（p95） | ❌ 慢 1.7–2.6 倍 |
+| 松手 → 裁剪 → 剪贴板 | 1.86 / 2.32 / 3.04 ms（600×400 px） | ≤ 50 ms | ✅ 余量充足 |
+| PNG 落盘（同尺寸） | < 5 ms | — | ✅ |
+| 选区对齐 | 落盘 600×400 px 与同位置 `screencapture` 逐像素差 0 | 误差 0 | ✅ |
+| 覆盖层整屏覆盖 | 菜单栏 / Dock 区域亮度比 0.60–0.78（被压暗） | 盖住 | ✅ |
+
+**帧到达为什么比 M0 的 83.9 ms 慢一倍**：M0 是裸二进制里同步量 SCK，M1 是「子线程抓帧 + `EventLoopProxy` 回投 + 主线程事件循环等待」。多出来的时间花在回投落地：主线程没有空闲泵主队列时，SCK 的完成回调被推迟。抓帧本身仍是一次 84 ms 的固定成本。要压到 100 ms 以内，得把 SCK 的管线和 filter 常驻（M2 事项），而不是继续调这里。
+
+六个坑，按踩到的顺序：
+
+1. **主线程同步抓帧 = 死锁**。`SCScreenshotManager::capture_image` 内部用 condvar 等 Swift 完成回调，而回调派发到主队列；主线程正阻塞在等待上，回调永远排不上。日志会停在「枚举显示器」之后，`grab_display` 不返回。
+2. **主线程轮询 channel 也不行**。`AboutToWait` 里 `try_recv` + `WaitUntil(now + 8 ms)`，实测 4 秒内被调用 40979 次，主队列被饿死，SCK 回调 30 秒超时。必须让事件循环真正空闲（`ControlFlow::Wait`）。
+3. **在事件回调里泵 `CFRunLoop` 会让 winit panic**：`tried to handle event while another event is currently being handled`（`event_handler.rs:135`）。嵌套泵送会把排队的 winit 事件重入进当前回调。AppKit 的模态对话框那套在这里不能照抄。
+4. **TCC 记账跟着「有稳定 bundle id 的 app」走**。裸二进制反复重启后会出现 `preflight()` 返回 true、`SCShareableContent::get` 却返回「用户拒绝了应用程序、窗口、显示器捕捉的TCC」的矛盾状态。打成 `.app`（`packaging/Info.plist` + ad-hoc 签名，`scripts/bundle.sh`）后一次通过。
+5. **winit 的 borderless fullscreen 不能用**。`with_fullscreen(Borderless)` 会走 macOS 原生全屏，触发 Space 过渡动画；动画期间主队列被占，抓帧直接超时（观察到 519 ms 那一次与一次 10 s+ 的卡死）。正确的做法是保持普通窗口，用 `objc2-app-kit` 把 `NSWindow` 提到 `NSStatusWindowLevel + 1` 并 `setFrame_display(screen.frame())`——否则普通窗口会被系统压到菜单栏下方，抓到的帧整体下沉 32 pt。
+6. **`draw_scrim` 里不要把整块画布也 `Difference`**。`clip_rect(full, Difference)` 会把裁剪区剪成空集，蒙版完全不出现，截图看起来「跟没加蒙版一样」——这个症状很容易被误判成「窗口没上屏」。另外 `kCGWindowMemoryUsage` 只有 2368 字节也**不能**用来判断窗口有没有内容（正常出图的窗口同样是这个值）。
+
+复现：`./scripts/bundle.sh && ./dist/Fraqon.app/Contents/MacOS/fraqon-app`（Esc 退出，R 重抓一帧）；诊断探针 `cargo run --release -p fraqon-app --example softbuffer_probe`（窗口上屏最小验证）。

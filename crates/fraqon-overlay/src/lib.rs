@@ -15,4 +15,4 @@ pub struct Overlay;
 
 pub mod renderer;
 
-pub use renderer::{OverlayRenderer, OverlayScene};
+pub use renderer::{Backdrop, OverlayRenderer, OverlayScene};

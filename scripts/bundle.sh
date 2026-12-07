@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# 把 release 二进制打成一个可运行的 .app。
+#
+# 为什么必须有这一步：TCC（录屏权限）是按「有稳定 bundle id 的 app」记账的。
+# 直接跑 target/release/fraqon-app 时，系统把它算到终端头上，反复运行会拿到
+# 「preflight=true 但 SCShareableContent 报 TCC 拒绝」这种自相矛盾的状态。
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+APP="dist/Fraqon.app"
+
+cargo build --release -p fraqon-app
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp packaging/Info.plist "$APP/Contents/Info.plist"
+cp target/release/fraqon-app "$APP/Contents/MacOS/fraqon-app"
+
+# 临时签名：本地开发够用，正式发布换 Developer ID + 公证。
+codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1 || \
+    echo "codesign 失败（不影响本地运行，但 TCC 授权可能不稳定）"
+
+echo "打包完成：$APP"
+echo "运行：open $APP"

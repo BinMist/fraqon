@@ -22,6 +22,7 @@ repository = "https://github.com/<your-account>/fraqon"
 
 [workspace.dependencies]
 fraqon-capture = { path = "crates/fraqon-capture" }
+fraqon-capture-mac = { path = "crates/fraqon-capture-mac" }
 fraqon-core = { path = "crates/fraqon-core" }
 fraqon-overlay = { path = "crates/fraqon-overlay" }
 fraqon-platform = { path = "crates/fraqon-platform" }

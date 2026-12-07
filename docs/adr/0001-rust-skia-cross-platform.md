@@ -88,3 +88,21 @@ M0 第四项验证了 macOS 抓帧，结论对架构有两处影响。
 **结论二：macOS 最低版本定为 14。** 选 `SCScreenshotManager`（14+）而不是自建 `SCStream` 单帧（12.3+），换到的是少一层状态机与更少的自建并发代码。`screencapturekit` 启用 `macos_14_0` feature，部署目标 14.0。放弃 13.x 用户在 V1 阶段接受，V2 若要放宽再补 `SCStream` 路径。
 
 **遗留**：旧 CG 接口快一倍但已弃用，只作为降级快路径登记，不进主路径；若后续实测 SCK 在更长周期内出现更差抖动，可考虑在用户设置里开放「兼容抓帧模式」。
+
+## 追加：抓帧与事件循环的协作方式（2026-12-07，M1）
+
+**决定**：抓帧固定在独立线程执行，结果经 `EventLoopProxy<AppEvent>` 回投主线程；主线程事件循环用 `ControlFlow::Wait` 真正阻塞；覆盖层窗口不进 macOS 原生全屏，改用 `NSWindow` 提升到 `NSStatusWindowLevel + 1` 并 `setFrame` 到整屏。
+
+**理由**：`SCScreenshotManager` 的完成回调依赖主队列，与 winit 的事件循环天然争用主线程。可选项逐个实测后只剩这一条：
+
+| 方案 | 结果 |
+|---|---|
+| 主线程同步调用 | 死锁（回调排不上主队列） |
+| 主线程轮询 channel | 主队列饿死，30 s 超时 |
+| 子线程 + `EventLoopProxy` | ✅ 帧能到（172–261 ms） |
+| 子线程 + 主线程嵌套泵 `CFRunLoop` | ❌ winit panic（事件重入） |
+| winit borderless fullscreen 覆盖菜单栏 | ❌ Space 过渡阻塞主队列，抓帧超时 |
+
+**代价**：帧到达比裸二进制慢约 90–170 ms（回投落地延迟）。已知且接受：首屏可交互与抓帧解耦；要压到 100 ms 以内，走 M2 的常驻管线（复用 filter/config 或常驻 `SCStream`），不再在这条路径上继续调。
+
+**开发期约束**：必须以 `.app` 形态运行（`scripts/bundle.sh`），否则 TCC 授权不稳定。

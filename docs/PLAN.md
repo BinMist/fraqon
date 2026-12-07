@@ -170,7 +170,7 @@ fraqon-app        组装、生命周期、事件分发
 
 每个里程碑只在 **macOS 上验收**。原「双平台同时验收」的规则随 V1 范围收敛作废，Windows 相关项统一挪到 V2。
 
-### M0 · 骨架与四个技术验证（进行中）
+### M0 · 骨架与四个技术验证（已完成 2026-12-07）
 
 | 验证项 | 通过标准 | 状态 |
 |---|---|---|
@@ -180,6 +180,27 @@ fraqon-app        组装、生命周期、事件分发
 | ScreenCaptureKit 抓帧 | 抓一帧到可显示 ≤ 40 ms，含权限两条路径 | ⚠️ 权限两条路径 ✅（未授权时 `preflight` 真实返回 false 而非空帧）；延迟 **不达标**：整屏 2x 中位 83.9 / p95 97.9 ms，选区 1600×1200 中位 66.8 ms。详见 §3.5 |
 
 已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-overlay` 覆盖层渲染器（Skia 零拷贝绘制到呈现缓冲）、`fraqon-app` 首帧探针、`fraqon-ime-probe` 输入法探针；27 个单测全绿，`clippy -D warnings` 与 `cargo fmt --check` 通过，CI 覆盖 macOS 与 Windows。数值见 [`BENCH.md`](BENCH.md)。
+
+### M1 · 最小闭环：抓帧 → 框选 → 剪贴板（已完成 2026-12-07）
+
+范围：只做单屏、只做整屏抓帧、只做矩形选区，不做标注、不做热键。目的是把「抓帧 — 覆盖层 — 裁剪 — 输出」这条链在一次真实运行里跑通，并暴露 SCK 与 winit 的协作问题。
+
+| 验收项 | 标准 | 实测 | 状态 |
+|---|---|---|---|
+| 帧就绪 | ≤ 100 ms（p95，M0 改口径） | 172 / 178 / 205 / 205 / 261 ms，冷启动首帧 519 ms | ❌ |
+| 覆盖层可交互 | 首屏不依赖抓帧 | 窗口在抓帧前建好、先上蒙版层，帧到了补底图 | ✅ |
+| 选区松手 → 剪贴板 | ≤ 50 ms | 1.86 / 2.32 / 3.04 ms（600×400 px） | ✅ |
+| 覆盖层覆盖范围 | 全屏含菜单栏与 Dock | 提到 `NSStatusWindowLevel + 1` + `setFrame(screen.frame())` 后整屏覆盖，菜单栏/Dock 区域亮度比 0.60–0.78（被压暗） | ✅ |
+| 选区对齐 | 裁剪结果与框选区域一致 | 模拟拖拽 300×200 点 → 落盘 600×400 px，与同位置截屏逐像素比对一致 | ✅ |
+
+**帧就绪不达标（172–261 ms）**：M0 单测 SCK 是 83.9 ms，进到真实 app 后多出约 90–170 ms，主语是「主线程空闲等待」。抓帧线程拿到帧要经 `EventLoopProxy` 回投，主线程被事件循环阻塞期间主队列服务变慢，回调落地被推迟。这是 M1 不打算现在优化的一项——首屏可交互已经与抓帧解耦，用户可以先拉框；把它并入 M2 的「预热管线」事项（常驻 SCStream 或复用 filter/config，把固定成本摊掉）。
+
+**四条实现结论**（细节与踩坑见 [`BENCH.md`](BENCH.md)）：
+
+1. 抓帧只能在线程里做，结果用 `EventLoopProxy` 回投，主线程必须 `ControlFlow::Wait` 真正阻塞。同步调用会死锁，轮询会饿死主队列，在回调里泵 `CFRunLoop` 会让 winit panic。
+2. 覆盖层不能用 winit 的 borderless fullscreen——那会触发 macOS 的 Space 过渡动画并阻塞主队列，抓帧直接超时；要用 `NSWindow` 改窗口层级与 frame。
+3. 覆盖层必须在抓帧完成后才 `set_visible(true)`，否则抓到的是自己的窗口；底图铺满即可，不依赖窗口透明（softbuffer 无 alpha）。
+4. 开发期必须以 `.app` 形态运行（`scripts/bundle.sh`）。裸二进制的 TCC 记账不稳定，会出现 `preflight=true` 但 `SCShareableContent` 报「用户拒绝捕捉」的自相矛盾状态。
 
 ### P0 · 核心闭环（约 6 个月，122 人日）
 

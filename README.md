@@ -6,7 +6,9 @@
 
 ## 状态
 
-M0（骨架与技术验证）进行中。已有覆盖层渲染器与首帧探针，尚无截图功能。
+M0（骨架与技术验证）与 M1（最小闭环）已完成：**能抓屏、能框选、松手进剪贴板**。
+
+M1 打通的是这样一条链：启动 → 建隐藏覆盖层 → 子线程抓整屏 → 帧到了铺底图并上屏 → 拖拽框选（选区挖空不压暗）→ 松手裁剪 → 写剪贴板 + 落 `/tmp/fraqon-shot.png`。还没有的：全局热键、多屏、标注、托盘。
 
 已验证：
 
@@ -16,12 +18,15 @@ M0（骨架与技术验证）进行中。已有覆盖层渲染器与首帧探针
 
 **系统要求：macOS 14+**（`SCScreenshotManager`）。
 
+开发期必须以 `.app` 形态运行：直接跑 `target/release/fraqon-app` 时 TCC（录屏权限）记账不稳定，会出现「preflight 为 true 但抓帧被拒」的假故障。
+
 ## 快速开始
 
 ```bash
 cargo test --workspace          # 单元测试
-cargo run --release -p fraqon-app                  # 首帧探针，画一次覆盖层后退出
-FRAQON_SAMPLES=20 cargo run --release -p fraqon-app  # 20 轮采样，打印中位与 p95
+./scripts/bundle.sh && ./dist/Fraqon.app/Contents/MacOS/fraqon-app   # 跑截图闭环（Esc 退出，R 重抓一帧）
+cargo run --release -p fraqon-app --example overlay_probe  # 首帧探针
+cargo run --release -p fraqon-app --example softbuffer_probe  # 窗口上屏最小验证
 cargo run -p fraqon-ime-probe                      # IME 探针，打拼音看事件流水，Esc 退出
 cargo run --release -p fraqon-capture-mac --example capture_probe      # 抓帧探针（SCK）
 cargo run --release -p fraqon-capture-mac --example legacy_cg_probe    # 抓帧对照（旧 CG 接口）

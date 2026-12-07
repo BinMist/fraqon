@@ -34,6 +34,60 @@ impl Frame {
     pub fn is_consistent(&self) -> bool {
         self.byte_len() == self.expected_byte_len()
     }
+
+    /// 按图像像素坐标裁一块出来。`rect` 超出帧范围时先夹到边界，
+    /// 夹完为空则返回 `None`。整屏帧只该在这时被复制一次。
+    pub fn crop(&self, rect: crate::RectInPixels) -> Option<Self> {
+        if !self.is_consistent() {
+            return None;
+        }
+        let frame_w = self.size.width.round() as i64;
+        let frame_h = self.size.height.round() as i64;
+        let left = (rect.x.floor() as i64).clamp(0, frame_w);
+        let top = (rect.y.floor() as i64).clamp(0, frame_h);
+        let right = ((rect.x + rect.width).ceil() as i64).clamp(left, frame_w);
+        let bottom = ((rect.y + rect.height).ceil() as i64).clamp(top, frame_h);
+        let (w, h) = (right - left, bottom - top);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+
+        let src_stride = frame_w as usize * 4;
+        let dst_stride = w as usize * 4;
+        let mut out = vec![0u8; dst_stride * h as usize];
+        for row in 0..h as usize {
+            let src_start = (top as usize + row) * src_stride + left as usize * 4;
+            let dst_start = row * dst_stride;
+            out[dst_start..dst_start + dst_stride]
+                .copy_from_slice(&self.rgba[src_start..src_start + dst_stride]);
+        }
+
+        Some(Self {
+            size: Size::new(w as f64, h as f64),
+            scale: self.scale,
+            rgba: Arc::from(out.into_boxed_slice()),
+        })
+    }
+}
+
+/// 以像素为单位的矩形，专供 `Frame::crop` 使用，避免与逻辑坐标混淆。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectInPixels {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl RectInPixels {
+    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
