@@ -1,0 +1,14 @@
+[package]
+name = "fraqon-overlay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fraqon-core.workspace = true
+fraqon-capture.workspace = true
+fraqon-ui.workspace = true
+
+[lints]
+workspace = true

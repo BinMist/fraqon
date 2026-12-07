@@ -34,7 +34,11 @@ pub struct Point<S> {
 
 impl<S: Copy> Point<S> {
     pub const fn new(x: f64, y: f64) -> Self {
-        Self { x, y, _space: PhantomData }
+        Self {
+            x,
+            y,
+            _space: PhantomData,
+        }
     }
 
     pub const fn origin() -> Self {
@@ -161,7 +165,8 @@ impl<S: Copy> Rect<S> {
     }
 
     pub fn intersection_or_empty(&self, other: &Self) -> Self {
-        self.intersection(other).unwrap_or_else(|| Self::new(0.0, 0.0, 0.0, 0.0))
+        self.intersection(other)
+            .unwrap_or_else(|| Self::new(0.0, 0.0, 0.0, 0.0))
     }
 
     pub fn union(&self, other: &Self) -> Self {
@@ -216,7 +221,10 @@ pub struct DisplaySpace {
 
 impl DisplaySpace {
     pub const fn new(origin_global: Point<Global>, scale: f64) -> Self {
-        Self { origin_global, scale }
+        Self {
+            origin_global,
+            scale,
+        }
     }
 
     /// 全局坐标 → 该屏物理像素（缓冲内坐标）。
@@ -236,7 +244,11 @@ impl DisplaySpace {
     }
 
     /// 全局矩形 → 该屏缓冲内的物理矩形，并裁剪到屏幕范围内。
-    pub fn crop_from_global(&self, rect: Rect<Global>, buffer_size: Size) -> Option<Rect<Physical>> {
+    pub fn crop_from_global(
+        &self,
+        rect: Rect<Global>,
+        buffer_size: Size,
+    ) -> Option<Rect<Physical>> {
         let a = self.global_to_buffer(rect.origin);
         let b = self.global_to_buffer(Point::new(rect.right(), rect.bottom()));
         let local = Rect::from_points(a, b);
@@ -279,15 +291,15 @@ mod tests {
         let g = Point::<Global>::new(1600.0, 300.0);
         assert_eq!(main.buffer_to_global(main.global_to_buffer(g)), g);
         assert_eq!(external.buffer_to_global(external.global_to_buffer(g)), g);
-        assert_eq!(external.global_to_buffer(g), Point::<Physical>::new(88.0, 300.0));
+        assert_eq!(
+            external.global_to_buffer(g),
+            Point::<Physical>::new(88.0, 300.0)
+        );
     }
 
     #[test]
     fn reverse_drag_is_normalized() {
-        let r = Rect::<Logical>::from_points(
-            Point::new(400.0, 300.0),
-            Point::new(100.0, 50.0),
-        );
+        let r = Rect::<Logical>::from_points(Point::new(400.0, 300.0), Point::new(100.0, 50.0));
         assert_eq!(r, Rect::new(100.0, 50.0, 300.0, 250.0));
     }
 
@@ -295,7 +307,9 @@ mod tests {
     fn crop_clamps_selection_to_display_bounds() {
         let display = DisplaySpace::new(Point::new(0.0, 0.0), 2.0);
         let selection = Rect::<Global>::new(1700.0, 1050.0, 200.0, 200.0);
-        let cropped = display.crop_from_global(selection, Size::new(3456.0, 2234.0)).unwrap();
+        let cropped = display
+            .crop_from_global(selection, Size::new(3456.0, 2234.0))
+            .unwrap();
         assert_eq!(cropped.left(), 3400.0);
         assert_eq!(cropped.top(), 2100.0);
         assert_eq!(cropped.right(), 3456.0);
@@ -306,7 +320,11 @@ mod tests {
     fn selection_outside_display_yields_none() {
         let display = DisplaySpace::new(Point::new(0.0, 0.0), 2.0);
         let selection = Rect::<Global>::new(5000.0, 5000.0, 100.0, 100.0);
-        assert!(display.crop_from_global(selection, Size::new(3456.0, 2234.0)).is_none());
+        assert!(
+            display
+                .crop_from_global(selection, Size::new(3456.0, 2234.0))
+                .is_none()
+        );
     }
 
     #[test]

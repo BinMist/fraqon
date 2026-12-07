@@ -6,7 +6,14 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fraqon-capture.workspace = true
 fraqon-core.workspace = true
+fraqon-platform.workspace = true
+fraqon-ui.workspace = true
+
 tao = "0.34"
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

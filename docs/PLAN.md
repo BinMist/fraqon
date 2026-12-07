@@ -129,7 +129,7 @@ fraqon-app        组装、生命周期、事件分发
 | 中文输入法在自绘文本框 | `winit` IME 事件 + 候选窗定位正确 | ⏳ 决定自绘还是退回 Slint |
 | ScreenCaptureKit 抓帧 | 抓一帧到可显示 ≤ 40 ms，含权限两条路径 | ⏳ |
 
-已落地：git 仓库、Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机，13 单测全绿）、`fraqon-app` 唤醒延迟探针。
+已落地：git 仓库、9 个 crate 的 Cargo workspace、`fraqon-core`（坐标空间 + 选区状态机）、`fraqon-capture` 捕获 trait、`fraqon-platform` 热键与权限契约、`fraqon-ui` 设计令牌、`fraqon-app` 唤醒延迟探针；24 个单测全绿，CI 覆盖 macOS 与 Windows。
 
 ### P0 · 核心闭环（约 6 个月，122 人日）
 

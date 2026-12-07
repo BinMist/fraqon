@@ -6,7 +6,7 @@
 
 | 指标 | 目标 | macOS | Windows | 测量方式 |
 |---|---|---|---|---|
-| 预热窗口唤醒 → 首帧 | ≤ 80 ms | **25.9 ms**（2026-12-07） | 待测 | `crates/fraqon-app` 探针，`set_visible` 到 `RedrawRequested` |
+| 预热窗口唤醒 → 首帧 | ≤ 80 ms | **25.9–28.4 ms**（2026-12-07 两次） | 待测 | `crates/fraqon-app` 探针，`set_visible` 到 `RedrawRequested` |
 | 窗口预热（创建到可显示） | — | 337.5 ms | 待测 | 同上，仅启动一次计入冷启动 |
 | 抓帧 → 可显示 | ≤ 40 ms | 待测 | 待测 | 待 M0 捕获验证时补 |
 | 选区松手 → 剪贴板 | ≤ 50 ms | 待测 | 待测 | 待 M1 |
@@ -26,6 +26,6 @@
 
 ### 2026-12-07 · M0 唤醒延迟
 
-- 25.9 ms，预热窗口 `set_visible(true)` + `request_redraw()` 到 `Event::RedrawRequested`。
+- 两次测量 25.9 ms、28.4 ms，预热窗口 `set_visible(true)` + `request_redraw()` 到 `Event::RedrawRequested`。
 - 空窗口、无 Skia 绘制，因此这是**上限的乐观值**：加上 Skia 首帧绘制后会上升，M1 前必须用真实覆盖层复测。
 - 结论：80 ms 目标有约 2 倍余量，架构可行。

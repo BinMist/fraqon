@@ -1,0 +1,13 @@
+[package]
+name = "fraqon-capture-mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fraqon-core.workspace = true
+fraqon-capture.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,40 @@
+# Fraqon
+
+跨平台截图工具。纯 Rust 原生实现，不使用 WebView，macOS 与 Windows 共用一套自绘 UI。
+
+## 状态
+
+M0（骨架与技术验证）进行中。可运行的只有唤醒延迟探针，尚无截图功能。
+
+## 快速开始
+
+```bash
+cargo test --workspace          # 单元测试
+cargo run -p fraqon-app         # 唤醒延迟探针，按 Esc 退出
+```
+
+## 结构
+
+| 目录 | 职责 |
+|---|---|
+| `crates/fraqon-core` | 坐标空间、选区状态机。零依赖、零平台代码、可完全单测 |
+| `crates/fraqon-capture` | 屏幕捕获抽象，平台实现通过 trait 注入 |
+| `crates/fraqon-capture-mac` | ScreenCaptureKit 实现 |
+| `crates/fraqon-capture-win` | Windows.Graphics.Capture 实现 |
+| `crates/fraqon-platform` | 热键、托盘、剪贴板、权限。唯一允许出现 `cfg(target_os)` 的公共 crate |
+| `crates/fraqon-ui` | 设计令牌与自绘控件 |
+| `crates/fraqon-overlay` | 覆盖层：选区、准星、放大镜、标注 |
+| `crates/fraqon-pin` | 贴图窗口 |
+| `crates/fraqon-app` | 组装与生命周期 |
+
+## 文档
+
+- [规划](docs/PLAN.md)
+- [功能矩阵与工期](docs/FEATURES.md)
+- [性能基准](docs/BENCH.md)
+- [参考实现](docs/REFERENCES.md)
+- [架构决策 0001](docs/adr/0001-rust-skia-cross-platform.md)
+
+## 许可
+
+MIT

@@ -12,7 +12,10 @@ pub enum Phase {
     /// 已按下但未移动（区分"点选窗口"与"拖拽框选"）。
     Pressed { anchor: Point<Logical> },
     /// 正在拖拽。
-    Dragging { anchor: Point<Logical>, current: Point<Logical> },
+    Dragging {
+        anchor: Point<Logical>,
+        current: Point<Logical>,
+    },
     /// 已确认的选区（撤销后回到这里）。
     Committed(Rect<Logical>),
 }
@@ -35,7 +38,10 @@ impl Default for SelectionMachine {
 
 impl SelectionMachine {
     pub fn new() -> Self {
-        Self { phase: Phase::Idle, snap: None }
+        Self {
+            phase: Phase::Idle,
+            snap: None,
+        }
     }
 
     pub fn phase(&self) -> Phase {
@@ -65,11 +71,17 @@ impl SelectionMachine {
                     return None;
                 }
                 self.snap = None;
-                self.phase = Phase::Dragging { anchor, current: at };
+                self.phase = Phase::Dragging {
+                    anchor,
+                    current: at,
+                };
                 Some(Rect::from_points(anchor, at))
             }
             Phase::Dragging { anchor, .. } => {
-                self.phase = Phase::Dragging { anchor, current: at };
+                self.phase = Phase::Dragging {
+                    anchor,
+                    current: at,
+                };
                 Some(Rect::from_points(anchor, at))
             }
             _ => None,

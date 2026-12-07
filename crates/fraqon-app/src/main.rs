@@ -20,6 +20,12 @@ fn main() {
         )
         .init();
 
+    tracing::info!(
+        "默认热键 {} · 捕获后端显示器数 {}",
+        fraqon_platform::Hotkey::default().label(),
+        fraqon_capture::backend::create().display_count()
+    );
+
     let boot = Instant::now();
     let event_loop = EventLoop::new();
 
@@ -68,7 +74,11 @@ fn main() {
                 {
                     reported = true;
                     let cost = t.elapsed();
-                    let verdict = if cost.as_millis() <= 80 { "PASS" } else { "FAIL" };
+                    let verdict = if cost.as_millis() <= 80 {
+                        "PASS"
+                    } else {
+                        "FAIL"
+                    };
                     tracing::info!("唤醒到首帧：{cost:?} [{verdict}]，目标 ≤ 80ms");
                 }
             }

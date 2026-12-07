@@ -1,6 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/fraqon-core", "crates/fraqon-app"]
+members = [
+    "crates/fraqon-app",
+    "crates/fraqon-capture",
+    "crates/fraqon-capture-mac",
+    "crates/fraqon-capture-win",
+    "crates/fraqon-core",
+    "crates/fraqon-overlay",
+    "crates/fraqon-pin",
+    "crates/fraqon-platform",
+    "crates/fraqon-ui",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,12 +20,24 @@ rust-version = "1.90"
 repository = "https://github.com/<your-account>/fraqon"
 
 [workspace.dependencies]
+fraqon-capture = { path = "crates/fraqon-capture" }
 fraqon-core = { path = "crates/fraqon-core" }
+fraqon-platform = { path = "crates/fraqon-platform" }
+fraqon-ui = { path = "crates/fraqon-ui" }
 
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "allow"
 
 [profile.release]
 lto = "thin"
@@ -28,3 +50,7 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.bench]
+inherits = "release"
+debug = true
