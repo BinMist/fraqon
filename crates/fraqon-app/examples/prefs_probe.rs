@@ -47,6 +47,7 @@ fn main() {
                     tab,
                     settings: &settings,
                     hover,
+                    capturing: None,
                     theme,
                     scale,
                 },

@@ -191,6 +191,9 @@ pub struct Settings {
     /// 阴影大小（模糊半径），0–40 pt。
     pub shadow_size: u8,
     pub shadow_color: ShadowColor,
+    /// 七个绘图工具的键位，按工具栏顺序（矩形/箭头/文字/椭圆/画笔/荧光笔/马赛克），
+    /// 每个字符是一个数字键。用字符串而不是定长数组：JSON 里好读、也好手改。
+    pub tool_keys: String,
 }
 
 impl Default for Settings {
@@ -214,6 +217,7 @@ impl Default for Settings {
             shadow: false,
             shadow_size: 24,
             shadow_color: ShadowColor::Black,
+            tool_keys: DEFAULT_TOOL_KEYS.to_owned(),
         }
     }
 }
@@ -225,6 +229,44 @@ pub const MAX_QUALITY: u8 = 100;
 pub const MAX_SHADOW: u8 = 40;
 /// 圆角上限。40 pt 已经把 13 英寸屏上的一张全屏截图磨成胶囊了。
 pub const MAX_CORNER: u8 = 40;
+/// 默认键位：1 矩形、2 箭头、3 文字、4 椭圆、5 画笔、6 荧光笔、7 马赛克。
+/// 和 M3 以来一直用的手感一致，改键只影响之后的行为。
+pub const DEFAULT_TOOL_KEYS: &str = "1234567";
+/// 能用的键位字符：只给数字。字母会和「输入文字」抢，功能键又不够直观。
+pub const TOOL_KEY_CHARS: [char; 9] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+/// 工具键位。长度固定 7，每个字符互不相同且都在 [`TOOL_KEY_CHARS`] 里，
+/// 否则一律回默认——手改 JSON 写错时宁可回到能用的状态，也不要一个按不出来的键。
+pub fn sanitize_tool_keys(keys: &str) -> String {
+    let chars: Vec<char> = keys.chars().collect();
+    let ok = chars.len() == 7 && {
+        let mut seen = std::collections::HashSet::new();
+        chars
+            .iter()
+            .all(|c| TOOL_KEY_CHARS.contains(c) && seen.insert(*c))
+    };
+    if ok {
+        keys.to_owned()
+    } else {
+        DEFAULT_TOOL_KEYS.to_owned()
+    }
+}
+
+/// 把第 `index` 个工具的键改成 `key`。别人占着这个键就跟它换位，
+/// 保证七条键位永远互不冲突（否则两个键按出来一个工具，用户会以为坏了）。
+pub fn assign_tool_key(keys: &str, index: usize, key: char) -> String {
+    if index >= 7 || !TOOL_KEY_CHARS.contains(&key) {
+        return sanitize_tool_keys(keys);
+    }
+    let mut chars: Vec<char> = sanitize_tool_keys(keys).chars().collect();
+    if let Some(other) = chars.iter().position(|c| *c == key)
+        && other != index
+    {
+        chars.swap(index, other);
+    }
+    chars[index] = key;
+    chars.into_iter().collect()
+}
 
 impl Settings {
     /// 收敛到合法范围。读盘与写盘前各调一次，避免手改 JSON 写出越界值。
@@ -232,6 +274,7 @@ impl Settings {
         self.quality = self.quality.clamp(MIN_QUALITY, MAX_QUALITY);
         self.shadow_size = self.shadow_size.min(MAX_SHADOW);
         self.corner_radius = self.corner_radius.min(MAX_CORNER);
+        self.tool_keys = sanitize_tool_keys(&self.tool_keys);
         if let Some(dir) = self.save_dir.as_ref()
             && dir.trim().is_empty()
         {
@@ -446,6 +489,34 @@ mod tests {
         let clean = settings.sanitized();
         assert_eq!(clean.corner_radius, MAX_CORNER);
         assert_eq!(clean.shadow_size, MAX_SHADOW);
+    }
+
+    #[test]
+    fn tool_keys_are_seven_unique_digits() {
+        assert_eq!(sanitize_tool_keys(DEFAULT_TOOL_KEYS), DEFAULT_TOOL_KEYS);
+        assert_eq!(sanitize_tool_keys("123"), DEFAULT_TOOL_KEYS, "长度不对");
+        assert_eq!(sanitize_tool_keys("1123456"), DEFAULT_TOOL_KEYS, "有重复");
+        assert_eq!(sanitize_tool_keys("123456a"), DEFAULT_TOOL_KEYS, "有字母");
+        assert_eq!(sanitize_tool_keys("2345671"), "2345671", "换顺序是合法的");
+    }
+
+    #[test]
+    fn assigning_a_key_swaps_with_the_previous_holder() {
+        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, '4'), "4231567");
+        // 改成自己已有的键，等于没改。
+        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, '1'), DEFAULT_TOOL_KEYS);
+        // 越界下标与非法字符都不产生破坏。
+        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 9, '4'), DEFAULT_TOOL_KEYS);
+        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, 'x'), DEFAULT_TOOL_KEYS);
+
+        // 反复改键之后，仍然是 7 个互不相同的数字。
+        let mut keys = DEFAULT_TOOL_KEYS.to_owned();
+        for index in 0..7 {
+            keys = assign_tool_key(&keys, index, TOOL_KEY_CHARS[(index + 3) % 9]);
+            assert_eq!(keys.chars().count(), 7);
+            let set: std::collections::HashSet<char> = keys.chars().collect();
+            assert_eq!(set.len(), 7);
+        }
     }
 
     #[test]

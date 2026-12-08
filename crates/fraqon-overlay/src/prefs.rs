@@ -7,7 +7,7 @@
 //! 视觉取 macOS 系统设置的骨架：左侧栏 + 右侧分组卡片。所有尺寸以逻辑点计，
 //! 物理像素由 `scale` 统一放大；窗口不可缩放，所以布局不随尺寸变化。
 
-use crate::annotate::ui_font;
+use crate::annotate::{ToolbarButton, draw_button_glyph, ui_font};
 use fraqon_config::{
     DefaultTool, MAX_CORNER, MAX_QUALITY, MAX_SHADOW, MIN_QUALITY, SaveFormat, Settings,
     ShadowColor, ThemeMode,
@@ -115,6 +115,9 @@ pub enum PrefsItem {
     Format(usize),
     Quality,
     Tool(usize),
+    /// 标注页的快捷键表：参数是 `KEY_ROWS` 的下标。
+    KeyRow(usize),
+    ResetKeys,
     LinkSnipLite,
     LinkTendedero,
 }
@@ -128,17 +131,25 @@ pub enum RowKind {
     Path,
     Slider,
     Link,
+    /// 快捷键表里的一行：左边图标、右边键帽。`editable` 为假时只读。
+    KeyChip { editable: bool },
+    /// 紧凑行里的按钮：右边一个描边小按钮，文案见 `row.label` 的补充。
+    Action,
 }
 
 /// 一行（标签在左、控件在右）。
 #[derive(Clone, Debug)]
 pub struct Row {
     pub item: PrefsItem,
+    /// 图标列。只有快捷键表才有。
+    pub glyph: Option<ToolbarButton>,
     pub label: &'static str,
     pub hint: Option<&'static str>,
     pub kind: RowKind,
     /// 整行的矩形。
     pub row: Rect,
+    /// 行高。快捷键表更紧凑，所以不能读全局常量。
+    pub h: f32,
     /// 控件命中区。
     pub control: Rect,
     /// 控件左侧可用给数值/路径文本的右边界。
@@ -163,7 +174,7 @@ struct RowSpec {
 }
 
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
-    use RowKind::{Button, Link, Path, Segment, Slider, Toggle};
+    use RowKind::{Action, Button, KeyChip, Link, Path, Segment, Slider, Toggle};
     match tab {
         PrefsTab::General => vec![
             RowSpec {
@@ -275,12 +286,31 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Slider,
             },
         ],
-        PrefsTab::Annotate => vec![RowSpec {
-            item: PrefsItem::Tool(0),
-            label: "默认工具",
-            hint: Some("进入标注态时自动选中"),
-            kind: Segment { count: 3 },
-        }],
+        PrefsTab::Annotate => {
+            let mut rows = vec![RowSpec {
+                item: PrefsItem::Tool(0),
+                label: "默认工具",
+                hint: None,
+                kind: Segment { count: 3 },
+            }];
+            for (index, button) in KEY_ROWS.iter().enumerate() {
+                rows.push(RowSpec {
+                    item: PrefsItem::KeyRow(index),
+                    label: key_row_label(*button),
+                    hint: None,
+                    kind: KeyChip {
+                        editable: button.key_index().is_some(),
+                    },
+                });
+            }
+            rows.push(RowSpec {
+                item: PrefsItem::ResetKeys,
+                label: "工具快捷键",
+                hint: None,
+                kind: Action,
+            });
+            rows
+        }
         PrefsTab::About => vec![
             RowSpec {
                 item: PrefsItem::LinkSnipLite,
@@ -310,6 +340,60 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
     }
 }
 
+/// 标注页的快捷键表：前七个是可改键的绘图工具，后面是写死组合键的动作。
+pub const KEY_ROWS: [ToolbarButton; 12] = [
+    ToolbarButton::Rect,
+    ToolbarButton::Arrow,
+    ToolbarButton::Text,
+    ToolbarButton::Ellipse,
+    ToolbarButton::Pen,
+    ToolbarButton::Highlight,
+    ToolbarButton::Mosaic,
+    ToolbarButton::Undo,
+    ToolbarButton::Redo,
+    ToolbarButton::Pin,
+    ToolbarButton::Done,
+    ToolbarButton::Cancel,
+];
+
+/// 表里显示的名字。工具去掉「工具」后缀，表头已经很清楚了。
+fn key_row_label(button: ToolbarButton) -> &'static str {
+    match button {
+        ToolbarButton::Rect => "矩形",
+        ToolbarButton::Ellipse => "椭圆",
+        ToolbarButton::Arrow => "箭头",
+        ToolbarButton::Text => "文字",
+        ToolbarButton::Pen => "画笔",
+        ToolbarButton::Highlight => "荧光笔",
+        ToolbarButton::Mosaic => "马赛克",
+        other => other.label(),
+    }
+}
+
+/// 行高。标注页是 14 行表格，48pt 一行就装不下了：普通行压到 25，
+/// 只有「默认工具」那条分段控件要留住 48 才不显得憋。
+fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
+    match (tab, item) {
+        (PrefsTab::Annotate, PrefsItem::Tool(_)) => ROW_H,
+        // 按钮行留高一点，否则描边贴着卡片边显得挤。
+        (PrefsTab::Annotate, PrefsItem::ResetKeys) => 30.0,
+        (PrefsTab::Annotate, _) => 25.0,
+        _ => ROW_H,
+    }
+}
+
+/// 这一行左边要不要画工具栏同款图标。
+fn glyph_for(item: PrefsItem) -> Option<ToolbarButton> {
+    match item {
+        // 「完成/取消」在工具条上就是文字，图标列再画一遍会重字。
+        PrefsItem::KeyRow(index) => KEY_ROWS
+            .get(index)
+            .copied()
+            .filter(|b| !matches!(b, ToolbarButton::Done | ToolbarButton::Cancel)),
+        _ => None,
+    }
+}
+
 /// 算一次布局。`tab` 决定右侧的行。
 pub fn layout(tab: PrefsTab) -> Layout {
     let mut tabs = Vec::with_capacity(PrefsTab::ALL.len());
@@ -321,10 +405,12 @@ pub fn layout(tab: PrefsTab) -> Layout {
     let content_right = WINDOW_W - CONTENT_RIGHT_PAD;
     let specs = rows_for(tab);
     let mut rows = Vec::with_capacity(specs.len());
-    for (index, spec) in specs.into_iter().enumerate() {
-        let top = ROWS_TOP + index as f32 * ROW_H;
-        let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, ROW_H);
-        let cy = top + ROW_H / 2.0;
+    let mut top = ROWS_TOP;
+    let mut rows_end = ROWS_TOP;
+    for spec in specs.into_iter() {
+        let h = row_height(tab, spec.item);
+        let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
+        let cy = top + h / 2.0;
         // 控件统一贴右，宽度按类型定。
         let (control, value_right) = match spec.kind {
             RowKind::Toggle => {
@@ -342,17 +428,20 @@ pub fn layout(tab: PrefsTab) -> Layout {
                     content_right - 16.0 - total - 12.0,
                 )
             }
-            RowKind::Button | RowKind::Link => {
+            RowKind::Action | RowKind::Button | RowKind::Link => {
                 let w = 84.0;
+                // 紧凑行里按钮跟着缩，但不能超出行的上下边。
+                let bh = (h - 4.0).min(30.0);
                 (
-                    Rect::from_xywh(content_right - 16.0 - w, cy - 15.0, w, 30.0),
+                    Rect::from_xywh(content_right - 16.0 - w, cy - bh / 2.0, w, bh),
                     content_right - 16.0 - w - 12.0,
                 )
             }
             RowKind::Path => {
                 let w = 84.0;
+                let bh = (h - 4.0).min(30.0);
                 (
-                    Rect::from_xywh(content_right - 16.0 - w, cy - 15.0, w, 30.0),
+                    Rect::from_xywh(content_right - 16.0 - w, cy - bh / 2.0, w, bh),
                     content_right - 16.0 - w - 12.0,
                 )
             }
@@ -363,9 +452,19 @@ pub fn layout(tab: PrefsTab) -> Layout {
                     content_right - 16.0 - 30.0 - w - 12.0,
                 )
             }
+            RowKind::KeyChip { editable } => {
+                // 可改的键帽只放一个数字，只读的要放下「Shift Cmd Z」。
+                let w = if editable { 40.0 } else { 74.0 };
+                (
+                    Rect::from_xywh(content_right - 16.0 - w, cy - 11.0, w, 22.0),
+                    content_right - 16.0 - w - 12.0,
+                )
+            }
         };
         rows.push(Row {
             item: spec.item,
+            glyph: glyph_for(spec.item),
+            h,
             label: spec.label,
             hint: spec.hint,
             kind: spec.kind,
@@ -373,9 +472,9 @@ pub fn layout(tab: PrefsTab) -> Layout {
             control,
             value_right,
         });
+        top += h;
+        rows_end = top;
     }
-
-    let rows_end = ROWS_TOP + rows.len() as f32 * ROW_H;
     let card = Rect::from_ltrb(
         CONTENT_X - 4.0,
         ROWS_TOP - CARD_PAD,
@@ -407,6 +506,18 @@ pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<Prefs
         // 置灰的行点了也没意义，直接不给命中。
         if is_disabled(row.item, settings) {
             return None;
+        }
+        if matches!(row.kind, RowKind::Action) {
+            if inside(row.control, p.0, p.1) {
+                return Some(row.item);
+            }
+            continue;
+        }
+        if let RowKind::KeyChip { editable } = row.kind {
+            if editable && inside(row.control, p.0, p.1) {
+                return Some(row.item);
+            }
+            continue;
         }
         if let RowKind::Segment { count } = row.kind {
             if inside(row.control, p.0, p.1) {
@@ -503,6 +614,8 @@ pub struct PrefsScene<'a> {
     pub tab: PrefsTab,
     pub settings: &'a Settings,
     pub hover: Option<PrefsItem>,
+    /// 正在等用户按一个数字键的那一行。
+    pub capturing: Option<PrefsItem>,
     pub theme: Theme,
     pub scale: f32,
 }
@@ -660,7 +773,13 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
 fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
     let theme = scene.theme;
     let settings = scene.settings;
-    let cy = row.row.top() + ROW_H / 2.0;
+    let cy = row.row.top() + row.h / 2.0;
+    // 快捷键表整列缩进一致，没图标的行（完成/取消）也对齐在同一条线上。
+    let label_x = if matches!(row.kind, RowKind::KeyChip { .. }) {
+        row.row.left() + 46.0
+    } else {
+        row.row.left() + 18.0
+    };
 
     // 置灰：整体降透明度，暗示「现在不生效」。
     let disabled = is_disabled(row.item, settings);
@@ -668,12 +787,21 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         let _ = canvas.save_layer_alpha(None, 110);
     }
 
+    if let Some(button) = row.glyph {
+        draw_button_glyph(
+            canvas,
+            button,
+            Rect::from_xywh(row.row.left() + 16.0, cy - 9.0, 18.0, 18.0),
+            theme.text_primary,
+            theme,
+        );
+    }
     match row.hint {
         Some(hint) => {
             text(
                 canvas,
                 row.label,
-                row.row.left() + 18.0,
+                label_x,
                 cy - 4.0,
                 13.0,
                 false,
@@ -692,7 +820,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         None => text(
             canvas,
             row.label,
-            row.row.left() + 18.0,
+            label_x,
             cy + 4.5,
             13.0,
             false,
@@ -758,6 +886,33 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
                 theme.text_secondary,
             );
             draw_button(canvas, row.control, "更改…", hovered, theme);
+        }
+        RowKind::Action => {
+            // 紧凑行里的按钮：描边胶囊，文字居中。
+            let mut paint = Paint::default();
+            paint.set_anti_alias(true);
+            paint.set_color(skia_color(theme.surface_raised));
+            canvas.draw_round_rect(row.control, 6.0, 6.0, &paint);
+            paint.set_style(PaintStyle::Stroke);
+            paint.set_stroke_width(1.0);
+            paint.set_color(skia_color(if hovered { theme.accent } else { theme.border }));
+            canvas.draw_round_rect(row.control, 6.0, 6.0, &paint);
+            let font = ui_font(12.5, false);
+            let (w, _) = font.measure_str("恢复默认", None);
+            text(
+                canvas,
+                "恢复默认",
+                row.control.right() - row.control.width() / 2.0 - w / 2.0,
+                cy + 4.5,
+                12.5,
+                false,
+                theme.text_primary,
+            );
+        }
+        RowKind::KeyChip { editable } => {
+            let capturing = scene.capturing == Some(row.item);
+            let key = chip_text(row.item, settings);
+            draw_key_chip(canvas, row.control, &key, editable, capturing, hovered, theme);
         }
         RowKind::Slider => {
             let value = slider_value(row.item, settings);
@@ -963,6 +1118,57 @@ fn hairline_rect(canvas: &Canvas, rect: Rect, color: Color, radius: f32) {
     canvas.draw_rrect(rrect, &paint);
 }
 
+
+/// 键帽里显示的字。动作类的组合键固定，工具类的读偏好里的键位表。
+fn chip_text(item: PrefsItem, settings: &Settings) -> String {
+    match item {
+        PrefsItem::KeyRow(index) => KEY_ROWS
+            .get(index)
+            .and_then(|button| button.shortcut(&settings.tool_keys))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// 键帽。读得出来的（动作）用浅灰底，可改的（工具）用白底 + 悬停描边，
+/// 录制中换成强调色描边并显示「按键…」。
+fn draw_key_chip(
+    canvas: &Canvas,
+    rect: Rect,
+    key: &str,
+    editable: bool,
+    capturing: bool,
+    hovered: bool,
+    theme: Theme,
+) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(if editable {
+        theme.surface_raised
+    } else {
+        theme.surface
+    }));
+    canvas.draw_round_rect(rect, 5.0, 5.0, &paint);
+
+    let border = if capturing || (hovered && editable) {
+        theme.accent
+    } else {
+        theme.border
+    };
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(if capturing { 1.5 } else { 1.0 });
+    paint.set_color(skia_color(border));
+    canvas.draw_round_rect(rect, 5.0, 5.0, &paint);
+
+    let shown = if capturing { "按键…".to_owned() } else { key.to_owned() };
+    let font = ui_font(11.5, false);
+    let (w, _) = font.measure_str(&shown, None);
+    let ascent = font.metrics().1.ascent.abs();
+    let baseline = rect.top() + (rect.height() + ascent) / 2.0 - 1.0;
+    let paint = text_paint(theme.text_primary);
+    canvas.draw_str(&shown, (rect.right() - rect.width() / 2.0 - w / 2.0, baseline), &font, &paint);
+}
+
 fn text(canvas: &Canvas, value: &str, x: f32, baseline: f32, size: f32, bold: bool, color: Color) {
     let font = ui_font(size, bold);
     let paint = text_paint(color);
@@ -1080,6 +1286,21 @@ mod tests {
         }
     }
 
+    /// 每一页的行都得在卡片和窗口里，不能压到底部那行说明。
+    #[test]
+    fn rows_never_collide_with_the_footer() {
+        for tab in PrefsTab::ALL {
+            let layout = layout(tab);
+            let last = layout.rows.last().expect("每页至少一行");
+            assert!(
+                layout.card.bottom() < WINDOW_H - 40.0,
+                "{tab:?} 的内容压到了底部说明（{}）",
+                layout.card.bottom()
+            );
+            assert!(last.row.bottom() <= layout.card.bottom());
+        }
+    }
+
     /// 点控件中心必须落到对应项——这是布局与命中同源的验收。
     #[test]
     fn control_center_routes_to_its_item() {
@@ -1088,6 +1309,10 @@ mod tests {
             let layout = layout(tab);
             for row in &layout.rows {
                 if matches!(row.kind, RowKind::Segment { .. } | RowKind::Slider) {
+                    continue;
+                }
+                // 只读键帽（撤销/重做这些）本来就不接受点击。
+                if matches!(row.kind, RowKind::KeyChip { editable: false }) {
                     continue;
                 }
                 let (x, y) = (

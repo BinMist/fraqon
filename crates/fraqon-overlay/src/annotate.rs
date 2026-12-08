@@ -6,6 +6,7 @@
 //! 坐标约定：调用方负责把画布平移到选区原点并按 `scale` 缩放，这里收到的
 //! 都是逻辑点。
 
+use fraqon_config::DEFAULT_TOOL_KEYS;
 use fraqon_core::geometry::{Logical, Point};
 use fraqon_core::{Shape, TextDraft, Tool};
 use fraqon_ui::{Color, Radius, Theme};
@@ -66,21 +67,44 @@ impl ToolbarButton {
     }
 
     /// 悬停提示里那个键帽。没有快捷键的动作就不画第二行。
-    pub fn shortcut(self) -> Option<&'static str> {
+    ///
+    /// 绘图工具的数字键来自偏好（`tool_keys`），其余动作是写死的修饰键组合。
+    pub fn shortcut(self, tool_keys: &str) -> Option<String> {
+        let digit = |index: usize| {
+            tool_keys
+                .chars()
+                .nth(index)
+                .or_else(|| DEFAULT_TOOL_KEYS.chars().nth(index))
+                .map(|c| c.to_string())
+        };
         match self {
-            ToolbarButton::Rect => Some("1"),
-            ToolbarButton::Ellipse => Some("4"),
-            ToolbarButton::Arrow => Some("2"),
-            ToolbarButton::Text => Some("3"),
-            ToolbarButton::Pen => Some("5"),
-            ToolbarButton::Highlight => Some("6"),
-            ToolbarButton::Mosaic => Some("7"),
-            ToolbarButton::Undo => Some("⌘Z"),
-            ToolbarButton::Redo => Some("⌘⇧Z"),
+            ToolbarButton::Rect => digit(0),
+            ToolbarButton::Arrow => digit(1),
+            ToolbarButton::Text => digit(2),
+            ToolbarButton::Ellipse => digit(3),
+            ToolbarButton::Pen => digit(4),
+            ToolbarButton::Highlight => digit(5),
+            ToolbarButton::Mosaic => digit(6),
+            ToolbarButton::Undo => Some("Cmd Z".to_owned()),
+            ToolbarButton::Redo => Some("Shift Cmd Z".to_owned()),
             ToolbarButton::Drag => None,
-            ToolbarButton::Pin => Some("P"),
-            ToolbarButton::Done => Some("↩"),
-            ToolbarButton::Cancel => Some("esc"),
+            ToolbarButton::Pin => Some("P".to_owned()),
+            ToolbarButton::Done => Some("Enter".to_owned()),
+            ToolbarButton::Cancel => Some("Esc".to_owned()),
+        }
+    }
+
+    /// 这个按钮在 `tool_keys` 里的下标（只有绘图工具才有）。
+    pub fn key_index(self) -> Option<usize> {
+        match self {
+            ToolbarButton::Rect => Some(0),
+            ToolbarButton::Arrow => Some(1),
+            ToolbarButton::Text => Some(2),
+            ToolbarButton::Ellipse => Some(3),
+            ToolbarButton::Pen => Some(4),
+            ToolbarButton::Highlight => Some(5),
+            ToolbarButton::Mosaic => Some(6),
+            _ => None,
         }
     }
 }
@@ -96,6 +120,8 @@ pub struct AnnotateView {
     pub tool: Tool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// 当前偏好里的七个数字键，提示卡的键帽按它显示。
+    pub tool_keys: String,
 }
 
 const BTN: f32 = 34.0;
@@ -278,7 +304,7 @@ fn draw_toolbar_scaled(
     }
 
     if let Some((button, rect)) = hovered {
-        draw_tooltip(canvas, button, rect, viewport_w, viewport_h, theme);
+        draw_tooltip(canvas, button, rect, viewport_w, viewport_h, theme, &view.tool_keys);
     }
 }
 
@@ -292,15 +318,18 @@ fn draw_tooltip(
     viewport_w: f32,
     viewport_h: f32,
     theme: Theme,
+    tool_keys: &str,
 ) {
     let title_font = ui_font(14.0, false);
     let meta_font = ui_font(11.5, false);
     let (title_w, _) = title_font.measure_str(button.label(), None);
 
-    let shortcut = button.shortcut();
+    let shortcut = button.shortcut(tool_keys);
     // 第二行 = 「快捷键」 + 间距 + 键帽
     let (meta_w, _) = meta_font.measure_str("快捷键", None);
-    let key_w = shortcut.map_or(0.0, |key| meta_font.measure_str(key, None).0);
+    let key_w = shortcut
+        .as_deref()
+        .map_or(0.0, |key| meta_font.measure_str(key, None).0);
     let row2_w = meta_w + TOOLTIP_KEY_GAP + key_w + TOOLTIP_KEY_PAD_X * 2.0;
 
     let content_w = title_w.max(row2_w);
@@ -612,7 +641,7 @@ fn draw_brush_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) 
     fill(canvas, &mut path, color);
 }
 
-fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
+pub(crate) fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
     let cx = rect.center_x();
     let cy = rect.center_y();
     let mut paint = Paint::default();
@@ -1175,9 +1204,27 @@ mod tests {
             (ToolbarButton::Mosaic, "7"),
         ];
         for (button, key) in pairs {
-            assert_eq!(button.shortcut(), Some(key), "{:?}", button.label());
+            assert_eq!(
+                button.shortcut(DEFAULT_TOOL_KEYS).as_deref(),
+                Some(key),
+                "{:?}",
+                button.label()
+            );
             assert!(button.tool().is_some());
         }
+        // 改键之后，提示卡认的是新键位。
+        let remapped = fraqon_config::assign_tool_key(DEFAULT_TOOL_KEYS, 0, '9');
+        assert_eq!(
+            ToolbarButton::Rect.shortcut(&remapped).as_deref(),
+            Some("9")
+        );
+        // 动作类不跟着变。
+        assert_eq!(
+            ToolbarButton::Undo
+                .shortcut(&remapped)
+                .as_deref(),
+            Some("Cmd Z")
+        );
     }
 
     #[test]

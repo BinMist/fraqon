@@ -240,7 +240,7 @@ impl App {
 
         // 4.1 自动化钩子：`FRAQON_AUTOPREFS=1` 启动后直接打开设置窗。
         //     托盘菜单点不到时，用它给脚本和截图留一条入口。
-        if let Some(code) = std::env::var("FRAQON_AUTOPREFS").ok() {
+        if let Ok(code) = std::env::var("FRAQON_AUTOPREFS") {
             let tab = code
                 .parse::<usize>()
                 .ok()
@@ -499,6 +499,7 @@ impl App {
             tool: self.annotator.tool(),
             can_undo: self.annotator.can_undo(),
             can_redo: self.annotator.can_redo(),
+            tool_keys: self.settings.tool_keys.clone(),
         });
     }
 
@@ -694,14 +695,10 @@ impl App {
                 self.redraw();
             }
             Key::Character(ch) => match ch.to_lowercase().as_str() {
-                // 1/2/3 保持老手感，其余工具用 4–7，不挪已有的键位。
-                "1" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Rect),
-                "2" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Arrow),
-                "3" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Text),
-                "4" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Ellipse),
-                "5" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pen),
-                "6" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Highlight),
-                "7" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Mosaic),
+                // 数字键先查用户改过的键位表；表里没有的才走下面写死的动作键。
+                _ if let Some(button) = tool_button_for_key(&self.settings.tool_keys, ch) => {
+                    self.toolbar_action(event_loop, button);
+                }
                 "=" | "+" => self.adjust_text_size(1.0),
                 "-" | "_" => self.adjust_text_size(-1.0),
                 "p" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pin),
@@ -1384,7 +1381,11 @@ impl App {
                             self.set_slider(item, value);
                         }
                         self.persist();
+                    } else if let fraqon_overlay::PrefsItem::KeyRow(_) = item {
+                        // 点键帽不是立刻改键，而是进入「等下一次按键」状态。
+                        prefs.capturing = Some(item);
                     } else {
+                        prefs.capturing = None;
                         self.apply_prefs_item(&mut prefs, item);
                     }
                     dirty = true;
@@ -1399,6 +1400,38 @@ impl App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let Some(slot) = prefs.capturing {
+                    let digit = match &event.logical_key {
+                        Key::Character(ch) => ch.chars().next(),
+                        _ => None,
+                    };
+                    match digit.filter(|c| fraqon_config::TOOL_KEY_CHARS.contains(c)) {
+                        Some(key) => {
+                            if let fraqon_overlay::PrefsItem::KeyRow(index) = slot
+                                && let Some(index) = fraqon_overlay::prefs::KEY_ROWS
+                                    .get(index)
+                                    .and_then(|button| button.key_index())
+                            {
+                                self.settings.tool_keys = fraqon_config::assign_tool_key(
+                                    &self.settings.tool_keys,
+                                    index,
+                                    key,
+                                );
+                                self.persist();
+                                tracing::info!("工具键位改为：{}", self.settings.tool_keys);
+                            }
+                            prefs.capturing = None;
+                        }
+                        // Esc 只是退出录制，不关窗口。
+                        None => {
+                            prefs.capturing = None;
+                        }
+                    }
+                    // 录制态吃掉这次按键：改完就退出录制，Esc 只退出不关窗。
+                    prefs.render(&self.settings, self.theme());
+                    self.prefs = Some(prefs);
+                    return;
+                }
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => close = true,
                     Key::Character(ch)
@@ -1500,7 +1533,11 @@ impl App {
                     self.settings.format = *format;
                 }
             }
-            I::Quality => {}
+            I::Quality | I::KeyRow(_) | I::ResetKeys => {
+                if matches!(item, I::ResetKeys) {
+                    self.settings.tool_keys = fraqon_config::DEFAULT_TOOL_KEYS.to_owned();
+                }
+            }
             I::Tool(index) => {
                 if let Some(tool) = DefaultTool::ALL.get(index) {
                     self.settings.default_tool = *tool;
@@ -1561,6 +1598,19 @@ fn hotkey_for(preset: HotkeyPreset) -> Hotkey {
         HotkeyPreset::F3 => PlatformKey::Function(3),
     };
     Hotkey::new(Modifiers::none(), key)
+}
+
+/// 数字键 → 工具栏按钮。键位表来自偏好，改键后这里自动跟着变。
+fn tool_button_for_key(keys: &str, ch: &str) -> Option<fraqon_overlay::ToolbarButton> {
+    use fraqon_overlay::ToolbarButton as B;
+    let order = [B::Rect, B::Arrow, B::Text, B::Ellipse, B::Pen, B::Highlight, B::Mosaic];
+    let mut chars = ch.chars();
+    let first = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let index = keys.chars().position(|c| c == first)?;
+    order.get(index).copied()
 }
 
 fn tool_for(tool: DefaultTool) -> Tool {

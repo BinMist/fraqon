@@ -42,6 +42,7 @@ fn main() {
         tool: Tool::Text,
         can_undo: true,
         can_redo: false,
+        tool_keys: fraqon_config::DEFAULT_TOOL_KEYS.to_owned(),
     };
     draw_annotations(
         canvas,

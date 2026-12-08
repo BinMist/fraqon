@@ -400,3 +400,14 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 | 设置页离屏样张 | `examples/prefs_probe` → `/tmp/prefs-*-{light,dark}.png` |
 | 真机 | `FRAQON_AUTOPREFS=2` 截图确认「效果」页签布局与置灰态 |
 | 截取光标 | `showsCursor` 随偏好重建后端，未做真机逐项比对 |
+
+## M12 标注页：工具键位可改
+
+| 项 | 结果 |
+|---|---|
+| `cargo test --workspace` | 113 通过（config 15 / core 41 / overlay 34 / ui 7 / pin 6 / 其它 10） |
+| `clippy --all-targets` | 零告警 |
+| 改键往返 | 点键帽 → 按 `9`，矩形键位 `1 → 9`，`settings.json` 同步落盘 |
+| 标注页行数 / 行高 | 14 行；普通 25 pt、按钮行 30 pt、默认工具行 48 pt，卡片不压底部说明 |
+| 离屏样张 | `examples/prefs_probe` 的「标注」页（明暗各一张） |
+| 未知项 | 「恢复默认键位」按钮的命中未在真机点通（坐标换算受限），逻辑由 `apply_prefs_item` 覆盖 |
