@@ -1427,3 +1427,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 点「安装」后后台准备更新包，主线程写一个 `/bin/sh` 替换脚本再 `event_loop.exit()`：脚本等原 PID 退出 → 旧 `.app` 改名 `.old` → `ditto` 覆盖 → 去 quarantine → `open` 重启；失败自动回滚旧包，日志写 `~/Library/Logs/Fraqon/update.log`。
 - 开发环境（binary 不在 `.app` 里）拒绝替换并提示；`FRAQON_AUTOUPDATEINSTALL=1` 为联调钩子，确认窗 900 ms 后自动点安装。
 - 真机验证：本地更新包 0.2.0、SHA `d00cf7a4…`，确认窗正常；自动安装后日志「应用更新已排好：0.2.0」，update.log「updated to 0.2.0」，PID 从 30850 换成 30919，`dist/Fraqon.app` 完好。`cargo test --release` 全绿（新增缺 SHA 拒绝、嵌套 .app 查找两条单测）。
+
+## §61 发布脚本：版本单一来源，清单与下载页同步刷新
+
+- `scripts/release.sh` 不再接受任意版本号：版本只从 `Cargo.toml` 读，显式传参必须与之一致，否则直接退出并提示先改 Cargo.toml。
+- 打包后用 `defaults read` 核对 `Info.plist` 的 `CFBundleShortVersionString`，和源码版本不一致就停，避免「产物版本 / 清单版本」两套。
+- 产出 zip 后按字节数算出 `3.0 MB` 这类体积，同步重写 `site/updates.json`（version / url / notes / sha256）与 `site/index.html` 的三处展示：导航按钮小字、下载区版本行、`.zip` 链接。
+- 新增 `FRAQON_SITE_DIR` 环境变量：联调时只写临时站点目录（如 `/tmp/fq/site-test`），不碰仓库里的 `site/`。
+- 验证：临时站点完整跑通，updates.json 的 SHA 与 zip 一致、体积 3.0 MB、三处版本 / 链接被替换；`./scripts/release.sh 0.1.1` 正确拒绝并提示版本不一致。顺带修了 `$VER。` 紧贴中文标点时 dash 把标点当成变量名的坑，统一改 `${VER}`。
