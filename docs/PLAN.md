@@ -1394,3 +1394,12 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - `macos.rs` 的 `apply_prefs_item` 按 `prefs.plugins` 里的 id 在 `all_plugins` 找回插件与 `CommandSpec`，后台线程跑 `plugins::run`，结果投 `AppEvent::PluginDone` 复用现有 540×420「插件输出」文字窗（含复制全部 / 关闭）。
 - 不关闭偏好窗：命令结果独立成窗，方便连续试多条第命令；停用的插件也能从设置页手动跑，路径与命令面板一致。
 - 真机验证：点「示例插件 · 报个时间」→ 日志「设置页执行插件命令：示例插件 · 报个时间」，弹出「插件跑通了：现在是 03:03:03」。`cargo test --release` 全绿。
+
+## §57 插件命令的全局热键
+
+- `Settings.plugin_hotkeys: BTreeMap<String,String>`，键为「插件 id::命令 id」，值为组合键字符串；旧配置缺键自动取空表。
+- 注册：`register_plugin_hotkeys` 把所有非空组合挂到 Carbon 热键 id `1000 + 下标`，返回「插件 id / 命令 id」映射表；`App.plugin_hotkey_map` 保存它，回调收到 `id >= 1000` 时投 `AppEvent::PluginHotkey(id)`。
+- 启动时先 `rescan_plugins()` 再挂热键，解决「一开机按插件热键却说插件不存在」；改任一快捷键或插件热键时整表注销重挂，21 个内建槽位注册失败就回退并提示「这个组合键已被占用」。
+- 设置页展开的命令行右侧新增 78×22「设键」小按钮：已有组合显示组合键，点击进入录制态（`PrefsItem::PluginHotkey(插件下标, 命令下标)`，显示「按键…」），录制期间摘掉全部全局热键；Esc 或无效键保持原样，有效组合写入配置并立即生效。
+- 执行路径与设置页点击一致：`run_plugin_command(插件 id, 命令 id)` 后台跑 `plugins::run`，结果进「插件输出」窗；插件被卸载后按到孤儿热键只提示「插件热键指向的插件已经不在了」。
+- 真机验证：配置 `hello::time = Opt+Shift+1`，启动日志「插件热键就绪：⌥⇧1 hello::time」，合成 ⌥⇧1 后日志「插件热键执行：示例插件 · 报个时间」并弹出输出窗；设置页「报个时间」右侧显示 `Opt+Shift+1`。`cargo test --release` 全绿。

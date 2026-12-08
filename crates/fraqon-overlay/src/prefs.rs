@@ -201,6 +201,8 @@ pub enum PrefsItem {
     PluginExpand(usize),
     /// 插件页：执行第 n 个插件的第 m 条命令。
     PluginRun(usize, usize),
+    /// 插件页：给第 n 个插件的第 m 条命令录一个全局热键。
+    PluginHotkey(usize, usize),
 }
 
 /// 行里控件的类型。
@@ -241,6 +243,10 @@ pub struct PluginInfo {
     pub commands: usize,
     /// 命令标题，展开时缩进列出来。
     pub command_titles: Vec<String>,
+    /// 命令 id，热键配置按它存。
+    pub command_ids: Vec<String>,
+    /// 每条命令的全局热键展示文案；空串表示还没设。
+    pub hotkeys: Vec<String>,
 }
 
 /// 一行（标签在左、控件在右）。
@@ -949,6 +955,16 @@ pub fn layout_with_plugins(
                         );
                         cmd.label = format!("    ·  {}", command);
                         cmd.label_hit = Some(PrefsItem::PluginRun(index, command_index));
+                        let key_w = 78.0;
+                        let key_h = 22.0;
+                        let rect = Rect::from_xywh(
+                            content_right - 16.0 - key_w,
+                            row.top() + (ch - key_h) / 2.0,
+                            key_w,
+                            key_h,
+                        );
+                        cmd.extra = Some((rect, PrefsItem::PluginHotkey(index, command_index)));
+                        cmd.value_right = rect.left() - 8.0;
                         rows.push(cmd);
                         top += ch;
                         rows_end = top;
@@ -1531,6 +1547,24 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             PrefsItem::PluginRemove(index) => scene.remove_confirm == Some(index),
             _ => false,
         };
+        let hotkey_label = match item {
+            PrefsItem::PluginHotkey(plugin, command) => {
+                if scene.capturing == Some(item) {
+                    Some(fraqon_i18n::tr("按键…").to_owned())
+                } else {
+                    Some(
+                        scene
+                            .plugins
+                            .get(plugin)
+                            .and_then(|info| info.hotkeys.get(command))
+                            .filter(|combo| !combo.is_empty())
+                            .cloned()
+                            .unwrap_or_else(|| fraqon_i18n::tr("设键").to_owned()),
+                    )
+                }
+            }
+            _ => None,
+        };
         let mut paint = Paint::default();
         paint.set_anti_alias(true);
         paint.set_color(skia_color(theme.background));
@@ -1544,15 +1578,17 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         }));
         canvas.draw_round_rect(rect, 6.0, 6.0, &paint);
         let label = if confirming {
-            fraqon_i18n::tr("确认")
+            fraqon_i18n::tr("确认").to_owned()
+        } else if let Some(label) = hotkey_label {
+            label
         } else {
-            fraqon_i18n::tr("卸载")
+            fraqon_i18n::tr("卸载").to_owned()
         };
         let font = ui_font(11.5, false);
-        let (w, _) = font.measure_str(label, None);
+        let (w, _) = font.measure_str(&label, None);
         text(
             canvas,
-            label,
+            &label,
             rect.right() - rect.width() / 2.0 - w / 2.0,
             rect.top() + rect.height() / 2.0 + 4.0,
             11.5,

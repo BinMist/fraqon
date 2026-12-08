@@ -157,6 +157,8 @@ pub(crate) enum AppEvent {
         result: Result<String, String>,
     },
     /// 命令面板：插件子进程跑完了。
+    /// 插件命令热键：热键 id（1000 + 注册表下标），主线程再查表。
+    PluginHotkey(u32),
     PluginDone {
         title: String,
         result: Result<String, String>,
@@ -300,6 +302,34 @@ fn register_all_hotkeys(system: &MacSystem, keys: &Hotkeys) -> Vec<Result<(), St
     results
 }
 
+/// 插件命令热键注册：id 从 1000 起，与返回的映射表下标一一对应。
+/// 配置里指向已卸载插件的项自然跳过，不占 id。
+fn register_plugin_hotkeys(
+    system: &MacSystem,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut map = Vec::new();
+    for (key, combo) in keys {
+        let Some((plugin, command)) = key.split_once("::") else {
+            continue;
+        };
+        if combo.trim().is_empty() {
+            continue;
+        }
+        let Some(hotkey) = hotkey_of(&fraqon_config::KeyCombo::new(combo)) else {
+            tracing::error!("插件热键解析不了：{key} = {combo}");
+            continue;
+        };
+        let id = 1000 + map.len() as u32;
+        map.push((plugin.to_owned(), command.to_owned()));
+        match system.register_hotkey(hotkey, id) {
+            Ok(()) => tracing::info!("插件热键就绪：{} {}", hotkey.label(), key),
+            Err(err) => tracing::error!("插件热键 {key} 注册失败：{err}"),
+        }
+    }
+    map
+}
+
 /// 这一次会话怎么定选区。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaptureMode {
@@ -416,6 +446,8 @@ struct App {
     pending_market: Option<usize>,
     /// 磁盘上的全部插件（含停用的），命令面板据此给开关项。
     all_plugins: Vec<crate::plugins::Plugin>,
+    /// 已注册的插件命令热键：「插件 id::命令 id」，下标对应热键 id - 1000。
+    plugin_hotkey_map: Vec<(String, String)>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -494,6 +526,7 @@ impl App {
             market: Vec::new(),
             pending_market: None,
             all_plugins: Vec::new(),
+            plugin_hotkey_map: Vec::new(),
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -571,12 +604,16 @@ impl App {
                     19 => AppEvent::NewNote,
                     20 => AppEvent::Search,
                     21 => AppEvent::Palette,
+                    id if id >= 1000 => AppEvent::PluginHotkey(id),
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
             }
         });
         let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
+        self.rescan_plugins();
+        self.plugin_hotkey_map =
+            register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
 
         // 3. 预热抓帧后端：枚举显示器 + 建一次 filter/config 是 100 ms 级的固定成本，
         //    放在启动时摊掉，别让第一次按 F1 的人等它。
@@ -3143,6 +3180,14 @@ impl ApplicationHandler<AppEvent> for App {
                     self.open_palette(event_loop);
                 }
             }
+            AppEvent::PluginHotkey(id) => {
+                let slot = self.plugin_hotkey_map.get((id - 1000) as usize).cloned();
+                if let Some((plugin, command)) = slot {
+                    self.run_plugin_command(&plugin, &command);
+                } else {
+                    tracing::info!("插件热键 {id} 没有对应命令");
+                }
+            }
             AppEvent::PluginDone { title, result } => match result {
                 Ok(out) if !out.is_empty() => {
                     self.open_text_panel(event_loop, "插件输出", format!("{title}\n\n{out}"))
@@ -3974,10 +4019,11 @@ impl App {
     }
 
     /// 把当前设置里的热键重新挂上。
-    fn resume_hotkeys(&self) {
+    fn resume_hotkeys(&mut self) {
         let system = MacSystem::new();
         system.unregister_hotkeys();
         let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
+        self.plugin_hotkey_map = register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
     }
 
     /// 换某一个槽位的快捷键：先注销全部再注册；有一个注册失败就整体回退到旧设置，
@@ -3989,8 +4035,10 @@ impl App {
         let system = MacSystem::new();
         system.unregister_hotkeys();
         let results = register_all_hotkeys(&system, &next);
+        let plugin_map = register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
         if results.iter().all(Result::is_ok) {
             self.settings.hotkeys = next;
+            self.plugin_hotkey_map = plugin_map;
             tracing::info!(
                 "快捷键已改：{} {}",
                 slot.label(),
@@ -4003,6 +4051,8 @@ impl App {
             // 结果是一条热键都不剩。
             system.unregister_hotkeys();
             let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
+            self.plugin_hotkey_map =
+                register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
         }
         let theme = self.panel_theme();
         if let Some(prefs) = self.prefs.as_mut() {
@@ -4103,6 +4153,109 @@ impl App {
     }
 
     /// 把当前插件状态转成设置页要显示的列表。
+    /// 按插件 id + 命令 id 跑一条命令，结果复用插件输出窗。
+    fn run_plugin_command(&mut self, plugin_id: &str, command_id: &str) {
+        let Some(plugin) = self
+            .all_plugins
+            .iter()
+            .find(|item| item.manifest.id == plugin_id)
+            .cloned()
+        else {
+            tracing::error!("插件热键指向的插件不存在：{plugin_id}");
+            notify("Fraqon", "插件热键指向的插件已经不在了");
+            return;
+        };
+        let Some(spec) = plugin
+            .manifest
+            .commands
+            .iter()
+            .find(|command| command.id == command_id)
+            .cloned()
+        else {
+            tracing::error!("插件热键指向的命令不存在：{plugin_id}::{command_id}");
+            return;
+        };
+        let title = format!("{} · {}", plugin.manifest.name, spec.title);
+        tracing::info!("插件热键执行：{title}");
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = crate::plugins::run(&plugin, &spec.id).map(|(out, _)| out);
+            let _ = proxy.send_event(AppEvent::PluginDone { title, result });
+        });
+    }
+
+    /// 给某条插件命令设（或清）全局热键，成功后立即重挂全部热键。
+    fn set_plugin_hotkey(
+        &mut self,
+        index: usize,
+        command: usize,
+        combo: Option<fraqon_config::KeyCombo>,
+    ) {
+        let Some(info) = self
+            .prefs
+            .as_ref()
+            .and_then(|prefs| prefs.plugins.get(index).cloned())
+        else {
+            self.resume_hotkeys();
+            return;
+        };
+        let Some(command_id) = info.command_ids.get(command).cloned() else {
+            self.resume_hotkeys();
+            return;
+        };
+        let key = format!("{}::{}", info.id, command_id);
+        let old = self.settings.plugin_hotkeys.get(&key).cloned();
+        match combo {
+            Some(combo) => {
+                self.settings
+                    .plugin_hotkeys
+                    .insert(key.clone(), combo.as_str().to_owned());
+            }
+            None => {
+                self.settings.plugin_hotkeys.remove(&key);
+            }
+        }
+        let system = MacSystem::new();
+        system.unregister_hotkeys();
+        let results = register_all_hotkeys(&system, &self.settings.hotkeys);
+        if results.iter().any(Result::is_err) {
+            tracing::error!("插件热键没挂上（和已有热键冲突），回退");
+            match old {
+                Some(old) => {
+                    self.settings.plugin_hotkeys.insert(key, old);
+                }
+                None => {
+                    self.settings.plugin_hotkeys.remove(&key);
+                }
+            }
+            system.unregister_hotkeys();
+            let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
+            self.plugin_hotkey_map =
+                register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
+            notify("Fraqon", "这个组合键已被占用");
+        } else {
+            self.plugin_hotkey_map =
+                register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
+            self.persist();
+            tracing::info!(
+                "插件热键已改：{key} = {}",
+                self.settings
+                    .plugin_hotkeys
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| "（清空）".to_owned())
+            );
+        }
+        if self.prefs.is_some() {
+            let plugins = self.prefs_plugins();
+            let theme = self.panel_theme();
+            if let Some(prefs) = self.prefs.as_mut() {
+                prefs.plugins = plugins;
+                prefs.render(&self.settings, theme);
+            }
+        }
+    }
+
     fn prefs_plugins(&self) -> Vec<fraqon_overlay::prefs::PluginInfo> {
         self.all_plugins
             .iter()
@@ -4117,6 +4270,24 @@ impl App {
                     .commands
                     .iter()
                     .map(|command| command.title.clone())
+                    .collect(),
+                command_ids: plugin
+                    .manifest
+                    .commands
+                    .iter()
+                    .map(|command| command.id.clone())
+                    .collect(),
+                hotkeys: plugin
+                    .manifest
+                    .commands
+                    .iter()
+                    .map(|command| {
+                        self.settings
+                            .plugin_hotkeys
+                            .get(&format!("{}::{}", plugin.manifest.id, command.id))
+                            .map(|combo| fraqon_config::KeyCombo::new(combo).label())
+                            .unwrap_or_default()
+                    })
                     .collect(),
                 enabled: !self
                     .settings
@@ -4309,6 +4480,22 @@ impl App {
                         }
                         return;
                     }
+                    if let fraqon_overlay::PrefsItem::PluginHotkey(index, command) = slot {
+                        let combo = recorded_combo(
+                            &event.logical_key,
+                            Some(&event.physical_key),
+                            self.modifiers,
+                        );
+                        prefs.capturing = None;
+                        self.prefs = Some(prefs);
+                        if let Some(combo) = combo {
+                            self.set_plugin_hotkey(index, command, Some(combo));
+                        } else {
+                            tracing::info!("插件热键这次没记下，保持原样");
+                            self.resume_hotkeys();
+                        }
+                        return;
+                    }
                     let digit = match &event.logical_key {
                         Key::Character(ch) => ch.chars().next(),
                         _ => None,
@@ -4388,6 +4575,19 @@ impl App {
                     prefs.plugins = self.prefs_plugins();
                     prefs.render(&self.settings, self.panel_theme());
                 }
+                return;
+            }
+            I::PluginHotkey(index, command) => {
+                if prefs.capturing == Some(item) {
+                    prefs.capturing = None;
+                    self.resume_hotkeys();
+                } else {
+                    prefs.capturing = Some(item);
+                    self.suspend_hotkeys();
+                    prefs.render(&self.settings, self.panel_theme());
+                }
+                let _ = command;
+                let _ = index;
                 return;
             }
             I::PluginRun(index, command) => {
