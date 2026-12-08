@@ -1070,3 +1070,33 @@ M11 里没做的「截图模式整组」拆开做，这一轮先落两个最常�
 - 文字窗：滚动条、折行、`复制全部`（`pbpaste` 601 字节）、Esc 关闭全部正常。
 - 录屏：⌥⇧W 框 400×300 → `screencapture -v -R400,300,400,300 …mov`，再按一次停止，落盘 151 KB；开麦克风后命令行出现 `-v -g`。
 - `cargo test` 全绿（47 + 36 + 20 + 少量子集），`clippy --all-targets` 零告警。
+
+## 35. 系统内录与录屏格式（✅ 2026-12-08）
+
+**为什么换掉 `screencapture`**：`screencapture -v` 只有麦克风（`-g`），没有系统音频 loopback；要录应用正在放的声音只能走 ScreenCaptureKit 的音频流。视频也顺手一起在 SCK 里出，省掉转码。
+
+**新 helper `fraqon-cap`（Swift，`tools/fraqon-cap.swift`）**
+- `SCShareableContent` 取显示器，按与选区的交集挑屏；全局逻辑点换算成该屏局部点，`sourceRect` + 像素宽高（`pixelScale = display.width / frame.width`，不写死 2×）。
+- `SCStreamConfiguration`：`capturesAudio` = 系统内录、`captureMicrophone`（macOS 15+）= 麦克风、`excludesCurrentProcessAudio = true` 避免录到自己的提示音；`showsCursor` 跟随截图设置？V1 固定 true。
+- 过滤掉本进程的窗口（贴图、托盘面板），否则它们会糊进画面。
+- `AVAssetWriter` + `AVAssetWriterInput` 直出：H.264 视频（码率按像素面积估，2–40 Mbps）+ AAC 48 kHz 双声道音频；`mov` / `mp4` 按扩展名选 `AVFileType`。
+- 会话从第一条视频的 PTS 起算，早于它的音频丢弃；停止后 `markAsFinished` + `endSession` + `finishWriting` 再退出。
+- **停止方式用哨兵文件**：上层写 `<out>.stop`，helper 轮询到就收尾。原因：helper 作为子进程启动时 SIGINT 处置不稳定（本机实测信号源收不到），文件轮询最可靠。
+- 退出码：0 正常、2 没权限、3 参数错、4 写入失败。
+
+**GIF `fraqon-gif`（`tools/fraqon-gif.swift`）**
+- `AVAssetImageGenerator` 抽帧（默认 12 fps、最长边 900 px、按 `preferredTransform` 摆正），ImageIO 写 GIF（无限循环、每帧 delay = 1/fps）。
+- GIF 无音轨，所以录之前就把系统声 / 麦克风关掉（`RecordFormat::has_audio`）。
+
+**Rust 侧**
+- `Settings` 新增 `record_format: RecordFormat`（MP4 / MOV / GIF，默认 MP4）与 `record_system_audio`（默认关）。
+- `Recording { child, stop_file, out, temp }`：helper 用文件停、`screencapture` 兜底用 SIGINT 停；最多等 3 秒，超时强杀。
+- GIF：先录到同目录临时 MP4，停录后同步跑 `fraqon-gif` 转码，成功后删中间文件、失败保留并通知。
+- 无 helper 时回退 `screencapture`（只 MOV、只有麦克风）。
+- 偏好「截图」页新增三行：系统声音开关、麦克风开关（原有一行改文案）、录屏格式三档。
+- `bundle.sh` 编 `fraqon-cap` / `fraqon-gif` 并**逐个 ad-hoc 签名**（TCC 按签名身份记账）。
+
+**验收**
+- 独立跑 helper：选区 400×300、开系统内录、播放系统音效 → `cap8.mp4` 3.35 s、400×300、1 视频轨 + 1 AAC 音轨；`fraqon-gif` 转出 400×300、41 帧、109 KB GIF。
+- App 内 `fraqon-cap` 已打进 `dist/Fraqon.app/Contents/MacOS`（128 KB）并通过签名校验。
+- 收尾时机器锁屏，App 内实拍（解锁态）留给下次验收；锁屏下 `SCShareableContent` 返回 0 个显示器，helper 报「没有可录的显示器」属预期。

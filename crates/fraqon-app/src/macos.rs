@@ -221,6 +221,16 @@ pub(crate) enum CaptureMode {
     RecordArea,
 }
 
+/// 一次进行中的录屏。helper 用哨兵文件停，`screencapture` 用 SIGINT 停。
+struct Recording {
+    child: std::process::Child,
+    stop_file: Option<std::path::PathBuf>,
+    /// 最终成品路径。
+    out: std::path::PathBuf,
+    /// GIF 的中间 MP4，转完就删。
+    temp: Option<std::path::PathBuf>,
+}
+
 struct App {
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
@@ -278,7 +288,7 @@ struct App {
     /// 这次会话的成品要不要二次加工（壳 / OCR / 翻译）。
     post: PostProcess,
     /// 正在进行的录屏进程（`screencapture -v`）；None 表示没在录。
-    recorder: Option<std::process::Child>,
+    recorder: Option<Recording>,
     /// 正在进行的录音进程（`fraqon-rec`）。
     audio: Option<std::process::Child>,
 }
@@ -1494,27 +1504,82 @@ impl App {
     /// 停的时候给它 SIGINT，它自己会把文件收尾。
     /// 录屏开 / 关。`region` 是全局逻辑点 `(x, y, w, h)`；`None` 录整屏。
     fn toggle_recording(&mut self, region: Option<(f64, f64, f64, f64)>) {
-        if let Some(mut child) = self.recorder.take() {
-            // 必须 SIGINT：screencapture 收到 SIGKILL 就来不及收尾，mov 会坏。
-            let _ = std::process::Command::new("kill")
-                .arg("-INT")
-                .arg(child.id().to_string())
-                .status();
-            let _ = child.wait();
-            notify("Fraqon", "录屏已停止，存到 ~/Movies/Fraqon");
-            tracing::info!("录屏已停止");
+        if self.recorder.is_some() {
+            self.stop_recording();
             return;
         }
+        let format = self.settings.record_format;
         let dir = dirs_recordings("Movies");
         if let Err(err) = std::fs::create_dir_all(&dir) {
             tracing::error!("建录屏目录失败：{err}");
             return;
         }
+        let out = dir.join(format!("fraqon-{}.{}", stamp(), format.extension()));
+        let mic = format.has_audio() && self.settings.record_mic;
+        let system_audio = format.has_audio() && self.settings.record_system_audio;
+        let gif_temp = (format == fraqon_config::RecordFormat::Gif)
+            .then(|| dir.join(format!("fraqon-{}.mp4", stamp())));
+
+        // 优先走 SCK helper：它是唯一能内录系统声音的路子；screencapture 只留作兜底。
+        if let Some(bin) = tool_path("fraqon-cap") {
+            let target = gif_temp.as_ref().unwrap_or(&out);
+            let mut command = std::process::Command::new(bin);
+            command.arg("--out").arg(target);
+            if let Some((x, y, w, h)) = region {
+                command
+                    .arg("--x").arg(format!("{:.1}", x))
+                    .arg("--y").arg(format!("{:.1}", y))
+                    .arg("--w").arg(format!("{:.1}", w.max(1.0)))
+                    .arg("--h").arg(format!("{:.1}", h.max(1.0)));
+            }
+            command.arg("--fps").arg("30");
+            command
+                .arg("--system-audio").arg(if system_audio { "1" } else { "0" });
+            command.arg("--mic").arg(if mic { "1" } else { "0" });
+            let stop_file = std::path::PathBuf::from(format!("{}.stop", target.display()));
+            let _ = std::fs::remove_file(&stop_file);
+            match command
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+            {
+                Ok(child) => {
+                    tracing::info!(
+                        "录屏开始：{}（{}，格式 {}，系统声 {}，麦克风 {}）",
+                        out.display(),
+                        if region.is_some() { "选区" } else { "整屏" },
+                        format.label(),
+                        if system_audio { "开" } else { "关" },
+                        if mic { "开" } else { "关" },
+                    );
+                    let mut tips = vec![format.label()];
+                    if system_audio {
+                        tips.push("系统声");
+                    }
+                    if mic {
+                        tips.push("麦克风");
+                    }
+                    notify(
+                        "Fraqon",
+                        &format!("开始录屏（{}），再按一次停止", tips.join(" · ")),
+                    );
+                    self.recorder = Some(Recording {
+                        child,
+                        stop_file: Some(stop_file),
+                        out,
+                        temp: gif_temp,
+                    });
+                }
+                Err(err) => tracing::error!("启动录屏失败：{err}"),
+            }
+            return;
+        }
+
+        // 兜底：没有 helper 时回到 screencapture，只支持 MOV。
         let path = dir.join(format!("fraqon-{}.mov", stamp()));
         let mut command = std::process::Command::new("screencapture");
         command.arg("-v");
         if let Some((x, y, w, h)) = region {
-            // `-R` 要的是「左上角 + 宽高」，都是逻辑点；负数起点也合法（副屏在主屏左边）。
             command.arg(format!(
                 "-R{},{},{},{}",
                 x.round() as i64,
@@ -1524,29 +1589,76 @@ impl App {
             ));
         }
         if self.settings.record_mic {
-            // `-g` 只收麦克风；系统内录 screencapture 给不了，得等 SCK 音频流那一版。
             command.arg("-g");
         }
         command.arg(&path);
         match command.spawn() {
             Ok(child) => {
-                tracing::info!(
-                    "录屏开始：{}（{}）",
-                    path.display(),
-                    if region.is_some() { "选区" } else { "整屏" }
-                );
-                notify(
-                    "Fraqon",
-                    if self.settings.record_mic {
-                        "开始录屏（含麦克风），再按一次停止"
-                    } else {
-                        "开始录屏，再按一次停止"
-                    },
-                );
-                self.recorder = Some(child);
+                tracing::info!("录屏开始（screencapture 兜底）：{}", path.display());
+                notify("Fraqon", "开始录屏，再按一次停止");
+                self.recorder = Some(Recording {
+                    child,
+                    stop_file: None,
+                    out: path,
+                    temp: None,
+                });
             }
             Err(err) => tracing::error!("启动录屏失败：{err}"),
         }
+    }
+
+    /// 停录：等 helper 自己收尾，GIF 再跑一次转码。
+    fn stop_recording(&mut self) {
+        let Some(mut recording) = self.recorder.take() else {
+            return;
+        };
+        match &recording.stop_file {
+            Some(path) => {
+                let _ = std::fs::write(path, b"stop");
+            }
+            None => {
+                // screencapture 只认 SIGINT：SIGKILL 会让 mov 收不了尾。
+                let _ = std::process::Command::new("kill")
+                    .arg("-INT")
+                    .arg(recording.child.id().to_string())
+                    .status();
+            }
+        }
+        // 转码前必须等中间文件写完；最多等 3 秒，超时就硬杀。
+        let mut exited = false;
+        for _ in 0..60 {
+            if matches!(recording.child.try_wait(), Ok(Some(_))) {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if !exited {
+            let _ = recording.child.kill();
+            let _ = recording.child.wait();
+            tracing::warn!("录屏 helper 超时未退出，已强杀：{}", recording.out.display());
+        }
+        if let Some(stop) = &recording.stop_file {
+            let _ = std::fs::remove_file(stop);
+        }
+        if let Some(temp) = recording.temp.take() {
+            match run_tool(
+                "fraqon-gif",
+                &[temp.to_string_lossy().as_ref(), recording.out.to_string_lossy().as_ref()],
+            ) {
+                Ok(text) => {
+                    tracing::info!("GIF 转码完成：{} {}", recording.out.display(), text.trim());
+                    let _ = std::fs::remove_file(&temp);
+                }
+                Err(err) => {
+                    tracing::error!("GIF 转码失败：{err}（中间文件留在 {}）", temp.display());
+                    notify("Fraqon", "GIF 转码失败，中间 MP4 还在录屏目录里");
+                    return;
+                }
+            }
+        }
+        notify("Fraqon", "录屏已停止，存到 ~/Movies/Fraqon");
+        tracing::info!("录屏已停止：{}", recording.out.display());
     }
 
     /// 录音开 / 关，走 `fraqon-rec`。
@@ -2700,6 +2812,14 @@ impl App {
                 self.capture = None;
             }
             I::RecordMic => self.settings.record_mic = !self.settings.record_mic,
+            I::RecordSystemAudio => {
+                self.settings.record_system_audio = !self.settings.record_system_audio
+            }
+            I::RecordFormat(index) => {
+                if let Some(format) = fraqon_config::RecordFormat::ALL.get(index) {
+                    self.settings.record_format = *format;
+                }
+            }
             I::PresetSize(index) => {
                 if let Some((w, h)) = fraqon_config::PRESET_SIZES.get(index) {
                     self.settings.preset_size = index as u8;

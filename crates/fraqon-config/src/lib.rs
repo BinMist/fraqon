@@ -53,6 +53,40 @@ pub enum SaveFormat {
     Webp,
 }
 
+/// 录屏落盘格式。GIF 走「先录 MP4 再抽帧转码」，没有音轨。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordFormat {
+    #[default]
+    Mp4,
+    Mov,
+    Gif,
+}
+
+impl RecordFormat {
+    pub const ALL: [RecordFormat; 3] = [RecordFormat::Mp4, RecordFormat::Mov, RecordFormat::Gif];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            RecordFormat::Mp4 => "MP4",
+            RecordFormat::Mov => "MOV",
+            RecordFormat::Gif => "GIF",
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            RecordFormat::Mp4 => "mp4",
+            RecordFormat::Mov => "mov",
+            RecordFormat::Gif => "gif",
+        }
+    }
+
+    /// GIF 没有音轨：录之前就把系统声音 / 麦克风关掉，省得白开两路音频。
+    pub const fn has_audio(self) -> bool {
+        !matches!(self, RecordFormat::Gif)
+    }
+}
+
 impl SaveFormat {
     pub const ALL: [SaveFormat; 3] = [SaveFormat::Png, SaveFormat::Jpeg, SaveFormat::Webp];
 
@@ -478,8 +512,12 @@ pub struct Settings {
     pub crosshair: bool,
     /// 抓帧时把鼠标指针一起截进画面（SCK 的 `showsCursor`）。
     pub capture_cursor: bool,
-    /// 录屏时用系统默认输入设备收录麦克风（`screencapture -g`）。
+    /// 录屏时用系统默认输入设备收录麦克风。
     pub record_mic: bool,
+    /// 录屏时把系统正在放的声音也录进去（ScreenCaptureKit 内录）。
+    pub record_system_audio: bool,
+    /// 录屏落盘格式：MP4 / MOV / GIF。
+    pub record_format: RecordFormat,
     /// 按下截图键后等几秒再抓帧，给用户时间摆出要截的画面。0 = 立即。
     /// 取值只认 `CAPTURE_DELAYS` 里的档位。
     pub capture_delay: u8,
@@ -532,6 +570,8 @@ impl Default for Settings {
             crosshair: true,
             capture_cursor: false,
             record_mic: false,
+            record_system_audio: false,
+            record_format: RecordFormat::Mp4,
             capture_delay: 0,
             preset_size: 0,
             sound: true,

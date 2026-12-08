@@ -117,6 +117,10 @@ pub enum PrefsItem {
     CaptureCursor,
     /// 录屏时收麦克风。
     RecordMic,
+    /// 录屏时收系统声音。
+    RecordSystemAudio,
+    /// 录屏格式：参数是 `fraqon_config::RecordFormat::ALL` 的下标。
+    RecordFormat(usize),
     /// 延时装截：参数是 `fraqon_config::CAPTURE_DELAYS` 的下标。
     Delay(usize),
     /// 预设区域尺寸：参数是 `fraqon_config::PRESET_SIZES` 的下标。
@@ -262,10 +266,22 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Toggle,
             },
             RowSpec {
+                item: PrefsItem::RecordSystemAudio,
+                label: "录屏收录系统声音",
+                hint: Some("把应用正在放的声音录进去；和麦克风可同时开"),
+                kind: Toggle,
+            },
+            RowSpec {
                 item: PrefsItem::RecordMic,
                 label: "录屏收录麦克风",
-                hint: Some("用系统默认输入设备录声音；内录要等 SCK 音频那一版"),
+                hint: Some("用系统默认输入设备录声音，适合边操作边讲解"),
                 kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::RecordFormat(0),
+                label: "录屏格式",
+                hint: Some("GIF 只留画面、体积小；MP4 带音轨"),
+                kind: Segment { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::Delay(0),
@@ -711,6 +727,7 @@ fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
         PrefsItem::Theme(_) => PrefsItem::Theme(index),
         PrefsItem::HotkeySlot(_) => PrefsItem::HotkeySlot(index),
         PrefsItem::Format(_) => PrefsItem::Format(index),
+        PrefsItem::RecordFormat(_) => PrefsItem::RecordFormat(index),
         PrefsItem::Tool(_) => PrefsItem::Tool(index),
         PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
         PrefsItem::Delay(_) => PrefsItem::Delay(index),
@@ -1104,6 +1121,7 @@ fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
         PrefsItem::Crosshair => settings.crosshair,
         PrefsItem::CaptureCursor => settings.capture_cursor,
         PrefsItem::RecordMic => settings.record_mic,
+        PrefsItem::RecordSystemAudio => settings.record_system_audio,
         PrefsItem::Sound => settings.sound,
         PrefsItem::Shadow => settings.shadow,
         PrefsItem::AutoSave => settings.auto_save,
@@ -1116,6 +1134,11 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
     match item {
         PrefsItem::Theme(_) => pick(ThemeMode::ALL.iter().position(|t| *t == settings.theme)),
         PrefsItem::Format(_) => pick(SaveFormat::ALL.iter().position(|f| *f == settings.format)),
+        PrefsItem::RecordFormat(_) => pick(
+            fraqon_config::RecordFormat::ALL
+                .iter()
+                .position(|f| *f == settings.record_format),
+        ),
         PrefsItem::Tool(_) => pick(
             DefaultTool::ALL
                 .iter()
@@ -1140,6 +1163,10 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
     match item {
         PrefsItem::Theme(_) => ThemeMode::ALL.iter().map(|t| t.label()).collect(),
         PrefsItem::Format(_) => SaveFormat::ALL.iter().map(|f| f.label()).collect(),
+        PrefsItem::RecordFormat(_) => fraqon_config::RecordFormat::ALL
+            .iter()
+            .map(|f| f.label())
+            .collect(),
         PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
         PrefsItem::ShadowColor(_) => ShadowColor::ALL.iter().map(|c| c.label()).collect(),
         PrefsItem::Delay(_) => fraqon_config::CAPTURE_DELAYS
