@@ -1435,3 +1435,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 产出 zip 后按字节数算出 `3.0 MB` 这类体积，同步重写 `site/updates.json`（version / url / notes / sha256）与 `site/index.html` 的三处展示：导航按钮小字、下载区版本行、`.zip` 链接。
 - 新增 `FRAQON_SITE_DIR` 环境变量：联调时只写临时站点目录（如 `/tmp/fq/site-test`），不碰仓库里的 `site/`。
 - 验证：临时站点完整跑通，updates.json 的 SHA 与 zip 一致、体积 3.0 MB、三处版本 / 链接被替换；`./scripts/release.sh 0.1.1` 正确拒绝并提示版本不一致。顺带修了 `$VER。` 紧贴中文标点时 dash 把标点当成变量名的坑，统一改 `${VER}`。
+
+## §62 部署脚本：上传后回读校验
+
+- 新增 `scripts/deploy.sh`：默认把 `site/` 用 `rsync -a` 发到 `FRAQON_DEPLOY_TARGET`（绝对路径或 `user@host:/path`），不做 `--delete`，避免误删远端历史包。
+- 上传前先校验本地 `updates.json` 的 SHA 与 `site/download/Fraqon-<ver>.zip` 实际 SHA 一致，不一致直接退出。
+- 上传后回读：`FRAQON_DEPLOY_URL` 支持 `https://` 与本地绝对路径；拉取远端 `updates.json` 比版本 / SHA，再下载整包算 SHA，双重一致才报「回读校验通过」。
+- `--check` 只校验不上传，用于发布后巡检；目标格式不认识或未设目标时给出明确提示。
+- 验证：本地目标完整跑通（上传 → 回读清单与包 SHA 一致）；把副本清单 SHA 改成全 0，`--check` 正确报「线上清单不一致」并退出 1。修了脚本里 `$VER（` 紧贴中文括号被 dash 吞变量名的同类问题，统一 `${VER}` 形式。
