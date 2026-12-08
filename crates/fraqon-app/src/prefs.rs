@@ -152,6 +152,13 @@ impl PrefsWindow {
 
     /// 画一帧并上屏。
     pub(crate) fn render(&mut self, settings: &Settings, theme: Theme) {
+        let about = prefs::AboutInfo {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            bundle_id: "app.fraqon.dev".to_owned(),
+            feed: "https://fraqon.app/updates.json".to_owned(),
+            plugins_total: self.plugins.len(),
+            plugins_enabled: self.plugins.iter().filter(|plugin| plugin.enabled).count(),
+        };
         let scene = PrefsScene {
             tab: self.tab,
             settings,
@@ -164,6 +171,7 @@ impl PrefsWindow {
             plugins: &self.plugins,
             remove_confirm: self.remove_confirm,
             expanded_plugin: self.expanded_plugin,
+            about: Some(&about),
         };
         prefs::render(
             self.presenter.buffer_mut(),

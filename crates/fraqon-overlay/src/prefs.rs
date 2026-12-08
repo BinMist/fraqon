@@ -203,6 +203,14 @@ pub enum PrefsItem {
     PluginRun(usize, usize),
     /// 插件页：给第 n 个插件的第 m 条命令录一个全局热键。
     PluginHotkey(usize, usize),
+    /// 关于页：版本行（只读）。
+    AboutVersion,
+    /// 关于页：签名与架构行（只读）。
+    AboutBuild,
+    /// 关于页：更新清单地址行（只读）。
+    AboutFeed,
+    /// 关于页：已装插件统计行（只读）。
+    AboutPlugins,
 }
 
 /// 行里控件的类型。
@@ -247,6 +255,16 @@ pub struct PluginInfo {
     pub command_ids: Vec<String>,
     /// 每条命令的全局热键展示文案；空串表示还没设。
     pub hotkeys: Vec<String>,
+}
+
+/// 关于页的发布信息（app 层按构建与插件扫描结果填）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AboutInfo {
+    pub version: String,
+    pub bundle_id: String,
+    pub feed: String,
+    pub plugins_total: usize,
+    pub plugins_enabled: usize,
 }
 
 /// 一行（标签在左、控件在右）。
@@ -323,7 +341,7 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
 }
 
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
-    use RowKind::{Action, Button, KeyChip, Link, Path, Select, Slider, Toggle};
+    use RowKind::{Action, Button, KeyChip, Label, Link, Path, Select, Slider, Toggle};
     match tab {
         PrefsTab::General => {
             let mut rows = vec![
@@ -644,6 +662,30 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             kind: Action,
         }],
         PrefsTab::About => vec![
+            RowSpec {
+                item: PrefsItem::AboutVersion,
+                label: fraqon_i18n::tr("版本"),
+                hint: None,
+                kind: Label,
+            },
+            RowSpec {
+                item: PrefsItem::AboutBuild,
+                label: fraqon_i18n::tr("构建"),
+                hint: None,
+                kind: Label,
+            },
+            RowSpec {
+                item: PrefsItem::AboutFeed,
+                label: fraqon_i18n::tr("更新清单"),
+                hint: None,
+                kind: Label,
+            },
+            RowSpec {
+                item: PrefsItem::AboutPlugins,
+                label: fraqon_i18n::tr("插件"),
+                hint: None,
+                kind: Label,
+            },
             RowSpec {
                 item: PrefsItem::LinkSnipLite,
                 label: fraqon_i18n::tr("SnipLite"),
@@ -1170,6 +1212,27 @@ pub struct PrefsScene<'a> {
     pub remove_confirm: Option<usize>,
     /// 展开着命令清单的插件下标。
     pub expanded_plugin: Option<usize>,
+    /// 关于页用：版本、签名、更新清单与插件统计。
+    pub about: Option<&'a AboutInfo>,
+}
+
+/// 关于页的只读信息写进行的副标题位置。
+fn apply_about(layout: &mut Layout, about: &AboutInfo) {
+    for row in &mut layout.rows {
+        row.note = match row.item {
+            PrefsItem::AboutVersion => Some(format!(
+                "Fraqon {} · arm64 · macOS 14+",
+                about.version
+            )),
+            PrefsItem::AboutBuild => Some(format!("{} · ad-hoc 签名", about.bundle_id)),
+            PrefsItem::AboutFeed => Some(about.feed.clone()),
+            PrefsItem::AboutPlugins => Some(format!(
+                "共 {} 个 · 启用 {} 个",
+                about.plugins_total, about.plugins_enabled
+            )),
+            _ => None,
+        };
+    }
 }
 
 /// 把一帧偏好界面画进 BGRA 呈现缓冲。
@@ -1191,7 +1254,10 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         return;
     };
 
-    let layout = layout_with_plugins(scene.tab, scene.plugins, scene.expanded_plugin);
+    let mut layout = layout_with_plugins(scene.tab, scene.plugins, scene.expanded_plugin);
+    if let Some(about) = scene.about {
+        apply_about(&mut layout, about);
+    }
     let canvas = surface.canvas();
     // 同上：半透明材质下必须每帧清底，避免残影。
     canvas.clear(skia_safe::Color::TRANSPARENT);
@@ -2362,6 +2428,10 @@ mod tests {
                 if matches!(row.kind, RowKind::KeyChip { editable: false }) {
                     continue;
                 }
+                // 纯文字行（关于页的发布信息、插件命令清单）也不接受点击。
+                if matches!(row.kind, RowKind::Label) {
+                    continue;
+                }
                 let (x, y) = (
                     (row.control.left() + row.control.right()) / 2.0,
                     (row.control.top() + row.control.bottom()) / 2.0,
@@ -2463,6 +2533,47 @@ mod tests {
             (row.control.top() + row.control.bottom()) / 2.0,
         );
         assert_eq!(hit(&layout, &on, x, y), Some(PrefsItem::ShadowSize));
+    }
+
+    /// 关于页顶部四行是发布信息：版本、构建、清单、插件统计。
+    #[test]
+    fn about_panel_fills_release_info() {
+        let mut layout = layout(PrefsTab::About);
+        let info = AboutInfo {
+            version: "0.1.0".into(),
+            bundle_id: "app.fraqon.dev".into(),
+            feed: "https://fraqon.app/updates.json".into(),
+            plugins_total: 2,
+            plugins_enabled: 1,
+        };
+        apply_about(&mut layout, &info);
+        let note = |item| {
+            layout
+                .rows
+                .iter()
+                .find(|row| row.item == item)
+                .and_then(|row| row.note.clone())
+                .expect("关于页信息行应该有副标题")
+        };
+        assert!(note(PrefsItem::AboutVersion).contains("0.1.0"));
+        assert!(note(PrefsItem::AboutBuild).contains("app.fraqon.dev"));
+        assert_eq!(
+            note(PrefsItem::AboutFeed),
+            "https://fraqon.app/updates.json"
+        );
+        assert_eq!(note(PrefsItem::AboutPlugins), "共 2 个 · 启用 1 个");
+        // 只读行点不出任何动作。
+        let settings = Settings::default();
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::AboutVersion)
+            .unwrap();
+        let y = (row.row.top() + row.row.bottom()) / 2.0;
+        assert_eq!(
+            hit(&layout, &settings, row.row.left() + 20.0, y),
+            None
+        );
     }
 
     /// 链接整行可点，不用非得压在那几个字上。

@@ -79,6 +79,7 @@ fn main() {
                     plugins: &[],
                     remove_confirm: None,
                     expanded_plugin: None,
+                    about: None,
                 },
             );
 

@@ -4873,6 +4873,7 @@ impl App {
                 prefs.tab = tab;
                 return;
             }
+            I::AboutVersion | I::AboutBuild | I::AboutFeed | I::AboutPlugins => return,
             I::PluginToggle(index) => {
                 if let Some(plugin) = prefs.plugins.get(index).cloned() {
                     self.toggle_plugin(&plugin.id);

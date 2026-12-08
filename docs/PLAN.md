@@ -1462,3 +1462,15 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - `release.sh` 生成完清单与下载页后调用它；`deploy.sh` 上传前也调用，巡检不过就打印逐条 `✗` 并停。
 - 支持 `SITE` / `FRAQON_SITE_DIR`，临时站点和真实 `site/` 同一套逻辑。
 - 验证：完整发布到临时站点后巡检「应用 v0.1.0，插件 0 个」；再打 hello 包后「插件 1 个」；把 updates.json 的 SHA 改成全 0，巡检正确报「应用包 SHA 不一致」并退出 1。
+
+## §65 关于页：发布信息面板
+
+- 关于页顶部新增四行只读信息（`RowKind::Label`，标签左、值作副标题）：
+  - 版本：`Fraqon <Cargo 版本> · arm64 · macOS 14+`；
+  - 构建：`app.fraqon.dev · ad-hoc 签名`；
+  - 更新清单：`https://fraqon.app/updates.json`；
+  - 插件：`共 N 个 · 启用 M 个`，数字来自当前扫描结果，启停插件重绘即更新。
+- 新增 `overlay::prefs::AboutInfo`，由 app 层用 `env!("CARGO_PKG_VERSION")`、bundle id、清单地址与插件清单实时填；`PrefsScene` 增加 `about` 字段，`apply_about` 只往行的 `note` 写值，不动布局高度。
+- 四个 `PrefsItem::{AboutVersion,AboutBuild,AboutFeed,AboutPlugins}` 为只读，`apply_prefs_item` 直接返回，`hit` 走 `RowKind::Label` 分支不产生动作。
+- 测试：新增 `about_panel_fills_release_info` 校验四行文案与只读；`control_center_routes_to_its_item` 跳过 Label 行（纯文字行本就不该可点）。
+- 真机截图 `/tmp/fq/about-panel.png`：版本、构建、清单、插件统计与原有参考项目/检查更新/许可同卡片展示。
