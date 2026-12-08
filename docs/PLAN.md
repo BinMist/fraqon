@@ -862,3 +862,22 @@ enum Step {
 **测试**：新增 3 条（默认在下、贴顶不越刘海、选区铺满时仍在屏内），overlay 用例 33 → 36，总计 117。
 
 **验证**：选区 70→260 时工具栏在下方；选区 40→940 时落到屏幕底部，都完整可见。
+
+## 25. M14 截图模式第一批：延时截图 + 光标下窗口（✅ 2026-12-08）
+
+M11 里没做的「截图模式整组」拆开做，这一轮先落两个最常用的入口。
+
+**延时截图**
+- 新偏好 `capture_delay: u8`，只认 `CAPTURE_DELAYS = [0, 3, 5, 10]` 四档，非法值 `sanitized()` 归零。
+- 设置页「截图」页新增一行分段控件（关闭 / 3 秒 / 5 秒 / 10 秒），4 档比 3 档窄（每格 60 pt），否则会压到左边的说明文字。
+- F1、托盘「截图」都走 `schedule_capture()`：0 立即开工；非 0 只记 `pending=(到点时间, 模式)`，`about_to_wait` 里用 `ControlFlow::WaitUntil(due)` 睡到那一刻再 `begin_capture`。延时期间**不建窗口、不抓帧**，避免全屏覆盖层把用户正在摆的画面打断。
+- 实测：设 3 秒后按 F1，`延时截图：3 秒后开工`（04:00:48.5）→ `帧到达`（04:00:51.9），间隔 3.3 s。
+
+**截取光标下的窗口**
+- 托盘菜单新增「截取光标下的窗口」，对应 `MenuAction::CaptureWindow` / `CaptureMode::WindowUnderCursor`。
+- 复用吸附那条 `snap::window_rects()`（`CGWindowListCopyWindowInfo`，只读几何）：列表是前到后，取第一个包含光标的窗口；减去 `display_origin` 换算成覆盖层坐标，裁进屏内，小于 8×8 的条状窗口当没命中。
+- 抓帧上屏后直接 `enter_edit(rect)`，不再等用户框选。
+- 实测：光标压在 NoLin 窗口上，选中 960×720 @ (276, 91)，直接进标注态，工具栏在选区下方。
+- 调试入口：`--capture-window`（和 `--capture` 一样是给脚本用的）。
+
+**测试**：config 新增 `capture_delay_only_accepts_the_offered_steps`；总计 118 通过。

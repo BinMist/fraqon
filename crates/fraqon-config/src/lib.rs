@@ -174,6 +174,9 @@ pub struct Settings {
     pub crosshair: bool,
     /// 抓帧时把鼠标指针一起截进画面（SCK 的 `showsCursor`）。
     pub capture_cursor: bool,
+    /// 按下截图键后等几秒再抓帧，给用户时间摆出要截的画面。0 = 立即。
+    /// 取值只认 `CAPTURE_DELAYS` 里的档位。
+    pub capture_delay: u8,
     /// 抓帧完成时播一声系统音效。
     pub sound: bool,
     /// 截图自动落盘。
@@ -217,6 +220,7 @@ impl Default for Settings {
             magnifier: true,
             crosshair: true,
             capture_cursor: false,
+            capture_delay: 0,
             sound: true,
             auto_save: true,
             save_dir: None,
@@ -295,6 +299,9 @@ impl Settings {
         self.corner_radius = self.corner_radius.min(MAX_CORNER);
         self.pin_corner = self.pin_corner.min(MAX_PIN_CORNER);
         self.pin_alpha = self.pin_alpha.clamp(MIN_PIN_ALPHA, 100);
+        if !CAPTURE_DELAYS.contains(&self.capture_delay) {
+            self.capture_delay = 0;
+        }
         self.tool_keys = sanitize_tool_keys(&self.tool_keys);
         if let Some(dir) = self.save_dir.as_ref()
             && dir.trim().is_empty()
@@ -310,6 +317,18 @@ impl Settings {
             Some(dir) if !dir.trim().is_empty() => expand_home(dir),
             _ => default_dir(),
         }
+    }
+}
+
+/// 延时装截的可选档位（秒）。0 = 不延时。
+pub const CAPTURE_DELAYS: [u8; 4] = [0, 3, 5, 10];
+
+/// 档位 → 界面文案。
+pub fn capture_delay_label(seconds: u8) -> String {
+    if seconds == 0 {
+        "关闭".to_owned()
+    } else {
+        format!("{seconds} 秒")
     }
 }
 
@@ -525,6 +544,18 @@ mod tests {
         assert!(clean.pin_buttons, "默认要显示贴图按钮");
         assert!(clean.pin_double_click, "默认双击关闭");
         assert!(!clean.pin_single_space, "默认跟随切桌面");
+    }
+
+    #[test]
+    fn capture_delay_only_accepts_the_offered_steps() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.capture_delay, 0);
+        for step in CAPTURE_DELAYS {
+            settings.capture_delay = step;
+            assert_eq!(settings.clone().sanitized().capture_delay, step);
+        }
+        settings.capture_delay = 7;
+        assert_eq!(settings.sanitized().capture_delay, 0, "非法档位回到关闭");
     }
 
     #[test]

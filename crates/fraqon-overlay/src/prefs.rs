@@ -114,6 +114,8 @@ pub enum PrefsItem {
     Magnifier,
     Crosshair,
     CaptureCursor,
+    /// 延时装截：参数是 `fraqon_config::CAPTURE_DELAYS` 的下标。
+    Delay(usize),
     Sound,
     Shadow,
     ShadowSize,
@@ -244,6 +246,12 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 label: "截取鼠标指针",
                 hint: Some("把指针一起截进画面，讲操作步骤时有用"),
                 kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::Delay(0),
+                label: "延时截图",
+                hint: Some("按 F1 后等几秒再抓帧，方便展开菜单"),
+                kind: Segment { count: 4 },
             },
             RowSpec {
                 item: PrefsItem::Sound,
@@ -495,8 +503,7 @@ pub fn layout(tab: PrefsTab) -> Layout {
                 )
             }
             RowKind::Segment { count } => {
-                let seg_w = 76.0;
-                let total = count as f32 * seg_w + 8.0;
+                let total = segment_total(count);
                 (
                     Rect::from_xywh(content_right - 16.0 - total, cy - 14.0, total, 28.0),
                     content_right - 16.0 - total - 12.0,
@@ -625,13 +632,19 @@ fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
         PrefsItem::Format(_) => PrefsItem::Format(index),
         PrefsItem::Tool(_) => PrefsItem::Tool(index),
         PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
+        PrefsItem::Delay(_) => PrefsItem::Delay(index),
         other => other,
     }
 }
 
+/// 每格宽度。4 档（延时截图）比 3 档窄，否则控件会压到左边的说明文字。
 fn segment_width(count: usize) -> f32 {
-    let total = count as f32 * 76.0 + 8.0;
-    (total - 8.0) / count as f32
+    if count >= 4 { 60.0 } else { 76.0 }
+}
+
+/// 整条分段控件的宽度（含左右各 4 pt 内边距）。
+fn segment_total(count: usize) -> f32 {
+    count as f32 * segment_width(count) + 8.0
 }
 
 /// 每个滑杆的取值范围。新增滑杆只要在这里登记，命中、绘制、换算全都跟着走。
@@ -1035,6 +1048,11 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
                 .iter()
                 .position(|c| *c == settings.shadow_color),
         ),
+        PrefsItem::Delay(_) => pick(
+            fraqon_config::CAPTURE_DELAYS
+                .iter()
+                .position(|d| *d == settings.capture_delay),
+        ),
         _ => 0,
     }
 }
@@ -1049,6 +1067,19 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
         PrefsItem::Format(_) => SaveFormat::ALL.iter().map(|f| f.label()).collect(),
         PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
         PrefsItem::ShadowColor(_) => ShadowColor::ALL.iter().map(|c| c.label()).collect(),
+        PrefsItem::Delay(_) => fraqon_config::CAPTURE_DELAYS
+            .iter()
+            .map(|d| {
+                // 文案是 String，这里借出去需要 'static，所以只在 0 与非 0 两档上
+                // 用预制常量，避免为 4 个档位搞一次泄漏。
+                match d {
+                    0 => "关闭",
+                    3 => "3 秒",
+                    5 => "5 秒",
+                    _ => "10 秒",
+                }
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }

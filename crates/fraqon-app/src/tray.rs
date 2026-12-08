@@ -15,11 +15,13 @@ pub(crate) fn build(
 ) -> Result<TrayIcon, String> {
     let menu = Menu::new();
     let capture = MenuItem::with_id("capture", "截图  F1", true, None);
+    let window = MenuItem::with_id("window", "截取光标下的窗口", true, None);
     let reveal = MenuItem::with_id("reveal", "打开截图文件夹", true, None);
     let prefs = MenuItem::with_id("prefs", "偏好设置…  ⌘,", true, None);
     let quit = MenuItem::with_id("quit", "退出 Fraqon", true, None);
     menu.append_items(&[
         &capture,
+        &window,
         &reveal,
         &PredefinedMenuItem::separator(),
         &prefs,
@@ -33,6 +35,7 @@ pub(crate) fn build(
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         let action = match event.id().0.as_str() {
             "capture" => Some(AppEvent::Menu(crate::MenuAction::Capture)),
+            "window" => Some(AppEvent::Menu(crate::MenuAction::CaptureWindow)),
             "reveal" => Some(AppEvent::Menu(crate::MenuAction::Reveal)),
             "prefs" => Some(AppEvent::Menu(crate::MenuAction::Preferences)),
             "quit" => Some(AppEvent::Menu(crate::MenuAction::Quit)),

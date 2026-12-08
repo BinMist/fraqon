@@ -41,6 +41,8 @@ use winit::window::{CursorIcon, Window, WindowLevel};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuAction {
     Capture,
+    /// 直接截光标下面的那块窗口，不用框选。
+    CaptureWindow,
     Reveal,
     Preferences,
     Quit,
@@ -110,6 +112,15 @@ fn register_all_hotkeys(system: &MacSystem, preset: HotkeyPreset) {
     }
 }
 
+/// 这一次会话怎么定选区。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureMode {
+    /// 让用户自己框。
+    Area,
+    /// 抓帧后直接选光标下的窗口。
+    WindowUnderCursor,
+}
+
 struct App {
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
@@ -124,6 +135,10 @@ struct App {
     tray: Option<TrayIcon>,
     /// 热键/菜单触发到覆盖层首帧可交互的计时起点。
     trigger_at: Option<Instant>,
+    /// 延时装截：到点再开工。`(到点时间, 这次怎么定选区)`。
+    pending: Option<(Instant, CaptureMode)>,
+    /// 当前会话怎么定选区。
+    mode: CaptureMode,
     /// 已经打过「可交互」的日志，避免每次重绘都打。
     interactive_logged: bool,
     capture_in_flight: bool,
@@ -182,6 +197,8 @@ impl App {
             proxy,
             tray: None,
             trigger_at: None,
+            pending: None,
+            mode: CaptureMode::Area,
             interactive_logged: false,
             capture_in_flight: false,
             capture_started: None,
@@ -301,7 +318,27 @@ impl App {
     }
 
     /// 开一次截图会话：建隐藏覆盖层 → 先画蒙版（可交互）→ 子线程抓帧。
-    fn begin_capture(&mut self, event_loop: &ActiveEventLoop) {
+    /// 按偏好决定是立刻开工还是等几秒。
+    ///
+    /// 延时期间不建窗口、不抓帧：用户可能正要去点菜单，提前把全屏覆盖层
+    /// 铺上去等于把他的操作打断。
+    fn schedule_capture(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode) {
+        let delay = self.settings.capture_delay;
+        if delay == 0 {
+            self.trigger_at = Some(Instant::now());
+            self.begin_capture(event_loop, mode);
+            return;
+        }
+        if self.pending.is_some() || self.window.is_some() {
+            return;
+        }
+        let due = Instant::now() + std::time::Duration::from_secs(u64::from(delay));
+        self.pending = Some((due, mode));
+        tracing::info!("延时截图：{delay} 秒后开工");
+    }
+
+    fn begin_capture(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode) {
+        self.mode = mode;
         if self.window.is_some() {
             tracing::debug!("已有会话在跑，忽略这次的触发");
             return;
@@ -371,6 +408,29 @@ impl App {
         self.request_capture();
     }
 
+    /// 光标正压着的那块窗口（窗口坐标、逻辑点）。
+    ///
+    /// 用的是吸附同一份枚举（`CGWindowListCopyWindowInfo`），只读几何、不采内容。
+    /// 列表是前到后的顺序，所以取第一个包含光标的就够了——层叠窗口里最上面那块。
+    fn window_under_cursor(&self) -> Option<Rect<Logical>> {
+        let (cx, cy) = global_cursor_points()?;
+        let at = Point::<Logical>::new(cx, cy);
+        let rects = crate::snap::window_rects(std::process::id() as i32);
+        let target = rects.iter().find(|rect| rect.contains(at)).copied()?;
+
+        let vw = f64::from(self.size.width) / self.scale;
+        let vh = f64::from(self.size.height) / self.scale;
+        let x = (target.origin.x - self.display_origin.0).clamp(0.0, vw);
+        let y = (target.origin.y - self.display_origin.1).clamp(0.0, vh);
+        let w = target.size.width.min(vw - x);
+        let h = target.size.height.min(vh - y);
+        // 太薄的窗口（标题栏、分隔条）不值得进标注态，当没命中。
+        if w < 8.0 || h < 8.0 {
+            return None;
+        }
+        Some(Rect::new(x, y, w, h))
+    }
+
     /// 挂掉窗口，回到待机。
     fn end_capture(&mut self) {
         if let Some(window) = self.window.as_ref() {
@@ -400,6 +460,8 @@ impl App {
         }
         self.capture_in_flight = false;
         self.trigger_at = None;
+        self.pending = None;
+        self.mode = CaptureMode::Area;
         // Skia 的全局资源缓存会留着刚用过的位图/图像；整屏 3024×1964 一张就
         // 23.7 MB，不主动排空的话每次会话 phys_footprint 都涨一张整屏。
         skia_safe::graphics::purge_all_caches();
@@ -468,6 +530,18 @@ impl App {
                 }
                 if self.settings.sound {
                     crate::output::play_capture_sound();
+                }
+                if self.mode == CaptureMode::WindowUnderCursor
+                    && let Some(rect) = self.window_under_cursor()
+                {
+                    tracing::info!(
+                        "窗口模式：选中 {:.0}×{:.0} @ ({:.0}, {:.0})",
+                        rect.size.width,
+                        rect.size.height,
+                        rect.origin.x,
+                        rect.origin.y
+                    );
+                    self.enter_edit(rect);
                 }
                 self.redraw();
             }
@@ -1128,7 +1202,11 @@ impl ApplicationHandler<AppEvent> for App {
         // 开发/演示用：带 `--capture` 启动就直接截一张，不用按 F1。
         if std::env::args().any(|arg| arg == "--capture") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
-            self.begin_capture(event_loop);
+            self.begin_capture(event_loop, CaptureMode::Area);
+        }
+        if std::env::args().any(|arg| arg == "--capture-window") && self.window.is_none() {
+            self.trigger_at = Some(Instant::now());
+            self.begin_capture(event_loop, CaptureMode::WindowUnderCursor);
         }
     }
 
@@ -1262,15 +1340,14 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
-            AppEvent::Hotkey => {
-                self.trigger_at = Some(Instant::now());
-                self.begin_capture(event_loop);
-            }
+            AppEvent::Hotkey => self.schedule_capture(event_loop, CaptureMode::Area),
             AppEvent::PinClipboard => self.pin_from_clipboard(event_loop),
             AppEvent::TogglePins => self.toggle_pins(),
             AppEvent::Menu(MenuAction::Capture) => {
-                self.trigger_at = Some(Instant::now());
-                self.begin_capture(event_loop);
+                self.schedule_capture(event_loop, CaptureMode::Area)
+            }
+            AppEvent::Menu(MenuAction::CaptureWindow) => {
+                self.schedule_capture(event_loop, CaptureMode::WindowUnderCursor)
             }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
@@ -1290,8 +1367,20 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // 空闲等待。主线程必须真正阻塞，macOS 主队列才能服务，
-        // SCK 的完成回调才会来（轮询会把主队列饿死，实测直接超时）。
+        // 延时截图到点了就开工；没到点就让事件循环睡到那一刻。
+        if let Some((due, mode)) = self.pending {
+            let now = Instant::now();
+            if now >= due {
+                self.pending = None;
+                self.trigger_at = Some(now);
+                self.begin_capture(event_loop, mode);
+                return;
+            }
+            // 空闲等待。主线程必须真正阻塞，macOS 主队列才能服务，
+            // SCK 的完成回调才会来（轮询会把主队列饿死，实测直接超时）。
+            event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+            return;
+        }
         event_loop.set_control_flow(ControlFlow::Wait);
     }
 
@@ -1619,6 +1708,11 @@ impl App {
                 // 抓帧端的 `showsCursor` 是在建后端时定死的，改了就得重建。
                 self.capture = None;
             }
+            I::Delay(index) => {
+                if let Some(seconds) = fraqon_config::CAPTURE_DELAYS.get(index) {
+                    self.settings.capture_delay = *seconds;
+                }
+            }
             I::Sound => self.settings.sound = !self.settings.sound,
             I::Shadow => {
                 self.settings.shadow = !self.settings.shadow;
@@ -1865,7 +1959,7 @@ fn focus_overlay(window: &Window) {
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         return;
     };
-    let Some(mtm) = MainThreadMarker::new() else {
+    let Some(_mtm) = MainThreadMarker::new() else {
         return;
     };
     // SAFETY: 都在主线程，且视图/窗口在调用期间存活。
