@@ -29,6 +29,8 @@ const LIBRARY_W: f64 = 660.0;
 const SHELF_W: f64 = 980.0;
 /// 绳子起点到屏幕上沿的留白；窗口高度跟着绳子走。
 const SHELF_H: f64 = 268.0;
+/// 晾衣绳滑出的时长（秒）。
+const SLIDE_SECONDS: f64 = 0.7;
 const LIBRARY_H: f64 = 520.0;
 const TEXT_W: f64 = 540.0;
 const TEXT_H: f64 = 420.0;
@@ -377,14 +379,26 @@ impl Panel {
             NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - h),
             NSSize::new(frame.size.width, h),
         );
+        // 从屏幕上方整块滑出来：起点完全在屏幕外，落点贴顶。
         let start = NSRect::new(
-            NSPoint::new(target.origin.x, target.origin.y + h + 6.0),
-            NSSize::new(w, h),
+            NSPoint::new(target.origin.x, target.origin.y + h),
+            NSSize::new(frame.size.width, h),
         );
         ns_window.setFrame_display(start, false);
-        unsafe {
-            let _: () = objc2::msg_send![&*ns_window, setFrame: target, display: true, animate: true];
-        }
+        // 0.62 s 的缓动，比 NSWindow 默认的 0.2 s 慢一倍多，看得出「滑出来」。
+        let window = ns_window.clone();
+        let block = block2::RcBlock::new(
+            move |ctx: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+            let ctx = unsafe { ctx.as_ref() };
+            ctx.setDuration(SLIDE_SECONDS);
+            let animator: *mut objc2::runtime::AnyObject =
+                unsafe { objc2::msg_send![&*window, animator] };
+            unsafe {
+                let _: () = objc2::msg_send![animator, setFrame: target, display: true];
+            }
+        },
+        );
+        objc2_app_kit::NSAnimationContext::runAnimationGroup(&block);
         // 窗口在屏幕外时不会收到 RedrawRequested，滑下来之后主动要一帧，
         // 否则第一眼是一片没画过的空白。
         self.window.request_redraw();

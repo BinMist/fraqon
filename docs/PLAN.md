@@ -1255,6 +1255,7 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 渲染：`crates/fraqon-overlay/src/shelfview.rs` 按 Tendero 参考图重写——透明底、没有面板矩形，只有一条微微下坠的绳（48 段折线近似二次曲线）、白相框照片、灰色夹子和固定节奏的倾斜角；照片按可用宽自动压窄（≥96），标签画在相框下方、超宽逐字截断加省略号；悬停抬 3px、投影更散更重、标签换强调色；3 个单测覆盖排布 / 空态 / 命中。
 - 绳形：`rope_y = ROPE_TOP(8) + 4·SAG(96)·t·(1-t)`，两端落在屏幕左上 / 右上角，正中下垂 96；卡片顶 = 绳在该 x 处 +18，夹子拉到 30 高跨在绳上，让绳从夹子中间穿过去；窗口高度随之升到 268。
 - 风：`Scene::wind: Option<f32>`。绳的抛物线控制点沿 x 漂 `sin(wind·0.9)·22`（约 7 秒一个来回），卡片当钟摆跟摆 `sin(phase)·0.9°`，每张相位错开 0.42；相位起于面板打开时刻，前 0.8 秒幅度渐入，避免出现就跳。
+- 滑出：`Panel::slide_from_top` 起点整窗在屏幕外（y = -h），用 `NSAnimationContext` + `animator` 的 `setFrame:` 以 0.7 s 缓动滑到贴顶；实测窗口 Y 从 -268 → 0 分 8 步走完，比之前 `setFrame:animate:` 的 0.2 s 明显慢。
 - 悬停与收起：非 key 窗口收不到 `CursorMoved`，改由主线程 `about_to_wait` 每 120 ms 用 `NSEvent::mouseLocation` 喂 `Panel::shelf_pointer`——光标在面板内就一直吹风（每帧 `request_redraw`），`y > 高 + 8` 立即 `close_panel()`；光标顶到屏幕上沿 2 pt（热边）且没有别的窗口时自动放下晾衣绳。
 - 间距：卡间 gap 26→44、倾角收敛到 ±1.8°，避免下垂后相邻卡与标签互相压字。
 - 窗口：`Panel::new_shelf` 走铺满主屏宽度的无边框透明窗（屏宽×268），`join_all_spaces` 让它跨全屏空间可见；先摆到屏幕顶端外侧，再 `setFrame:display:animate:` 滑到贴边居中。
