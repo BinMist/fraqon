@@ -1890,7 +1890,7 @@ impl App {
             .filter(|(_, entry)| entry.kind == crate::history::Kind::Image)
             .filter_map(|(index, entry)| {
                 // 卡片按 2× 像素画，128px 的列表缩略图会糊；这里按需重解一张高清的。
-                let thumb = crate::history::preview_image(&entry.bytes, 640.0)
+                let thumb = crate::history::preview_image(&entry.bytes, 1024.0)
                     .or_else(|| entry.thumb.clone())?;
                 let label = format!(
                     "{} · {}",

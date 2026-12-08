@@ -297,7 +297,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 item.image,
                 None,
                 Rect::from_xywh(tx, ty, tw, th),
-                skia_safe::SamplingOptions::from(skia_safe::FilterMode::Linear),
+                skia_safe::SamplingOptions::from(skia_safe::CubicResampler::mitchell()),
                 &Paint::default(),
             );
             canvas.restore();
