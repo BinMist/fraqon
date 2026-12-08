@@ -21,7 +21,7 @@ use skia_safe::{
 
 /// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
 pub const WINDOW_W: f32 = 800.0;
-pub const WINDOW_H: f32 = 556.0;
+pub const WINDOW_H: f32 = 660.0;
 
 /// 侧栏宽度。
 const SIDEBAR_W: f32 = 196.0;
@@ -444,12 +444,14 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
     match (tab, item) {
         (PrefsTab::Annotate, PrefsItem::Tool(_)) => ROW_H,
         // 按钮行留高一点，否则描边贴着卡片边显得挤。
-        (PrefsTab::Annotate, PrefsItem::ResetKeys) => 30.0,
-        (PrefsTab::Annotate, _) => 25.0,
+        (PrefsTab::Annotate, PrefsItem::ResetKeys) => 36.0,
+        // 25 pt 时十二行挤在一起、标签几乎贴着分隔线；32 pt 之后每行有呼吸。
+        (PrefsTab::Annotate, _) => 32.0,
         // 贴图页八行，按 42 挤一挤刚好落在卡片里；两行只读键帽与按钮再矮一点。
-        (PrefsTab::Pin, PrefsItem::PinKey(_)) => 40.0,
-        (PrefsTab::Pin, PrefsItem::ResetPin) => 30.0,
-        (PrefsTab::Pin, _) => 40.0,
+        // 键帽行带一句说明，比普通行再高一点，不然说明会贴到下一行标题。
+        (PrefsTab::Pin, PrefsItem::PinKey(_)) => 50.0,
+        (PrefsTab::Pin, PrefsItem::ResetPin) => 36.0,
+        (PrefsTab::Pin, _) => 44.0,
         _ => ROW_H,
     }
 }
@@ -528,7 +530,7 @@ pub fn layout(tab: PrefsTab) -> Layout {
                 // 可改的键帽只放一个数字，只读的要放下「Shift Cmd Z」。
                 let w = if editable { 40.0 } else { 74.0 };
                 (
-                    Rect::from_xywh(content_right - 16.0 - w, cy - 11.0, w, 22.0),
+                    Rect::from_xywh(content_right - 16.0 - w, cy - 13.0, w, 26.0),
                     content_right - 16.0 - w - 12.0,
                 )
             }
