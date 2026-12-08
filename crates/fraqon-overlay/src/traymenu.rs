@@ -33,13 +33,13 @@ pub const PANEL_W: f32 = 236.0;
 /// 面板外留给阴影的边距；窗口比面板大这么多。
 pub const OUTER: f32 = 0.0;
 
-const RADIUS: f32 = 12.0;
-const PAD_X: f32 = 14.0;
-const TOP_PAD: f32 = 8.0;
-const BOTTOM_PAD: f32 = 8.0;
-const ROW_H: f32 = 34.0;
+const RADIUS: f32 = 10.0;
+const PAD_X: f32 = 12.0;
+const TOP_PAD: f32 = 6.0;
+const BOTTOM_PAD: f32 = 6.0;
+const ROW_H: f32 = 26.0;
 /// 分组之间多出来的空隙（分隔线画在这段中间）。
-const SECTION_GAP: f32 = 14.0;
+const SECTION_GAP: f32 = 10.0;
 
 #[derive(Debug)]
 /// 一条菜单项。`id` 就是菜单动作的名字，和托盘事件对得上。
@@ -314,7 +314,7 @@ pub fn render(
             canvas,
             &entry.label,
             rect.left() + 8.0,
-            rect.top() + 22.0,
+            rect.top() + ROW_H * 0.5 + 4.5,
             13.0,
             theme.text_primary,
         );
@@ -329,7 +329,7 @@ pub fn render(
                 theme.text_secondary.g,
                 theme.text_secondary.b,
             ));
-            canvas.draw_str(hint, (rect.right() - 10.0 - width, rect.top() + 22.0), &font, &paint);
+            canvas.draw_str(hint, (rect.right() - 10.0 - width, rect.top() + ROW_H * 0.5 + 4.5), &font, &paint);
         }
     }
 
