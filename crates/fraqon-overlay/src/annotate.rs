@@ -164,21 +164,39 @@ fn button_width(button: ToolbarButton) -> f32 {
     }
 }
 
+/// 屏幕上沿的安全区：菜单栏 + 刘海。工具栏翻到选区上方时不能进这块，
+/// 否则会被刘海和菜单栏压住。
+pub const SAFE_TOP: f32 = 34.0;
+/// 屏幕下沿的安全区，给 Dock 留一点。
+pub const SAFE_BOTTOM: f32 = 16.0;
+
 /// 工具栏外框（物理像素）。
+///
+/// 三条优先级：选区下方 → 选区上方（且不进刘海/菜单栏）→ 贴屏幕底部。
+/// 最后一条是为了「上方也不安全」的极端情况（选区几乎顶到刘海又不高），
+/// 这时候宁可把工具栏放到屏幕最下面，也不能压在刘海下。
 pub fn toolbar_bar(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
     let width: f32 = PAD * 2.0
         + buttons().iter().map(|b| button_width(*b)).sum::<f32>()
         + GAP * (buttons().len() as f32 - 1.0);
     let height = BTN + PAD * 2.0;
-    // 优先放选区下方；下方挤不下就翻到上方，再不行贴屏幕底。
+    let bottom_limit = viewport_h - SAFE_BOTTOM;
     let below = selection.bottom() + 12.0;
-    let y = if below + height + 12.0 <= viewport_h {
+    let above = selection.top() - 12.0 - height;
+    let y = if below + height <= bottom_limit {
         below
+    } else if above >= SAFE_TOP {
+        above
     } else {
-        (selection.top() - 12.0 - height).max(12.0)
+        (bottom_limit - height).max(SAFE_TOP)
     };
     let x = (viewport_w - width) / 2.0;
-    Rect::from_xywh(x.max(8.0), y, width.min(viewport_w - 16.0).max(1.0), height)
+    Rect::from_xywh(
+        x.max(8.0),
+        y.max(SAFE_TOP),
+        width.min(viewport_w - 16.0).max(1.0),
+        height,
+    )
 }
 
 /// 命中测试：返回按钮与它自己的矩形。
@@ -1164,6 +1182,30 @@ mod tests {
 
     fn btn(center_x: f32, top: f32) -> Rect {
         Rect::from_xywh(center_x - 17.0, top, 34.0, 34.0)
+    }
+
+    #[test]
+    fn toolbar_prefers_below_the_selection() {
+        let sel = Rect::from_xywh(200.0, 120.0, 500.0, 300.0);
+        let bar = toolbar_bar(1512.0, 982.0, sel);
+        assert!(bar.top >= sel.bottom(), "默认贴在选区下方");
+    }
+
+    #[test]
+    fn toolbar_never_enters_the_notch_area() {
+        // 选区贴顶、又矮，下方挤不下：不能翻到 y=12 的菜单栏里
+        let sel = Rect::from_xywh(200.0, 36.0, 500.0, 200.0);
+        let bar = toolbar_bar(1512.0, 500.0, sel);
+        assert!(bar.top >= SAFE_TOP, "工具栏顶边不能进刘海，实际 {}", bar.top());
+        assert!(bar.bottom() <= 500.0 - SAFE_BOTTOM, "也不能超出屏幕底部");
+    }
+
+    #[test]
+    fn toolbar_stays_on_screen_when_the_selection_fills_it() {
+        let sel = Rect::from_xywh(0.0, 0.0, 1512.0, 982.0);
+        let bar = toolbar_bar(1512.0, 982.0, sel);
+        assert!(bar.top >= SAFE_TOP);
+        assert!(bar.bottom() <= 982.0 - SAFE_BOTTOM);
     }
 
     #[test]
