@@ -6,7 +6,7 @@
 
 use fraqon_ui::Theme;
 use skia_safe::{
-    AlphaType, Canvas, ColorType, ImageInfo, MaskFilter, Paint, PaintStyle, RRect, Rect,
+    AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, RRect, Rect,
 };
 
 use crate::annotate::ui_font;
@@ -14,7 +14,7 @@ use crate::annotate::ui_font;
 /// 面板宽度（逻辑点）。刚好放下最长的「截取光标下的窗口」加上提示。
 pub const PANEL_W: f32 = 236.0;
 /// 面板外留给阴影的边距；窗口比面板大这么多。
-pub const OUTER: f32 = 12.0;
+pub const OUTER: f32 = 0.0;
 
 const RADIUS: f32 = 12.0;
 const PAD_X: f32 = 14.0;
@@ -170,23 +170,7 @@ pub fn render(
     let panel = Rect::from_xywh(OUTER, OUTER, PANEL_W, panel_height(entries));
     let rrect = RRect::new_rect_xy(panel, RADIUS, RADIUS);
 
-    // 1. 阴影：往下一丁点、模糊 10，比系统菜单的投影更淡。
-    let mut shadow = Paint::default();
-    shadow.set_anti_alias(true);
-    shadow.set_color(skia_safe::Color::from_argb(if theme.background.r < 128 { 120 } else { 46 }, 0, 0, 0));
-    shadow.set_mask_filter(MaskFilter::blur(
-        skia_safe::BlurStyle::Normal,
-        10.0,
-        None,
-    ));
-    canvas.draw_rrect(
-        RRect::new_rect_xy(
-            Rect::from_xywh(OUTER, OUTER + 3.0, PANEL_W, panel.height()),
-            RADIUS,
-            RADIUS,
-        ),
-        &shadow,
-    );
+    // 不做投影：窗口本身透明、无边框，卡片直接铺满窗口，边缘干净。
 
     // 2. 面板底色 + 细边。
     let mut fill = Paint::default();

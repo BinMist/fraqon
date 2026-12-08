@@ -110,7 +110,7 @@ impl MenuWindow {
         // 卡片左边缘和图标左边缘对齐，往右展开（和参考图一致）。
         // 只有贴近屏幕右边时才整体往左挪，保证不出屏。
         let scale = self.scale;
-        let pad = 12.0 * scale; // OUTER：窗口里给投影留的透明边
+        let pad = f64::from(fraqon_overlay::traymenu::OUTER) * scale; // 窗口内边距（现在不做投影，为 0）
         let left = anchor.position.x;
         let mut x = left - pad;
         let mut y = anchor.position.y + anchor.size.height as f64 - pad + 8.0;
