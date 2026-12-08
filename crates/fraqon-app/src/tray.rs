@@ -55,9 +55,10 @@ pub(crate) fn build(
 /// 菜单栏图标直接用品牌单色 logo（07 号变体，纯黑 + alpha 的模板图）。
 ///
 /// 模板图由系统按菜单栏明暗自动反色，深浅两套主题都不用另准备。
-/// 高度按菜单栏 22 pt 的 @2x 取 44，宽度随原比例（51 px）。
+/// 资产是 **2x 位图**（32 × 28 px，图形本体 28 × 24 px），按 2 像素/点声明，
+/// 落地尺寸约 16 × 14 pt，和系统自带的菜单栏图标同重。
 fn glyph_icon() -> Result<Icon, String> {
-    const PNG: &[u8] = include_bytes!("../../../assets/tray-template.png");
+    const PNG: &[u8] = include_bytes!("../../../assets/tray-template@2x.png");
     let data = skia_safe::Data::new_copy(PNG);
     let image = skia_safe::Image::from_encoded(data).ok_or("托盘图标解不开")?;
     let (w, h) = (image.width(), image.height());
@@ -77,5 +78,7 @@ fn glyph_icon() -> Result<Icon, String> {
     ) {
         return Err("托盘图标读不出像素".into());
     }
-    Icon::from_rgba(rgba, w as u32, h as u32).map_err(|e| e.to_string())
+    // 这张图是 2x 位图：按 2 像素/点声明，AppKit 才会 1:1 贴到 Retina
+    // 物理像素上。按 1x 声明的话系统会把它整数放大两倍，笔画全糊。
+    Icon::from_rgba_with_scale(rgba, w as u32, h as u32, 2.0).map_err(|e| e.to_string())
 }

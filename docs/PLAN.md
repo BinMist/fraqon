@@ -806,7 +806,7 @@ enum Step {
 | 位置 | 用的变体 | 处理 |
 |---|---|---|
 | `Fraqon.app` 图标 | `06-icon-color-transparent` | 白底圆角方（radius = 1024 × 22.37%）+ 图标居中占 66% 宽，导出 1024² 再切 .iconset → `packaging/AppIcon.icns` |
-| 菜单栏托盘 | `07-icon-monochrome-transparent` | 裁到内容边界、缩到 18 px 高（≈9 pt @2x，外留透明边到 26 × 22）、统一涂纯黑保留 alpha，作模板图由系统自动反色 |
+| 菜单栏托盘 | `07-icon-monochrome-transparent` | 裁到内容边界、缩到 2x 位图 24 px 高（16 × 14 pt），按 2 像素/点声明、统一涂纯黑保留 alpha，作模板图由系统自动反色 |
 | 设置窗侧栏 | `10-horizontal-color-transparent`（浅色）/ 同源反白（深色） | 裁边、22 pt 高，首次绘制时解码并缓存；深色版把深蓝换成白色，青色 Q 保留 |
 
 **实现要点**
