@@ -8,12 +8,12 @@
 #[cfg(target_os = "macos")]
 mod drag;
 mod history;
-mod notes;
 #[cfg(target_os = "macos")]
 mod macos;
 mod market;
 #[cfg(target_os = "macos")]
 mod menu;
+mod notes;
 mod output;
 mod panels;
 mod pins;
@@ -24,6 +24,7 @@ mod present;
 mod search;
 mod snap;
 mod tray;
+mod updates;
 #[cfg(target_os = "macos")]
 mod vibrancy;
 #[cfg(target_os = "macos")]

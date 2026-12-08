@@ -14,8 +14,8 @@ use fraqon_overlay::recview;
 use fraqon_overlay::textview;
 use fraqon_ui::Theme;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Rect};
 use skia_safe::image::images;
+use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Rect};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -37,7 +37,9 @@ const TEXT_H: f64 = 420.0;
 
 pub(crate) enum Kind {
     Library,
-    Text { body: String },
+    Text {
+        body: String,
+    },
     /// 录屏后处理：一帧预览 + 裁剪框 + 压缩档。
     Record,
     /// 剪贴板历史列表。
@@ -54,6 +56,8 @@ pub(crate) enum Kind {
     Palette,
     /// 插件市场：远程索引里挑一个装。
     Market,
+    /// 首启权限引导：两行按钮，不走搜索框输入。
+    Guide,
 }
 
 /// 录屏后处理面板的状态。图片只在这里留一份像素。
@@ -97,6 +101,8 @@ pub(crate) enum Action {
     PaletteRun(usize),
     /// 插件市场：装第 n 个条目。
     MarketInstall(usize),
+    /// 权限引导：第 n 行（0 = 打开系统设置，1 = 重新检查）。
+    Guide(usize),
     /// 按当前裁剪框 + 压缩档导出。
     RecordSave {
         x: u32,
@@ -189,19 +195,29 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
-    pub(crate) fn new_library(event_loop: &ActiveEventLoop, items: Vec<(&Frame, String)>) -> Option<Self> {
+    pub(crate) fn new_library(
+        event_loop: &ActiveEventLoop,
+        items: Vec<(&Frame, String)>,
+    ) -> Option<Self> {
         let title = format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::PinLibTitle));
         let mut panel = Self::new(event_loop, &title, LIBRARY_W, LIBRARY_H, Kind::Library)?;
         panel.set_items(items);
         Some(panel)
     }
 
-    pub(crate) fn new_text(event_loop: &ActiveEventLoop, title: &str, body: String) -> Option<Self> {
+    pub(crate) fn new_text(
+        event_loop: &ActiveEventLoop,
+        title: &str,
+        body: String,
+    ) -> Option<Self> {
         Self::new(event_loop, title, TEXT_W, TEXT_H, Kind::Text { body })
     }
 
     /// 剪贴板历史窗。
-    pub(crate) fn new_clipboard(event_loop: &ActiveEventLoop, rows: Vec<clipview::Row>) -> Option<Self> {
+    pub(crate) fn new_clipboard(
+        event_loop: &ActiveEventLoop,
+        rows: Vec<clipview::Row>,
+    ) -> Option<Self> {
         let mut panel = Self::new(
             event_loop,
             &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ClipTitle)),
@@ -233,7 +249,9 @@ impl Panel {
         panel.shelf_meta = cards
             .iter()
             .map(|card| match card {
-                ShelfCard::Photo { index, bytes, png, .. } => (*index, bytes.clone(), *png),
+                ShelfCard::Photo {
+                    index, bytes, png, ..
+                } => (*index, bytes.clone(), *png),
                 ShelfCard::Note { index, .. } => (*index, Vec::new(), false),
                 ShelfCard::Manual { .. } | ShelfCard::Add => (0, Vec::new(), false),
             })
@@ -302,6 +320,35 @@ impl Panel {
         matches!(self.kind, Kind::NoteEdit)
     }
 
+    /// 权限引导窗：和搜索窗同一套列表，只放两行操作。
+    pub(crate) fn new_guide(
+        event_loop: &ActiveEventLoop,
+        rows: Vec<clipview::Row>,
+    ) -> Option<Self> {
+        let mut panel = Self::new_styled(
+            event_loop,
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::GuideTitle)),
+            f64::from(clipview::PANEL_W),
+            300.0,
+            Kind::Guide,
+            false,
+            true,
+        )?;
+        panel.center_top();
+        let _ = panel
+            .window
+            .request_inner_size(winit::dpi::LogicalSize::new(
+                f64::from(clipview::PANEL_W),
+                300.0,
+            ));
+        panel.center_top();
+        panel.clip_all = rows;
+        panel.apply_clip_filter();
+        focus(&panel.window);
+        panel.join_all_spaces();
+        Some(panel)
+    }
+
     /// 插件市场：和命令面板同一套列表，右侧显示版本 / 已装。
     pub(crate) fn new_market(
         event_loop: &ActiveEventLoop,
@@ -339,7 +386,10 @@ impl Panel {
     ) -> Option<Self> {
         let mut panel = Self::new_styled(
             event_loop,
-            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::PaletteTitle)),
+            &format!(
+                "Fraqon · {}",
+                fraqon_i18n::t(fraqon_i18n::Key::PaletteTitle)
+            ),
             f64::from(clipview::PANEL_W),
             f64::from(clipview::PANEL_H),
             Kind::Palette,
@@ -465,13 +515,7 @@ impl Panel {
         Some(panel)
     }
 
-    fn new(
-        event_loop: &ActiveEventLoop,
-        title: &str,
-        w: f64,
-        h: f64,
-        kind: Kind,
-    ) -> Option<Self> {
+    fn new(event_loop: &ActiveEventLoop, title: &str, w: f64, h: f64, kind: Kind) -> Option<Self> {
         Self::new_styled(event_loop, title, w, h, kind, true, true)
     }
 
@@ -608,7 +652,10 @@ impl Panel {
         // 晾衣绳铺满整个屏幕宽度，绳从最左挂到最右，但落在菜单栏下面。
         let (w, h) = (self.lw() as f64, self.lh() as f64);
         let target = NSRect::new(
-            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - inset - h),
+            NSPoint::new(
+                frame.origin.x,
+                frame.origin.y + frame.size.height - inset - h,
+            ),
             NSSize::new(frame.size.width, h),
         );
         // 从屏幕上方整块滑出来：起点完全在屏幕外，落点贴顶。
@@ -621,14 +668,14 @@ impl Panel {
         let window = ns_window.clone();
         let block = block2::RcBlock::new(
             move |ctx: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
-            let ctx = unsafe { ctx.as_ref() };
-            ctx.setDuration(SLIDE_SECONDS);
-            let animator: *mut objc2::runtime::AnyObject =
-                unsafe { objc2::msg_send![&*window, animator] };
-            unsafe {
-                let _: () = objc2::msg_send![animator, setFrame: target, display: true];
-            }
-        },
+                let ctx = unsafe { ctx.as_ref() };
+                ctx.setDuration(SLIDE_SECONDS);
+                let animator: *mut objc2::runtime::AnyObject =
+                    unsafe { objc2::msg_send![&*window, animator] };
+                unsafe {
+                    let _: () = objc2::msg_send![animator, setFrame: target, display: true];
+                }
+            },
         );
         objc2_app_kit::NSAnimationContext::runAnimationGroup(&block);
         // 窗口在屏幕外时不会收到 RedrawRequested，滑下来之后主动要一帧，
@@ -729,9 +776,18 @@ impl Panel {
                 let buffer = self.presenter.buffer_mut();
                 // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
                 let bytes = unsafe {
-                    std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), buffer.len() * 4)
+                    std::slice::from_raw_parts_mut(
+                        buffer.as_mut_ptr().cast::<u8>(),
+                        buffer.len() * 4,
+                    )
                 };
-                fraqon_overlay::noteedit::render(bytes, w as usize, h as usize, self.scale as f32, &scene);
+                fraqon_overlay::noteedit::render(
+                    bytes,
+                    w as usize,
+                    h as usize,
+                    self.scale as f32,
+                    &scene,
+                );
             }
             Kind::Clipboard => {
                 let scene = clipview::Scene {
@@ -744,20 +800,28 @@ impl Panel {
                     title: None,
                     clear: true,
                     empty: None,
+                    search: true,
+                    icons: true,
+                    placeholder: None,
+                    highlight: None,
                 };
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
-                let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll;
+                let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll)
+                    .max_scroll;
                 self.scroll = self.scroll.min(max);
             }
             Kind::Shelf => {
-                if self.shelf_drop.is_some_and(|at| at.elapsed().as_secs_f32() >= 0.9) {
+                if self
+                    .shelf_drop
+                    .is_some_and(|at| at.elapsed().as_secs_f32() >= 0.9)
+                {
                     // 掉完了就把它从绳上摘掉。
                     self.remove_shelf(0);
                     self.shelf_drop = None;
                 }
-                let drop = self.shelf_drop.map(|at| {
-                    (at.elapsed().as_secs_f32() / 0.9).min(1.0)
-                });
+                let drop = self
+                    .shelf_drop
+                    .map(|at| (at.elapsed().as_secs_f32() / 0.9).min(1.0));
                 let items: Vec<fraqon_overlay::shelfview::Item> = self
                     .shelf_cards
                     .iter()
@@ -769,7 +833,9 @@ impl Panel {
                             add: false,
                             label: label.clone(),
                         },
-                        ShelfCard::Note { text, label, link, .. } => fraqon_overlay::shelfview::Item {
+                        ShelfCard::Note {
+                            text, label, link, ..
+                        } => fraqon_overlay::shelfview::Item {
                             image: None,
                             text,
                             link: *link,
@@ -800,9 +866,7 @@ impl Panel {
                     // 目标样式没有说明文字：操作提示留在贴图库面板里，绳上只挂照片。
                     hint: "",
                     // 鼠标进来才开始晃，鼠标走了立刻停住，避免后台一直重绘。
-                    wind: self
-                        .shelf_in
-                        .then(|| self.opened.elapsed().as_secs_f32()),
+                    wind: self.shelf_in.then(|| self.opened.elapsed().as_secs_f32()),
                     card: self.shelf_card,
                     drop,
                 };
@@ -814,11 +878,20 @@ impl Panel {
                         buffer.len() * 4,
                     )
                 };
-                fraqon_overlay::shelfview::render(bytes, w as usize, h as usize, self.scale as f32, &scene);
-
+                fraqon_overlay::shelfview::render(
+                    bytes,
+                    w as usize,
+                    h as usize,
+                    self.scale as f32,
+                    &scene,
+                );
             }
-            Kind::Search | Kind::Palette | Kind::Market => {
+            Kind::Search | Kind::Palette | Kind::Market | Kind::Guide => {
                 let (title, empty) = match &self.kind {
+                    Kind::Guide => (
+                        fraqon_i18n::t(fraqon_i18n::Key::GuideTitle),
+                        fraqon_i18n::t(fraqon_i18n::Key::GuideEmpty),
+                    ),
                     Kind::Palette => (
                         fraqon_i18n::t(fraqon_i18n::Key::PaletteTitle),
                         fraqon_i18n::t(fraqon_i18n::Key::PaletteEmpty),
@@ -842,10 +915,17 @@ impl Panel {
                     title: Some(title),
                     clear: false,
                     empty: Some(empty),
+                    search: !matches!(&self.kind, Kind::Guide),
+                    icons: matches!(&self.kind, Kind::Palette | Kind::Market),
+                    placeholder: matches!(&self.kind, Kind::Search)
+                        .then(|| fraqon_i18n::t(fraqon_i18n::Key::SearchPlaceholder)),
+                    highlight: matches!(&self.kind, Kind::Search)
+                        .then_some(self.clip_query.as_str())
+                        .filter(|q| !q.trim().is_empty()),
                 };
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
-                let max =
-                    clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll;
+                let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll)
+                    .max_scroll;
                 self.scroll = self.scroll.min(max);
             }
             Kind::Exclude => {
@@ -942,7 +1022,9 @@ impl Panel {
                 self.note_text.push_str(&text);
                 self.window.request_redraw();
             }
-            WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_search() || self.is_palette() || self.is_market() => {
+            WindowEvent::Ime(winit::event::Ime::Commit(text))
+                if self.is_search() || self.is_palette() || self.is_market() =>
+            {
                 if !text.is_empty() {
                     self.clip_query.push_str(&text);
                     self.apply_clip_filter();
@@ -1035,7 +1117,9 @@ impl Panel {
                 match &event.logical_key {
                     Key::Named(winit::keyboard::NamedKey::Escape) => return Action::RecordSkip,
                     Key::Named(winit::keyboard::NamedKey::Enter) => return self.save_action(),
-                    Key::Character(text) if text.to_lowercase() == "w" && self.modifiers.super_key() => {
+                    Key::Character(text)
+                        if text.to_lowercase() == "w" && self.modifiers.super_key() =>
+                    {
                         return Action::RecordSkip;
                     }
                     _ => {}
@@ -1079,6 +1163,17 @@ impl Panel {
     }
 
     /// 当前面板是不是插件市场。
+    /// 搜索窗预填关键词（自动化截图用，也方便以后做「带词打开」）。
+    pub(crate) fn prefill_query(&mut self, query: &str) {
+        self.clip_query = query.to_owned();
+        self.apply_clip_filter();
+        self.hover = Some(0);
+    }
+
+    pub(crate) fn is_guide(&self) -> bool {
+        matches!(self.kind, Kind::Guide)
+    }
+
     pub(crate) fn is_market(&self) -> bool {
         matches!(self.kind, Kind::Market)
     }
@@ -1102,7 +1197,9 @@ impl Panel {
             .shelf_cards
             .iter()
             .map(|card| match card {
-                ShelfCard::Photo { index, bytes, png, .. } => (*index, bytes.clone(), *png),
+                ShelfCard::Photo {
+                    index, bytes, png, ..
+                } => (*index, bytes.clone(), *png),
                 ShelfCard::Note { index, .. } => (*index, Vec::new(), false),
                 ShelfCard::Manual { .. } | ShelfCard::Add => (0, Vec::new(), false),
             })
@@ -1193,8 +1290,21 @@ impl Panel {
     /// 按当前搜索词重算可见行。搜索只在文字和来源名上做，够用也不误导人。
     fn apply_clip_filter(&mut self) {
         let needle = self.clip_query.to_lowercase();
-        self.clip_rows = if needle.is_empty() {
+        let terms: Vec<String> = needle.split_whitespace().map(str::to_owned).collect();
+        self.clip_rows = if terms.is_empty() {
             self.clip_all.clone()
+        } else if matches!(self.kind, Kind::Search) {
+            // 搜索窗和索引查询同口径：空格分词，全部命中才算。
+            self.clip_all
+                .iter()
+                .filter(|row| {
+                    let text = row.text.to_lowercase();
+                    terms
+                        .iter()
+                        .all(|term| text.contains(term) || row.source.to_lowercase().contains(term))
+                })
+                .cloned()
+                .collect()
         } else {
             self.clip_all
                 .iter()
@@ -1214,7 +1324,6 @@ impl Panel {
     fn clip_index(&self, visible: usize) -> Option<usize> {
         self.clip_rows.get(visible).map(|row| row.index)
     }
-
 
     pub(crate) fn record_path(&self) -> Option<&std::path::Path> {
         self.record.as_ref().map(|r| r.path.as_path())
@@ -1250,15 +1359,16 @@ impl Panel {
             }
             Kind::Shelf => {
                 let layout = fraqon_overlay::shelfview::layout(
-            self.lw(),
-            self.lh(),
-            self.shelf_cards.len(),
-            self.shelf_card,
-        );
+                    self.lw(),
+                    self.lh(),
+                    self.shelf_cards.len(),
+                    self.shelf_card,
+                );
                 self.hover = fraqon_overlay::shelfview::hit(&layout, x, y);
             }
-            Kind::Search | Kind::Palette | Kind::Market | Kind::Clipboard => {
-                let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
+            Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Clipboard => {
+                let layout =
+                    clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 self.hover = match clipview::hit(&layout, x, y) {
                     Some(clipview::Hit::Row(index)) => Some(index),
                     _ => None,
@@ -1314,11 +1424,11 @@ impl Panel {
             }
             Kind::Shelf => {
                 let layout = fraqon_overlay::shelfview::layout(
-            self.lw(),
-            self.lh(),
-            self.shelf_cards.len(),
-            self.shelf_card,
-        );
+                    self.lw(),
+                    self.lh(),
+                    self.shelf_cards.len(),
+                    self.shelf_card,
+                );
                 if let Some(index) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
                     // 手写便签的叉号是真删除：绳上和 notes.json 里一起抹掉。
                     return match self.shelf_cards.get(index) {
@@ -1349,13 +1459,15 @@ impl Panel {
                     None => Action::None,
                 }
             }
-            Kind::Search | Kind::Palette | Kind::Market => {
-                let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
+            Kind::Search | Kind::Palette | Kind::Market | Kind::Guide => {
+                let layout =
+                    clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 if let Some(clipview::Hit::Row(index)) = clipview::hit(&layout, x, y) {
                     if let Some(row) = self.clip_rows.get(index) {
                         return match self.kind {
                             Kind::Palette => Action::PaletteRun(row.index),
                             Kind::Market => Action::MarketInstall(row.index),
+                            Kind::Guide => Action::Guide(row.index),
                             _ => Action::CopySearch(row.index as u64),
                         };
                     }
@@ -1363,7 +1475,8 @@ impl Panel {
                 Action::None
             }
             Kind::Clipboard => {
-                let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
+                let layout =
+                    clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 match clipview::hit(&layout, x, y) {
                     Some(clipview::Hit::Clear) => Action::ClearClips,
                     Some(clipview::Hit::Search) => Action::None,
@@ -1402,6 +1515,18 @@ impl Panel {
                 _ => {}
             }
             self.window.request_redraw();
+            return Action::None;
+        }
+        if self.is_guide() {
+            if matches!(key, Key::Named(winit::keyboard::NamedKey::Escape)) {
+                return Action::Close;
+            }
+            if matches!(key, Key::Named(winit::keyboard::NamedKey::Enter)) {
+                return self
+                    .clip_rows
+                    .first()
+                    .map_or(Action::None, |row| Action::Guide(row.index));
+            }
             return Action::None;
         }
         if self.is_search() || self.is_palette() || self.is_market() {
@@ -1461,18 +1586,28 @@ impl Panel {
                         self.redraw();
                         return Action::None;
                     }
-                    if let Some(index) = self.selected.or(self.hover).and_then(|v| self.clip_index(v)) {
+                    if let Some(index) = self
+                        .selected
+                        .or(self.hover)
+                        .and_then(|v| self.clip_index(v))
+                    {
                         return Action::DeleteClip(index);
                     }
                     return Action::None;
                 }
                 Key::Named(winit::keyboard::NamedKey::Delete) => {
-                    if let Some(index) = self.selected.or(self.hover).and_then(|v| self.clip_index(v)) {
+                    if let Some(index) = self
+                        .selected
+                        .or(self.hover)
+                        .and_then(|v| self.clip_index(v))
+                    {
                         return Action::DeleteClip(index);
                     }
                     return Action::None;
                 }
-                Key::Character(text) if !self.modifiers.super_key() && !self.modifiers.control_key() => {
+                Key::Character(text)
+                    if !self.modifiers.super_key() && !self.modifiers.control_key() =>
+                {
                     self.clip_query.push_str(text);
                     self.apply_clip_filter();
                     self.redraw();
@@ -1520,7 +1655,7 @@ impl Panel {
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
                         Kind::Record | Kind::Exclude | Kind::Shelf | Kind::NoteEdit => Action::None,
-                        Kind::Search | Kind::Palette | Kind::Market => self
+                        Kind::Search | Kind::Palette | Kind::Market | Kind::Guide => self
                             .clip_rows
                             .first()
                             .map_or(Action::None, |row| Action::CopySearch(row.index as u64)),
@@ -1551,7 +1686,8 @@ impl Panel {
             | Kind::NoteEdit
             | Kind::Search
             | Kind::Palette
-            | Kind::Market => None,
+            | Kind::Market
+            | Kind::Guide => None,
         }
     }
 
@@ -1642,8 +1778,7 @@ impl Drop for Panel {
 /// 把 PNG 落到缓存目录，返回路径。文件名带序号，Quick Look 的窗口标题好认。
 fn write_temp_png(png: &[u8], index: usize) -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
-    let dir = std::path::PathBuf::from(home)
-        .join("Library/Caches/Fraqon/preview");
+    let dir = std::path::PathBuf::from(home).join("Library/Caches/Fraqon/preview");
     std::fs::create_dir_all(&dir).ok()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1745,7 +1880,10 @@ fn place_top_full(window: &winit::window::Window, h: f64) {
     let inset = (frame.size.height - (visible.origin.y + visible.size.height)).max(0.0);
     ns_window.setFrame_display(
         NSRect::new(
-            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - inset - h),
+            NSPoint::new(
+                frame.origin.x,
+                frame.origin.y + frame.size.height - inset - h,
+            ),
             NSSize::new(frame.size.width, h),
         ),
         false,

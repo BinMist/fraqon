@@ -763,6 +763,10 @@ pub struct Settings {
     pub shelf_size: ShelfSize,
     /// 插件市场索引地址（HTTPS 或本地路径，联调可用 `FRAQON_MARKET` 覆盖）。
     pub market_url: String,
+    /// 更新检查地址（返回 `{version, url, notes}`，联调可用 `FRAQON_UPDATE` 覆盖）。
+    pub update_url: String,
+    /// 首启权限引导已经展示过，别每次启动都弹。
+    pub perm_hint_shown: bool,
 }
 
 impl Default for Settings {
@@ -811,6 +815,8 @@ impl Default for Settings {
             shelf_keep: 8,
             shelf_size: ShelfSize::Medium,
             market_url: "https://fraqon.app/plugins/index.json".to_owned(),
+            update_url: "https://fraqon.app/updates.json".to_owned(),
+            perm_hint_shown: false,
         }
     }
 }
@@ -1061,7 +1067,8 @@ mod tests {
     }
 
     #[test]
-    fn blank_save_dir_becomes_default() {        let settings = Settings {
+    fn blank_save_dir_becomes_default() {
+        let settings = Settings {
             save_dir: Some("   ".into()),
             ..Settings::default()
         };
@@ -1201,10 +1208,19 @@ mod tests {
     fn assigning_a_key_swaps_with_the_previous_holder() {
         assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, '4'), "4231567");
         // 改成自己已有的键，等于没改。
-        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, '1'), DEFAULT_TOOL_KEYS);
+        assert_eq!(
+            assign_tool_key(DEFAULT_TOOL_KEYS, 0, '1'),
+            DEFAULT_TOOL_KEYS
+        );
         // 越界下标与非法字符都不产生破坏。
-        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 9, '4'), DEFAULT_TOOL_KEYS);
-        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, 'x'), DEFAULT_TOOL_KEYS);
+        assert_eq!(
+            assign_tool_key(DEFAULT_TOOL_KEYS, 9, '4'),
+            DEFAULT_TOOL_KEYS
+        );
+        assert_eq!(
+            assign_tool_key(DEFAULT_TOOL_KEYS, 0, 'x'),
+            DEFAULT_TOOL_KEYS
+        );
 
         // 反复改键之后，仍然是 7 个互不相同的数字。
         let mut keys = DEFAULT_TOOL_KEYS.to_owned();

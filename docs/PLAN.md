@@ -1318,3 +1318,21 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 联调钩子：`FRAQON_AUTOMARKET=<ms>` 直开市场、`FRAQON_AUTOINSTALL=1` 建窗后装第一条（仅自检用）。
 - 验证：本地 `index.json` + `marketdemo.zip`，`FRAQON_MARKET=/tmp/fq/index.json` 启动 → 市场列出「市场示例 v0.2.0 · 未安装」→ 自动装成功落 `plugins/marketdemo`，日志「插件已安装」；再开显示「已安装」。截图 `/tmp/fq/market1.png`、`market2.png`。
 - 未做：市场页/`market_url` 的 UI 编辑、安装前确认页（权限/清单预览）、版本比较与回滚、真实索引托管内容。
+
+## §48 V1 发布收尾（进行中）
+
+- 更新检查：`updates.rs` 拉官网 `updates.json`（`{version,url,notes}`，`FRAQON_UPDATE` 可覆盖、`Settings.update_url` 默认为 `https://fraqon.app/updates.json`），按版本段比较，有新版本 notify + 打开下载页，否则提示已是最新；关于页「检查更新」按钮触发，全程后台线程。只提示不自动下载（ad-hoc 分发下不替用户换二进制）。
+- 首启权限引导：屏幕录制未授权且系统请求后仍拒绝时，建「权限引导」小窗（两行：打开系统设置 / 我已授权，重新检查）；`Settings.perm_hint_shown` 保证只弹一次，后续启动只写日志。窗口用 clipview，但隐藏搜索框与类型图标。
+- 崩溃日志：启动装 panic hook，写 `~/Library/Logs/Fraqon/crash-<时间戳>.log`（版本 / 系统 / 位置 / 信息 / backtrace），保留默认 hook。
+- 联调钩子：`FRAQON_AUTOUPDATE=<ms>`、`FRAQON_AUTOGUIDE=<ms>`、`FRAQON_AUTOSEARCH=<ms>`、`FRAQON_SEARCHQ=<词>`。
+- 验证：本地 `updates.json` 版本 0.1.0 → 日志「已是最新版本 0.1.0」；强制 panic 产出 crash log；引导窗截图 `/tmp/fq/guide2.png`；关于页 `/tmp/fq/about1.png`。
+- 未做：官网下载页、下载页与 updates.json 的真实托管、自动更新安装。
+
+## §49 搜索窗（⌥K）样式与热键开关
+
+- 列表行去掉「T」类型图标，纯文字左对齐（`Scene.icons=false`），正文多 28pt 宽度。
+- 命中词高亮：`Scene.highlight` 按空格分词，在原文上叠加强调色（不改布局、不改截断）。
+- 搜索占位词改「输入关键词，空格分词」（八语言 `SearchPlaceholder`）；面板筛选改为与索引同口径的 AND 分词，不再整串子串匹配。
+- 搜索窗打开即默认选中第一条（hover 态有浅底），回车直接写回剪贴板。
+- 热键改成开关：⌥K 开着再按收起；⌥P 对命令面板 / 插件市场同样开关，不重建窗。
+- 验证：`FRAQON_AUTOSEARCH=1500 FRAQON_SEARCHQ="截图 索引"` → 1 条命中、「截图」蓝色高亮，截图 `/tmp/fq/search5.png`；空查询占位词与引导窗无搜索框一并回归。

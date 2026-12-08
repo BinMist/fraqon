@@ -9,13 +9,12 @@
 
 use crate::annotate::{ToolbarButton, draw_button_glyph, ui_font};
 use fraqon_config::{
-    DefaultTool, MAX_CORNER, MAX_PIN_CORNER, MAX_QUALITY, MAX_SHADOW, MIN_PIN_ALPHA, MIN_QUALITY,
-    Lang, SaveFormat, Settings, ShadowColor, ThemeMode,
+    DefaultTool, Lang, MAX_CORNER, MAX_PIN_CORNER, MAX_QUALITY, MAX_SHADOW, MIN_PIN_ALPHA,
+    MIN_QUALITY, SaveFormat, Settings, ShadowColor, ThemeMode,
 };
 use fraqon_ui::{Color, Radius, Theme};
 use skia_safe::{
-    AlphaType, Canvas, ColorType, Image, ImageInfo, Paint, PaintStyle, RRect, Rect,
-    SamplingOptions,
+    AlphaType, Canvas, ColorType, Image, ImageInfo, Paint, PaintStyle, RRect, Rect, SamplingOptions,
 };
 
 /// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
@@ -69,7 +68,7 @@ impl PrefsTab {
     ];
 
     pub fn label(self) -> &'static str {
-        use fraqon_i18n::{t, Key};
+        use fraqon_i18n::{Key, t};
         match self {
             PrefsTab::General => t(Key::TabGeneral),
             PrefsTab::Capture => t(Key::TabCapture),
@@ -84,7 +83,7 @@ impl PrefsTab {
     }
 
     fn title(self) -> &'static str {
-        use fraqon_i18n::{t, Key};
+        use fraqon_i18n::{Key, t};
         match self {
             PrefsTab::General => t(Key::TitleGeneral),
             PrefsTab::Capture => t(Key::TitleCapture),
@@ -99,7 +98,7 @@ impl PrefsTab {
     }
 
     fn hint(self) -> &'static str {
-        use fraqon_i18n::{t, Key};
+        use fraqon_i18n::{Key, t};
         match self {
             PrefsTab::General => t(Key::HintGeneral),
             PrefsTab::Capture => t(Key::HintCapture),
@@ -171,6 +170,8 @@ pub enum PrefsItem {
     ResetPin,
     LinkSnipLite,
     LinkTendedero,
+    /// 检查更新（比官网清单的版本号，不自动下载）。
+    CheckUpdate,
     /// 记录复制的文字。
     ClipText,
     /// 记录复制的图片。
@@ -191,16 +192,22 @@ pub enum PrefsItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Toggle,
-    Segment { count: usize },
+    Segment {
+        count: usize,
+    },
     /// 下拉选择：控件里只显示当前值，点开是一张浮起的列表。
     /// 语言有八项，横着排八格挤得太满，所以改用下拉。
-    Select { count: usize },
+    Select {
+        count: usize,
+    },
     Button,
     Path,
     Slider,
     Link,
     /// 快捷键表里的一行：左边图标、右边键帽。`editable` 为假时只读。
-    KeyChip { editable: bool },
+    KeyChip {
+        editable: bool,
+    },
     /// 紧凑行里的按钮：右边一个描边小按钮，文案见 `row.label` 的补充。
     Action,
 }
@@ -246,7 +253,7 @@ struct RowSpec {
 /// 界面这边走 i18n 表，两者共用同一套叫法。
 fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
     use fraqon_config::HotkeySlot as S;
-    use fraqon_i18n::{t, Key};
+    use fraqon_i18n::{Key, t};
     match slot {
         S::Area => t(Key::TrayCapture),
         S::Window => t(Key::TrayWindow),
@@ -320,7 +327,9 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::AutoCollect,
                 label: fraqon_i18n::t(fraqon_i18n::Key::SetAutoCollect),
-                hint: Some(fraqon_i18n::tr("桌面与保存目录里新出现的图片自动进剪贴板历史")),
+                hint: Some(fraqon_i18n::tr(
+                    "桌面与保存目录里新出现的图片自动进剪贴板历史",
+                )),
                 kind: Toggle,
             },
             RowSpec {
@@ -350,31 +359,41 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::RecordSystemAudio,
                 label: fraqon_i18n::tr("录屏收录系统声音"),
-                hint: Some(fraqon_i18n::tr("把应用正在放的声音录进去；和麦克风可同时开")),
+                hint: Some(fraqon_i18n::tr(
+                    "把应用正在放的声音录进去；和麦克风可同时开",
+                )),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::RecordMic,
                 label: fraqon_i18n::tr("录屏收录麦克风"),
-                hint: Some(fraqon_i18n::tr("用系统默认输入设备录声音，适合边操作边讲解")),
+                hint: Some(fraqon_i18n::tr(
+                    "用系统默认输入设备录声音，适合边操作边讲解",
+                )),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::RecordFormat(0),
                 label: fraqon_i18n::tr("录屏格式"),
-                hint: Some(fraqon_i18n::tr("动图三种只留画面、体积小；MP4 / MOV 带音轨")),
+                hint: Some(fraqon_i18n::tr(
+                    "动图三种只留画面、体积小；MP4 / MOV 带音轨",
+                )),
                 kind: Select { count: 5 },
             },
             RowSpec {
                 item: PrefsItem::RecordFps(0),
                 label: fraqon_i18n::tr("录屏帧率"),
-                hint: Some(fraqon_i18n::tr("画面越流畅文件越大；动图（GIF / APNG / WebP）固定 12 fps")),
+                hint: Some(fraqon_i18n::tr(
+                    "画面越流畅文件越大；动图（GIF / APNG / WebP）固定 12 fps",
+                )),
                 kind: Select { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::RecordScale(0),
                 label: fraqon_i18n::tr("录屏尺寸"),
-                hint: Some(fraqon_i18n::tr("按选区物理像素缩放，缩一半体积约剩四分之一")),
+                hint: Some(fraqon_i18n::tr(
+                    "按选区物理像素缩放，缩一半体积约剩四分之一",
+                )),
                 kind: Select { count: 3 },
             },
             RowSpec {
@@ -589,9 +608,9 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Link,
             },
             RowSpec {
-                item: PrefsItem::Tab(PrefsTab::About),
-                label: fraqon_i18n::tr("版本"),
-                hint: None,
+                item: PrefsItem::CheckUpdate,
+                label: fraqon_i18n::tr("检查更新"),
+                hint: Some(fraqon_i18n::tr("比官网清单的版本号，有新版会提示下载页")),
                 kind: Button,
             },
             RowSpec {
@@ -1226,7 +1245,13 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         }
         RowKind::Select { count } => {
             let selected = segment_value(row.item, settings).min(count.saturating_sub(1));
-            draw_select(canvas, row, selected, theme, hovered || scene.open == Some(row.item));
+            draw_select(
+                canvas,
+                row,
+                selected,
+                theme,
+                hovered || scene.open == Some(row.item),
+            );
         }
         RowKind::Button => {
             // 版本/许可这类行是只读的：右侧画成纯文字，不做按钮外观。
@@ -1298,7 +1323,11 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             canvas.draw_round_rect(row.control, 6.0, 6.0, &paint);
             paint.set_style(PaintStyle::Stroke);
             paint.set_stroke_width(1.0);
-            paint.set_color(skia_color(if hovered { theme.accent } else { theme.border }));
+            paint.set_color(skia_color(if hovered {
+                theme.accent
+            } else {
+                theme.border
+            }));
             canvas.draw_round_rect(row.control, 6.0, 6.0, &paint);
             let label = match row.item {
                 PrefsItem::ClipExclude => fraqon_i18n::t(fraqon_i18n::Key::ClipPickShort),
@@ -1319,7 +1348,15 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         RowKind::KeyChip { editable } => {
             let capturing = scene.capturing == Some(row.item);
             let key = chip_text(row.item, settings);
-            draw_key_chip(canvas, row.control, &key, editable, capturing, hovered, theme);
+            draw_key_chip(
+                canvas,
+                row.control,
+                &key,
+                editable,
+                capturing,
+                hovered,
+                theme,
+            );
         }
         RowKind::Slider => {
             let value = slider_value(row.item, settings);
@@ -1503,7 +1540,6 @@ fn draw_toggle(canvas: &Canvas, rect: Rect, on: bool, hovered: bool, theme: Them
     canvas.draw_circle((cx, rect.top() + rect.height() / 2.0), d / 2.0, &paint);
 }
 
-
 /// 下拉控件里显示的值文案。目前只有语言与主题用到。
 fn select_label(item: PrefsItem, index: usize) -> &'static str {
     // 语言下拉显示语言自称（「日本語」「Français」），其它选项沿用分段控件那套文案。
@@ -1584,19 +1620,19 @@ fn draw_select_popup(canvas: &Canvas, layout: &Layout, open: PrefsItem, scene: &
     shadow.set_anti_alias(true);
     shadow.set_color(skia_safe::Color::from_argb(56, 0, 0, 0));
     canvas.draw_round_rect(
-        Rect::from_xywh(rect.left() + 1.0, rect.top() + 3.0, rect.width(), rect.height()),
+        Rect::from_xywh(
+            rect.left() + 1.0,
+            rect.top() + 3.0,
+            rect.width(),
+            rect.height(),
+        ),
         9.0,
         9.0,
         &shadow,
     );
     // 列表必须不透明：窗口开着材质时 surface 是半透明的，底下的行会透上来叠字。
     fill_rect(canvas, rect, scene.theme.surface.with_alpha(255), 8.0);
-    hairline_rect(
-        canvas,
-        rect,
-        scene.theme.border.with_alpha(200),
-        8.0,
-    );
+    hairline_rect(canvas, rect, scene.theme.border.with_alpha(200), 8.0);
     let selected = segment_value(row.item, scene.settings).min(count.saturating_sub(1));
     for index in 0..count {
         let cell = Rect::from_xywh(
@@ -1719,14 +1755,7 @@ fn draw_button(canvas: &Canvas, rect: Rect, label: &str, hovered: bool, theme: T
     text_center(canvas, label, rect, 12.0, false, theme.text_primary);
 }
 
-fn draw_slider(
-    canvas: &Canvas,
-    row: &Row,
-    value: u8,
-    suffix: &str,
-    theme: Theme,
-    hovered: bool,
-) {
+fn draw_slider(canvas: &Canvas, row: &Row, value: u8, suffix: &str, theme: Theme, hovered: bool) {
     let rect = row.control;
     let knob_x = slider_pos(row.item, rect, value);
     let cy = rect.top() + rect.height() / 2.0;
@@ -1782,7 +1811,6 @@ fn hairline_rect(canvas: &Canvas, rect: Rect, color: Color, radius: f32) {
     let rrect = RRect::new_rect_xy(rect, radius, radius);
     canvas.draw_rrect(rrect, &paint);
 }
-
 
 /// 键帽里显示的字。动作类的组合键固定，工具类的读偏好里的键位表。
 /// 侧栏顶部的品牌 logo（横向彩色版，透明底，22 pt 高）。
@@ -1873,7 +1901,12 @@ fn draw_key_chip(
     let ascent = font.metrics().1.ascent.abs();
     let baseline = rect.top() + (rect.height() + ascent) / 2.0 - 1.0;
     let paint = text_paint(theme.text_primary);
-    canvas.draw_str(&shown, (rect.right() - rect.width() / 2.0 - w / 2.0, baseline), &font, &paint);
+    canvas.draw_str(
+        &shown,
+        (rect.right() - rect.width() / 2.0 - w / 2.0, baseline),
+        &font,
+        &paint,
+    );
 }
 
 /// 按可用宽度收尾加省略号。英文标签比中文长得多，不这么做会被键帽压掉半截。
@@ -2009,7 +2042,10 @@ mod tests {
                 .iter()
                 .map(|row| row.row.bottom())
                 .fold(0.0_f32, f32::max);
-            assert!(layout.card.bottom() >= bottom, "{tab:?} 的卡片没包住最后一行");
+            assert!(
+                layout.card.bottom() >= bottom,
+                "{tab:?} 的卡片没包住最后一行"
+            );
         }
     }
 
@@ -2247,8 +2283,14 @@ mod tests {
             .find(|row| row.item == PrefsItem::Quality)
             .expect("输出页应该有质量行");
         let item = PrefsItem::Quality;
-        assert_eq!(slider_at(item, row.control, row.control.left()), MIN_QUALITY);
-        assert_eq!(slider_at(item, row.control, row.control.right()), MAX_QUALITY);
+        assert_eq!(
+            slider_at(item, row.control, row.control.left()),
+            MIN_QUALITY
+        );
+        assert_eq!(
+            slider_at(item, row.control, row.control.right()),
+            MAX_QUALITY
+        );
         assert_eq!(
             slider_at(item, row.control, row.control.left() - 40.0),
             MIN_QUALITY

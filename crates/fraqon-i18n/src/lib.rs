@@ -123,12 +123,17 @@ keys! {
     // —— 窗口标题 ——
     WinPrefs       => ["偏好设置", "Preferences", "環境設定", "偏好設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
     TrayShelf         => ["晾衣绳", "Clothesline", "物干しロープ", "晾衣繩", "빨래줄", "Corde à linge", "Wäscheleine", "Tendedero"],
+    GuideTitle        => ["权限引导", "Permissions", "権限ガイド", "權限引導", "권한 안내", "Autorisations", "Berechtigungen", "Permisos"],
+    GuideEmpty        => ["还没有屏幕录制权限", "Screen recording permission is missing", "画面収録の権限がありません", "還沒有螢幕錄製權限", "화면 기록 권한 없음", "Autorisation d'enregistrement manquante", "Bildschirmaufnahme fehlt", "Falta permiso de grabación"],
     MarketTitle       => ["插件市场", "Plugin market", "プラグインマーケット", "外掛市集", "플러그인 마켓", "Marché d'extensions", "Plugin-Markt", "Mercado de plugins"],
+    GuideOpenSettings => ["打开系统设置", "Open System Settings", "システム設定を開く", "開啟系統設定", "시스템 설정 열기", "Ouvrir Réglages Système", "Systemeinstellungen öffnen", "Abrir Ajustes del Sistema"],
+    GuideRecheck      => ["我已授权，重新检查", "I've granted it, re-check", "許可したので再確認", "已授權，重新檢查", "허용했으니 다시 확인", "Autorisé, revérifier", "Erteilt, erneut prüfen", "Ya lo autoricé, revisar"],
     MarketEmpty       => ["市场里还没有插件 · 索引地址可在配置里改", "No plugins in the market yet", "まだプラグインがありません", "市集裡還沒有外掛", "아직 플러그인 없음", "Aucune extension pour l'instant", "Noch keine Plugins im Markt", "Aún no hay plugins"],
     PaletteTitle      => ["命令面板", "Command palette", "コマンドパレット", "命令面板", "명령 팔레트", "Palette de commandes", "Befehlspalette", "Paleta de comandos"],
     PaletteEmpty      => ["没有匹配的命令 · 插件放在 ~/Library/Application Support/Fraqon/plugins", "No matching command · plugins live in ~/Library/Application Support/Fraqon/plugins", "一致するコマンドなし · プラグインは ~/Library/Application Support/Fraqon/plugins", "沒有相符的命令 · 外掛放在 ~/Library/Application Support/Fraqon/plugins", "일치하는 명령 없음 · 플러그인 경로 ~/Library/Application Support/Fraqon/plugins", "Aucune commande · extensions dans ~/Library/Application Support/Fraqon/plugins", "Kein Befehl · Plugins unter ~/Library/Application Support/Fraqon/plugins", "Sin comandos · plugins en ~/Library/Application Support/Fraqon/plugins"],
     TrayPalette       => ["命令面板", "Command palette", "コマンドパレット", "命令面板", "명령 팔레트", "Palette de commandes", "Befehlspalette", "Paleta de comandos"],
     SearchTitle       => ["搜索 · 截图里的字", "Search · text in captures", "検索 · キャプチャ内の文字", "搜尋 · 截圖裡的文字", "검색 · 캡처 속 글자", "Recherche · texte des captures", "Suche · Text in Aufnahmen", "Buscar · texto en capturas"],
+    SearchPlaceholder => ["输入关键词，空格分词", "Type keywords, space-separated", "キーワードを入力（空白区切り）", "輸入關鍵詞，空白分詞", "키워드 입력, 공백 구분", "Mots-clés séparés par des espaces", "Stichwörter, durch Leerzeichen getrennt", "Palabras clave separadas por espacios"],
     SearchEmpty       => ["还没有识别过文字 · OCR 一次就会进索引", "Nothing indexed yet — run OCR once", "まだ文字を認識していません · OCR すると索引に入ります", "還沒有辨識過文字 · OCR 一次就會進索引", "아직 인식한 텍스트 없음 · OCR 한 번이면 색인됩니다", "Aucun texte indexé — lancez un OCR", "Noch kein Text indexiert — einmal OCR ausführen", "Nada indexado — ejecuta un OCR"],
     TraySearch        => ["全局搜索", "Global search", "グローバル検索", "全域搜尋", "전체 검색", "Recherche globale", "Globale Suche", "Búsqueda global"],
     NewNote           => ["新建便签", "New note", "メモを追加", "新增便籤", "새 메모", "Nouveau mémo", "Neue Notiz", "Nueva nota"],
@@ -337,7 +342,6 @@ tr_rows! {
     "大" => ["Large", "大", "크게", "Grand", "Groß", "Grande"],
 }
 
-
 /// 把一行中文文案换成当前语言的写法。简繁中文原样返回。
 pub fn tr(zh: &'static str) -> &'static str {
     if matches!(lang(), Lang::Zh | Lang::ZhHant) {
@@ -357,7 +361,6 @@ pub fn tr(zh: &'static str) -> &'static str {
     };
     cols[index]
 }
-
 
 #[cfg(test)]
 mod tests {

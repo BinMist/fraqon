@@ -137,14 +137,26 @@ pub(crate) enum AppEvent {
     PaletteRun(usize),
     /// 自动化钩子：直接打开插件市场。
     OpenMarket,
+    /// 检查更新（About 页按钮）。
+    CheckUpdate,
+    /// 首启权限引导。
+    Guide,
+    /// 更新清单回来了。
+    UpdateChecked(Result<crate::updates::Release, String>),
     /// 插件市场：装第 n 个条目（回事件循环起线程）。
     MarketInstall(usize),
     /// 插件市场：索引拉回来了。
     MarketLoaded(Result<Vec<crate::market::Entry>, String>),
     /// 插件市场：某个插件装完了。
-    MarketInstalled { name: String, result: Result<String, String> },
+    MarketInstalled {
+        name: String,
+        result: Result<String, String>,
+    },
     /// 命令面板：插件子进程跑完了。
-    PluginDone { title: String, result: Result<String, String> },
+    PluginDone {
+        title: String,
+        result: Result<String, String>,
+    },
     /// 贴图缩放攒到一帧了，可以落地。
     PinZoom,
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
@@ -160,7 +172,10 @@ pub(crate) enum AppEvent {
     /// 长图拼好了。
     LongDone(Result<Frame, String>),
     /// OCR / 翻译出的文字，回主线程开结果窗。
-    TextResult { title: &'static str, body: String },
+    TextResult {
+        title: &'static str,
+        body: String,
+    },
     /// 自动化钩子：事件循环起来后回报托盘图标的真实矩形（起跑时 `rect()` 还是 0）。
     ProbeTray,
 }
@@ -173,12 +188,42 @@ pub(crate) fn run() {
         )
         .init();
 
+    install_crash_hook();
+
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .expect("event loop");
     let proxy = event_loop.create_proxy();
     let mut app = App::new(proxy);
     event_loop.run_app(&mut app).expect("run app");
+}
+
+/// 崩溃日志：每次 panic 写一份到 `~/Library/Logs/Fraqon/crash-<时间>.log`，
+/// 保留默认 hook（终端里仍能看到），再追加文件。V1 没有崩溃上报，这份文件
+/// 就是用户反馈问题时唯一能拿到的现场。
+fn install_crash_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let dir = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+            .join("Library/Logs/Fraqon");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("crash-{stamp}.log"));
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let body = format!(
+            "Fraqon {} / {} \n时间戳：{stamp}\n位置：{:?}\n信息：{info}\n\n{backtrace}\n",
+            crate::updates::current(),
+            std::env::consts::OS,
+            info.location(),
+        );
+        let _ = std::fs::write(&path, body);
+        default_hook(info);
+    }));
 }
 
 /// 幂等：把「一个快捷键组合」拆成平台层的修饰键 + 主键。
@@ -478,6 +523,15 @@ impl App {
                 tracing::error!(
                     "仍然没有屏幕录制权限：系统设置 → 隐私与安全性 → 屏幕与系统音频录制 → Fraqon"
                 );
+                if !self.settings.perm_hint_shown {
+                    self.settings.perm_hint_shown = true;
+                    self.persist();
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(900));
+                        let _ = proxy.send_event(AppEvent::Guide);
+                    });
+                }
             }
         }
 
@@ -564,6 +618,42 @@ impl App {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 let _ = proxy.send_event(AppEvent::ProbeTray);
+            });
+        }
+
+        // 自动化钩子：`FRAQON_AUTOSEARCH=<毫秒>` 直接开全局搜索（截图 / 联调用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTOSEARCH")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::Search);
+            });
+        }
+
+        // 自动化钩子：`FRAQON_AUTOGUIDE=<毫秒>` 直接开权限引导窗（截图用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTOGUIDE")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::Guide);
+            });
+        }
+
+        // 自动化钩子：`FRAQON_AUTOUPDATE=<毫秒>` 直接跑一次检查更新（联调 / 截图用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTOUPDATE")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::CheckUpdate);
             });
         }
 
@@ -894,11 +984,12 @@ impl App {
                 // 同样先把画面画进图层再显示，免得露出窗口自带的黑底。）
                 self.paint();
                 if let Some(window) = self.window.as_ref()
-                    && !window.is_visible().unwrap_or(false) {
-                        window.set_visible(true);
-                        focus_overlay(window);
-                        tracing::info!("窗口上屏 visible={:?}", window.is_visible());
-                    }
+                    && !window.is_visible().unwrap_or(false)
+                {
+                    window.set_visible(true);
+                    focus_overlay(window);
+                    tracing::info!("窗口上屏 visible={:?}", window.is_visible());
+                }
                 if self.settings.sound {
                     crate::output::play_capture_sound();
                 }
@@ -1361,10 +1452,7 @@ impl App {
             pieces.push(crop);
         }
         let width = pieces.iter().map(|f| f.size.width as usize).max()?;
-        let height = pieces
-            .iter()
-            .map(|f| f.size.height as usize)
-            .sum::<usize>()
+        let height = pieces.iter().map(|f| f.size.height as usize).sum::<usize>()
             + gap * pieces.len().saturating_sub(1);
         let mut canvas = vec![0u8; width * height * 4];
         let mut top = 0;
@@ -1477,7 +1565,11 @@ impl App {
         let options = self.pin_options();
         match crate::pins::PinWindow::new(event_loop, frame, origin, options) {
             Some(pin) => {
-                tracing::info!("长图预览 {w:.0}×{h:.0} pt @ ({:.0}, {:.0})", origin.x, origin.y);
+                tracing::info!(
+                    "长图预览 {w:.0}×{h:.0} pt @ ({:.0}, {:.0})",
+                    origin.x,
+                    origin.y
+                );
                 self.pins.push(pin);
                 self.pins_hidden = false;
             }
@@ -1574,7 +1666,11 @@ impl App {
             pin.window.set_visible(!hide);
         }
         self.pins_hidden = hide;
-        tracing::info!("贴图已{}（{} 张）", if hide { "隐藏" } else { "显示" }, self.pins.len());
+        tracing::info!(
+            "贴图已{}（{} 张）",
+            if hide { "隐藏" } else { "显示" },
+            self.pins.len()
+        );
     }
 
     /// OCR / 翻译：把成品编码成 PNG，丢给 Swift 小工具取字，再把文本塞进剪贴板。
@@ -1673,15 +1769,20 @@ impl App {
             command.arg("--out").arg(target);
             if let Some((x, y, w, h)) = region {
                 command
-                    .arg("--x").arg(format!("{:.1}", x))
-                    .arg("--y").arg(format!("{:.1}", y))
-                    .arg("--w").arg(format!("{:.1}", w.max(1.0)))
-                    .arg("--h").arg(format!("{:.1}", h.max(1.0)));
+                    .arg("--x")
+                    .arg(format!("{:.1}", x))
+                    .arg("--y")
+                    .arg(format!("{:.1}", y))
+                    .arg("--w")
+                    .arg(format!("{:.1}", w.max(1.0)))
+                    .arg("--h")
+                    .arg(format!("{:.1}", h.max(1.0)));
             }
             command.arg("--fps").arg(fps.to_string());
             command.arg("--scale").arg(scale.to_string());
             command
-                .arg("--system-audio").arg(if system_audio { "1" } else { "0" });
+                .arg("--system-audio")
+                .arg(if system_audio { "1" } else { "0" });
             command.arg("--mic").arg(if mic { "1" } else { "0" });
             let stop_file = std::path::PathBuf::from(format!("{}.stop", target.display()));
             let _ = std::fs::remove_file(&stop_file);
@@ -1783,7 +1884,10 @@ impl App {
         if !exited {
             let _ = recording.child.kill();
             let _ = recording.child.wait();
-            tracing::warn!("录屏 helper 超时未退出，已强杀：{}", recording.out.display());
+            tracing::warn!(
+                "录屏 helper 超时未退出，已强杀：{}",
+                recording.out.display()
+            );
         }
         if let Some(stop) = &recording.stop_file {
             let _ = std::fs::remove_file(stop);
@@ -1796,7 +1900,10 @@ impl App {
                 "--quality".to_owned(),
                 quality,
             ];
-            match run_tool("fraqon-anim", &args.iter().map(String::as_str).collect::<Vec<_>>()) {
+            match run_tool(
+                "fraqon-anim",
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ) {
                 Ok(text) => {
                     tracing::info!("动图转码完成：{} {}", recording.out.display(), text.trim());
                     let _ = std::fs::remove_file(&temp);
@@ -1834,7 +1941,8 @@ impl App {
             tracing::warn!("视频尺寸解析不了：{}", info.trim());
             return;
         };
-        let preview = std::env::temp_dir().join(format!("fraqon-preview-{}.png", std::process::id()));
+        let preview =
+            std::env::temp_dir().join(format!("fraqon-preview-{}.png", std::process::id()));
         let preview_s = preview.to_string_lossy().into_owned();
         if let Err(err) = run_tool(
             "fraqon-video",
@@ -1852,12 +1960,9 @@ impl App {
         };
         let _ = std::fs::remove_file(&preview);
         crate::prefs::set_activation_policy(true);
-        let Some(panel) = crate::panels::Panel::new_record(
-            event_loop,
-            path.to_path_buf(),
-            (w, h),
-            &png,
-        ) else {
+        let Some(panel) =
+            crate::panels::Panel::new_record(event_loop, path.to_path_buf(), (w, h), &png)
+        else {
             tracing::error!("录屏后处理窗建不出来");
             return;
         };
@@ -1867,7 +1972,12 @@ impl App {
 
     /// 按面板上的裁剪框 + 压缩档导出，成功后保留原文件。
     fn export_recording(&mut self, x: u32, y: u32, w: u32, h: u32, quality: usize) {
-        let Some(path) = self.panel.as_ref().and_then(|p| p.record_path()).map(|p| p.to_path_buf()) else {
+        let Some(path) = self
+            .panel
+            .as_ref()
+            .and_then(|p| p.record_path())
+            .map(|p| p.to_path_buf())
+        else {
             return;
         };
         let ext = path
@@ -1903,7 +2013,13 @@ impl App {
         match run_tool("fraqon-video", &borrowed) {
             Ok(text) => {
                 tracing::info!("录屏后处理完成：{} {}", out.display(), text.trim());
-                notify("Fraqon", &format!("已导出 {}", out.file_name().unwrap_or_default().to_string_lossy()));
+                notify(
+                    "Fraqon",
+                    &format!(
+                        "已导出 {}",
+                        out.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                );
                 crate::output::reveal_path(&out);
             }
             Err(err) => {
@@ -1932,10 +2048,7 @@ impl App {
         }
         let path = dir.join(format!("fraqon-{}.m4a", stamp()));
         match tool_path("fraqon-rec") {
-            Some(bin) => match std::process::Command::new(bin)
-                .arg(&path)
-                .spawn()
-            {
+            Some(bin) => match std::process::Command::new(bin).arg(&path).spawn() {
                 Ok(child) => {
                     notify("Fraqon", "开始录音，再按一次停止");
                     self.audio = Some(child);
@@ -1977,7 +2090,9 @@ impl App {
         // 绳上最多挂几张：按「每张至少 150px 宽 + 44px 间距」算，宁可少挂几张，
         // 也别把一整排压成细条——那样图会小到看不清。
         let width = crate::panels::screen_width();
-        let capacity = (((width - 52.0) + 44.0) / (150.0_f64 + 44.0)).floor().max(2.0) as usize;
+        let capacity = (((width - 52.0) + 44.0) / (150.0_f64 + 44.0))
+            .floor()
+            .max(2.0) as usize;
         // 手写便签最靠前（用户自己钉的优先级最高），然后照片，再是最近复制的文字，最后是「＋」。
         let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
         let manual = 2.min(capacity.saturating_sub(2));
@@ -1997,16 +2112,12 @@ impl App {
                 continue;
             }
             // 卡片按 2× 像素画，128px 的列表缩略图会糊；这里按需重解一张高清的。
-            let Some(thumb) = crate::history::preview_image(&entry.bytes, 1024.0)
-                .or_else(|| entry.thumb.clone())
+            let Some(thumb) =
+                crate::history::preview_image(&entry.bytes, 1024.0).or_else(|| entry.thumb.clone())
             else {
                 continue;
             };
-            let label = format!(
-                "{} · {}",
-                crate::history::when(entry.at),
-                entry.preview()
-            );
+            let label = format!("{} · {}", crate::history::when(entry.at), entry.preview());
             cards.push(crate::panels::ShelfCard::Photo {
                 image: thumb,
                 label,
@@ -2022,7 +2133,10 @@ impl App {
             if notes >= notes_max {
                 break;
             }
-            if !matches!(entry.kind, crate::history::Kind::Text | crate::history::Kind::Link) {
+            if !matches!(
+                entry.kind,
+                crate::history::Kind::Text | crate::history::Kind::Link
+            ) {
                 continue;
             }
             let text = entry.text.trim();
@@ -2058,9 +2172,13 @@ impl App {
         let width = crate::panels::screen_width();
         let size = self.settings.shelf_size;
         tracing::info!("晾衣绳：{} 张卡", cards.len());
-        let Some(panel) =
-            crate::panels::Panel::new_shelf(event_loop, cards, width, size.height(), size.card_width())
-        else {
+        let Some(panel) = crate::panels::Panel::new_shelf(
+            event_loop,
+            cards,
+            width,
+            size.height(),
+            size.card_width(),
+        ) else {
             tracing::error!("晾衣绳建不出来");
             return;
         };
@@ -2179,6 +2297,7 @@ impl App {
         match action {
             crate::panels::Action::None => {}
             crate::panels::Action::Close => self.close_panel(),
+            crate::panels::Action::Guide(index) => self.run_guide(index),
             crate::panels::Action::MarketInstall(index) => {
                 let _ = self.proxy.send_event(AppEvent::MarketInstall(index));
             }
@@ -2211,10 +2330,11 @@ impl App {
                 let _ = self.proxy.send_event(AppEvent::NewNote);
             }
             crate::panels::Action::SaveNote => {
-                let draft = self
-                    .panel
-                    .as_ref()
-                    .and_then(|panel| panel.is_note_edit().then(|| panel.note_draft().0.to_string()));
+                let draft = self.panel.as_ref().and_then(|panel| {
+                    panel
+                        .is_note_edit()
+                        .then(|| panel.note_draft().0.to_string())
+                });
                 let Some(text) = draft else {
                     return;
                 };
@@ -2237,7 +2357,11 @@ impl App {
                     }
                     None => {
                         let id = now as u64;
-                        self.notes.push(crate::notes::Note { id, text: text.clone(), at: now });
+                        self.notes.push(crate::notes::Note {
+                            id,
+                            text: text.clone(),
+                            at: now,
+                        });
                         id
                     }
                 };
@@ -2339,7 +2463,13 @@ impl App {
                 tracing::info!("跳过录屏后处理，保留原文件");
                 self.close_panel();
             }
-            crate::panels::Action::RecordSave { x, y, w, h, quality } => {
+            crate::panels::Action::RecordSave {
+                x,
+                y,
+                w,
+                h,
+                quality,
+            } => {
                 self.export_recording(x, y, w, h, quality);
             }
             crate::panels::Action::Delete(index) => {
@@ -2682,7 +2812,7 @@ impl ApplicationHandler<AppEvent> for App {
                     "· 行一\n· 行二\n· 行三\n· 行四\n· 行五\n· 行六\n",
                     "· 行七\n· 行八\n· 行九\n· 行十\n\n结束。"
                 )
-                    .to_owned(),
+                .to_owned(),
             );
         }
         if std::env::args().any(|arg| arg == "--record-area") {
@@ -2692,7 +2822,11 @@ impl ApplicationHandler<AppEvent> for App {
             self.pin_library(event_loop);
         }
         if std::env::args().any(|arg| arg == "--frame") {
-            self.begin_post(event_loop, CaptureMode::WindowUnderCursor, PostProcess::Shell);
+            self.begin_post(
+                event_loop,
+                CaptureMode::WindowUnderCursor,
+                PostProcess::Shell,
+            );
         }
         if std::env::args().any(|arg| arg == "--ocr") {
             self.begin_post(event_loop, CaptureMode::Area, PostProcess::Ocr);
@@ -2892,9 +3026,11 @@ impl ApplicationHandler<AppEvent> for App {
                 self.post = PostProcess::None;
                 self.schedule_capture_after(event_loop, CaptureMode::Full, 3);
             }
-            AppEvent::Menu(MenuAction::Frame) => {
-                self.begin_post(event_loop, CaptureMode::WindowUnderCursor, PostProcess::Shell)
-            }
+            AppEvent::Menu(MenuAction::Frame) => self.begin_post(
+                event_loop,
+                CaptureMode::WindowUnderCursor,
+                PostProcess::Shell,
+            ),
             AppEvent::Menu(MenuAction::Ocr) => {
                 self.begin_post(event_loop, CaptureMode::Area, PostProcess::Ocr)
             }
@@ -2919,6 +3055,9 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::NewNote) => self.open_note(event_loop),
             AppEvent::PaletteRun(index) => self.run_palette(event_loop, index),
             AppEvent::OpenMarket => self.open_market(event_loop),
+            AppEvent::CheckUpdate => self.check_update(),
+            AppEvent::Guide => self.show_guide(event_loop),
+            AppEvent::UpdateChecked(result) => self.show_update(result),
             AppEvent::MarketLoaded(result) => self.show_market(event_loop, result),
             AppEvent::MarketInstall(index) => self.install_market(index),
             AppEvent::MarketInstalled { name, result } => match result {
@@ -2943,10 +3082,28 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
             AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
             AppEvent::NewNote => self.open_note(event_loop),
-            AppEvent::Search => self.open_search(event_loop),
-            AppEvent::Palette => self.open_palette(event_loop),
+            // 弹窗热键都是开关：开着再按一次就收起，不重新建窗。
+            AppEvent::Search => {
+                if self.panel.as_ref().is_some_and(|panel| panel.is_search()) {
+                    self.close_panel();
+                } else {
+                    self.open_search(event_loop);
+                }
+            }
+            AppEvent::Palette => {
+                if self.panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.is_palette() || panel.is_market())
+                {
+                    self.close_panel();
+                } else {
+                    self.open_palette(event_loop);
+                }
+            }
             AppEvent::PluginDone { title, result } => match result {
-                Ok(out) if !out.is_empty() => self.open_text_panel(event_loop, "插件输出", format!("{title}\n\n{out}")),
+                Ok(out) if !out.is_empty() => {
+                    self.open_text_panel(event_loop, "插件输出", format!("{title}\n\n{out}"))
+                }
                 Ok(_) => tracing::info!("插件 {title} 没有输出"),
                 Err(err) => {
                     tracing::error!("插件 {title} 失败：{err}");
@@ -2983,13 +3140,14 @@ impl ApplicationHandler<AppEvent> for App {
         let now = Instant::now();
         // 真正该退 Accessory 了：所有窗口都关着，且已过缓冲期。
         if let Some(at) = self.downgrade_at
-            && now >= at {
-                self.downgrade_at = None;
-                if self.prefs.is_none() && self.panel.is_none() && self.menu.is_none() {
-                    tracing::debug!("激活策略：已退回 Accessory");
-                    crate::prefs::set_activation_policy(false);
-                }
+            && now >= at
+        {
+            self.downgrade_at = None;
+            if self.prefs.is_none() && self.panel.is_none() && self.menu.is_none() {
+                tracing::debug!("激活策略：已退回 Accessory");
+                crate::prefs::set_activation_policy(false);
             }
+        }
         if self.want_exclude_panel {
             self.want_exclude_panel = false;
             self.exclude_panel(event_loop);
@@ -3054,15 +3212,19 @@ impl ApplicationHandler<AppEvent> for App {
         }
         // 延时截图到点了就开工；没到点就让事件循环睡到那一刻。
         if let Some((due, mode)) = self.pending
-            && now >= due {
-                self.pending = None;
-                self.trigger_at = Some(now);
-                self.begin_capture(event_loop, mode);
-                return;
-            }
+            && now >= due
+        {
+            self.pending = None;
+            self.trigger_at = Some(now);
+            self.begin_capture(event_loop, mode);
+            return;
+        }
         // 空闲等待。主线程必须真正阻塞，macOS 主队列才能服务，
         // SCK 的完成回调才会来（轮询会把主队列饿死，实测直接超时）。
-        let mut deadline = self.clip_next.min(self.collect_next).min(self.shelf_edge_next);
+        let mut deadline = self
+            .clip_next
+            .min(self.collect_next)
+            .min(self.shelf_edge_next);
         if let Some((due, _)) = self.pending {
             deadline = deadline.min(due);
         }
@@ -3072,7 +3234,6 @@ impl ApplicationHandler<AppEvent> for App {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.tray = None;
         self.menu = None;
-        
     }
 }
 
@@ -3187,7 +3348,11 @@ impl App {
         }
         tracing::info!(
             "自动收录：{}（基线 {} 个文件）",
-            if self.settings.auto_collect { "开启" } else { "关闭" },
+            if self.settings.auto_collect {
+                "开启"
+            } else {
+                "关闭"
+            },
             self.collect_seen.len()
         );
     }
@@ -3237,7 +3402,10 @@ impl App {
             }
         }
         if added > 0 {
-            tracing::info!("自动收录：+{added} 张（共 {} 条）", self.history.entries.len());
+            tracing::info!(
+                "自动收录：+{added} 张（共 {} 条）",
+                self.history.entries.len()
+            );
             self.refresh_clip_panel();
         }
     }
@@ -3290,12 +3458,20 @@ impl App {
         self.plugins = crate::plugins::scan();
         let mut entries: Vec<PaletteEntry> = Vec::new();
         let mut push = |title: &str, run: PaletteRun, source: &'static str| {
-            entries.push(PaletteEntry { title: title.to_owned(), source, run });
+            entries.push(PaletteEntry {
+                title: title.to_owned(),
+                source,
+                run,
+            });
         };
         push("截图", PaletteRun::Builtin(M::Capture), "Fraqon");
         push("截取窗口", PaletteRun::Builtin(M::CaptureWindow), "Fraqon");
         push("预设区域", PaletteRun::Builtin(M::CapturePreset), "Fraqon");
-        push("重复上次区域", PaletteRun::Builtin(M::CaptureLast), "Fraqon");
+        push(
+            "重复上次区域",
+            PaletteRun::Builtin(M::CaptureLast),
+            "Fraqon",
+        );
         push("滚动长截图", PaletteRun::Builtin(M::CaptureLong), "Fraqon");
         push("多窗口截图", PaletteRun::Builtin(M::CaptureMulti), "Fraqon");
         push("贴图剪贴板", PaletteRun::Builtin(M::PinClipboard), "Fraqon");
@@ -3331,7 +3507,11 @@ impl App {
                 source: entry.source.to_owned(),
             })
             .collect();
-        tracing::info!("命令面板：{} 条（插件 {} 个）", rows.len(), self.plugins.len());
+        tracing::info!(
+            "命令面板：{} 条（插件 {} 个）",
+            rows.len(),
+            self.plugins.len()
+        );
         match crate::panels::Panel::new_palette(event_loop, rows) {
             Some(panel) => {
                 panel.window.focus_window();
@@ -3376,6 +3556,104 @@ impl App {
     }
 
     /// 全局搜索：把 OCR 索引摊成一行一条，交给搜索窗过滤。
+    /// 首启权限引导窗：只在「没权限 + 没提示过」时出现。
+    fn show_guide(&mut self, event_loop: &ActiveEventLoop) {
+        use fraqon_overlay::clipview;
+        let rows = vec![
+            clipview::Row {
+                text: fraqon_i18n::t(fraqon_i18n::Key::GuideOpenSettings).to_owned(),
+                when: String::new(),
+                kind: clipview::Kind::Text,
+                thumb: None,
+                index: 0,
+                source: String::new(),
+            },
+            clipview::Row {
+                text: fraqon_i18n::t(fraqon_i18n::Key::GuideRecheck).to_owned(),
+                when: String::new(),
+                kind: clipview::Kind::Text,
+                thumb: None,
+                index: 1,
+                source: String::new(),
+            },
+        ];
+        match crate::panels::Panel::new_guide(event_loop, rows) {
+            Some(panel) => {
+                panel.window.focus_window();
+                self.show_panel(panel);
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            None => tracing::error!("权限引导窗建不出来"),
+        }
+    }
+
+    /// 引导窗的两行：0 跳系统设置，1 重新查权限。
+    fn run_guide(&mut self, index: usize) {
+        match index {
+            0 => {
+                crate::output::open_url(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                );
+            }
+            _ => {
+                use fraqon_platform::{Permission, PermissionState, SystemIntegration};
+                let system = fraqon_platform::MacSystem::new();
+                if system.permission_state(Permission::ScreenRecording) == PermissionState::Granted
+                {
+                    notify("Fraqon", "屏幕录制权限已就绪");
+                    self.close_panel();
+                } else {
+                    notify("Fraqon", "还是没有权限：设置里勾上 Fraqon 后要退出重开");
+                }
+            }
+        }
+    }
+
+    /// 检查更新：线程里拉清单，回事件循环再比版本（网络慢不冻设置窗）。
+    fn check_update(&mut self) {
+        let url = crate::updates::index_url(&self.settings.update_url);
+        tracing::info!("检查更新：拉清单 {url}");
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = crate::updates::fetch(&url);
+            let _ = proxy.send_event(AppEvent::UpdateChecked(result));
+        });
+    }
+
+    /// 清单回来了：比版本，有新版本就开下载页。
+    fn show_update(&mut self, result: Result<crate::updates::Release, String>) {
+        match result {
+            Ok(release) => {
+                if crate::updates::is_newer(&release.version, crate::updates::current()) {
+                    tracing::info!("发现新版本 {}", release.version);
+                    notify(
+                        "Fraqon",
+                        &format!("发现新版本 {}，已打开下载页", release.version),
+                    );
+                    let url = if release.url.is_empty() {
+                        "https://fraqon.app/download"
+                    } else {
+                        release.url.as_str()
+                    };
+                    crate::output::open_url(url);
+                } else {
+                    tracing::info!("已是最新版本 {}", crate::updates::current());
+                    notify(
+                        "Fraqon",
+                        &format!("已是最新版本 {}", crate::updates::current()),
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::error!("检查更新失败：{err}");
+                notify("Fraqon", &format!("检查更新失败：{err}"));
+            }
+        }
+    }
+
     /// 装一个市场条目：下载 + 校验 + 解包都在线程里，回来再通知。
     fn install_market(&mut self, index: usize) {
         let Some(entry) = self.market.get(index).cloned() else {
@@ -3479,7 +3757,11 @@ impl App {
             .collect();
         tracing::info!("全局搜索：索引 {} 条", rows.len());
         match crate::panels::Panel::new_search(event_loop, rows) {
-            Some(panel) => {
+            Some(mut panel) => {
+                if let Ok(query) = std::env::var("FRAQON_SEARCHQ") {
+                    panel.prefill_query(&query);
+                }
+                panel.hover = Some(0);
                 panel.window.focus_window();
                 self.show_panel(panel);
                 let theme = self.panel_theme();
@@ -3554,7 +3836,11 @@ impl App {
         let results = register_all_hotkeys(&system, &next);
         if results.iter().all(Result::is_ok) {
             self.settings.hotkeys = next;
-            tracing::info!("快捷键已改：{} {}", slot.label(), slot.get(&self.settings.hotkeys).label());
+            tracing::info!(
+                "快捷键已改：{} {}",
+                slot.label(),
+                slot.get(&self.settings.hotkeys).label()
+            );
             self.persist();
         } else {
             tracing::error!("新快捷键有注册失败的，整体回退");
@@ -3577,10 +3863,14 @@ impl App {
             return;
         }
         let (pw, ph) = fraqon_config::preset_dims(self.settings.preset_size);
-        let entries = fraqon_overlay::traymenu::entries((pw as u16, ph as u16), &self.settings.hotkeys);
-        let Some(mut menu) =
-            crate::menu::MenuWindow::new(event_loop, entries, self.panel_theme(), self.settings.material)
-        else {
+        let entries =
+            fraqon_overlay::traymenu::entries((pw as u16, ph as u16), &self.settings.hotkeys);
+        let Some(mut menu) = crate::menu::MenuWindow::new(
+            event_loop,
+            entries,
+            self.panel_theme(),
+            self.settings.material,
+        ) else {
             tracing::error!("下拉面板创建失败");
             return;
         };
@@ -3592,19 +3882,16 @@ impl App {
         menu.show();
         tracing::info!("下拉面板已展开：anchor={anchor:?}");
         self.menu = Some(menu);
-        
     }
 
     fn close_menu(&mut self) {
         if self.menu.take().is_some() {
             tracing::debug!("下拉面板收起");
-            
+
             // 不立刻退回 Accessory：紧接着可能要开设置窗/面板，一退一升之间
             // 新窗会卡在「已建但不上屏」，表现就是第一次点不开、第二次才出来。
             if self.prefs.is_none() && self.panel.is_none() {
-                self.downgrade_at = Some(
-                    Instant::now() + std::time::Duration::from_millis(400),
-                );
+                self.downgrade_at = Some(Instant::now() + std::time::Duration::from_millis(400));
                 tracing::debug!("激活策略：延后 400ms 再评估是否退回 Accessory");
             }
         }
@@ -3742,9 +4029,12 @@ impl App {
                         (cursor.x / prefs.window.scale_factor()) as f32,
                         (cursor.y / prefs.window.scale_factor()) as f32,
                     );
-                    if let Some(index) =
-                        fraqon_overlay::prefs::select_option_hit(&fraqon_overlay::prefs::layout(prefs.tab), open, x, y)
-                    {
+                    if let Some(index) = fraqon_overlay::prefs::select_option_hit(
+                        &fraqon_overlay::prefs::layout(prefs.tab),
+                        open,
+                        x,
+                        y,
+                    ) {
                         let item = fraqon_overlay::prefs::with_index(open, index);
                         prefs.open_select = None;
                         self.apply_prefs_item(&mut prefs, item);
@@ -4083,6 +4373,9 @@ impl App {
             I::LinkTendedero => {
                 crate::output::open_url("https://github.com/alejandroBUJAN/tendedero");
             }
+            I::CheckUpdate => {
+                let _ = self.proxy.send_event(AppEvent::CheckUpdate);
+            }
         }
         self.persist();
     }
@@ -4131,7 +4424,9 @@ fn running_apps() -> Vec<(String, String)> {
         .runningApplications()
         .iter()
         .filter_map(|app| {
-            if !app.activationPolicy().eq(&objc2_app_kit::NSApplicationActivationPolicy::Regular)
+            if !app
+                .activationPolicy()
+                .eq(&objc2_app_kit::NSApplicationActivationPolicy::Regular)
             {
                 return None;
             }
@@ -4199,7 +4494,9 @@ fn copy_text(text: &str) -> Result<(), String> {
         .spawn()
         .map_err(|err| err.to_string())?;
     if let Some(stdin) = child.stdin.as_mut() {
-        stdin.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|err| err.to_string())?;
     }
     child.wait().map_err(|err| err.to_string())?;
     Ok(())
@@ -4379,7 +4676,15 @@ fn physical_char(key: &winit::keyboard::PhysicalKey) -> Option<char> {
 /// 数字键 → 工具栏按钮。键位表来自偏好，改键后这里自动跟着变。
 fn tool_button_for_key(keys: &str, ch: &str) -> Option<fraqon_overlay::ToolbarButton> {
     use fraqon_overlay::ToolbarButton as B;
-    let order = [B::Rect, B::Arrow, B::Text, B::Ellipse, B::Pen, B::Highlight, B::Mosaic];
+    let order = [
+        B::Rect,
+        B::Arrow,
+        B::Text,
+        B::Ellipse,
+        B::Pen,
+        B::Highlight,
+        B::Mosaic,
+    ];
     let mut chars = ch.chars();
     let first = chars.next()?;
     if chars.next().is_some() {
@@ -4444,12 +4749,7 @@ fn capture_once(
 ///
 /// winit 的 `WindowLevel` 最高只到 `NSFloatingWindowLevel`（3），够不到菜单栏
 /// （25）。普通窗口会被系统压到菜单栏下方，截到的帧整体下沉 32 pt。
-fn cover_screen(
-    window: &Window,
-    size: PhysicalSize<u32>,
-    scale: f64,
-    origin: (f64, f64),
-) {
+fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64, origin: (f64, f64)) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSScreen, NSStatusWindowLevel, NSWindowCollectionBehavior};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -4617,8 +4917,7 @@ fn run_long(
                     },
                 }
                 if let Some(stitch) = stitcher.as_ref()
-                    && stitch.height()
-                        >= fraqon_core::scroll::max_rows(stitch.width())
+                    && stitch.height() >= fraqon_core::scroll::max_rows(stitch.width())
                 {
                     tracing::info!("长度到上限了（{} 行），收工", stitch.height());
                     break;
@@ -4652,18 +4951,16 @@ fn run_long(
 /// 在指定点合成一次滚轮事件。用像素单位，滚动条位置没变的话也能感知到。
 fn scroll_at(at: Point<fraqon_core::Global>, pixels: i32) {
     use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGScrollEventUnit};
-    let Some(event) = CGEvent::new_scroll_wheel_event2(
-        None,
-        CGScrollEventUnit::Pixel,
-        1,
-        pixels,
-        0,
-        0,
-    ) else {
+    let Some(event) =
+        CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, pixels, 0, 0)
+    else {
         tracing::warn!("合成滚轮事件失败，长截图可能滚不动");
         return;
     };
-    CGEvent::set_location(Some(&event), objc2_core_foundation::CGPoint::new(at.x, at.y));
+    CGEvent::set_location(
+        Some(&event),
+        objc2_core_foundation::CGPoint::new(at.x, at.y),
+    );
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
 }
 
@@ -4781,12 +5078,14 @@ mod tests {
         assert!(plain.is_none());
 
         // Esc 是退出录制。
-        assert!(recorded_combo(
-            &Key::Named(NamedKey::Escape),
-            Some(&PhysicalKey::Code(KeyCode::Escape)),
-            ModifiersState::ALT,
-        )
-        .is_none());
+        assert!(
+            recorded_combo(
+                &Key::Named(NamedKey::Escape),
+                Some(&PhysicalKey::Code(KeyCode::Escape)),
+                ModifiersState::ALT,
+            )
+            .is_none()
+        );
 
         // F 键可以单独用。
         let f8 = recorded_combo(

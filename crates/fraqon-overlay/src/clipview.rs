@@ -2,10 +2,10 @@
 //!
 //! 只画不建窗；列表数据由 app 层从 `history` 里取出来，转成 [`Row`]。
 
-use skia_safe::{Canvas, ImageInfo, Paint, Rect, RRect};
+use skia_safe::{Canvas, ImageInfo, Paint, RRect, Rect};
 
+use fraqon_i18n::{self as i18n, Key, t};
 use fraqon_ui::{Color, Theme};
-use fraqon_i18n::{self as i18n, t, Key};
 
 use crate::annotate::ui_font;
 
@@ -109,6 +109,14 @@ pub struct Scene<'a> {
     pub clear: bool,
     /// 空列表时的那句话；`None` 用剪贴板的默认文案。
     pub empty: Option<&'a str>,
+    /// 画不画搜索框（权限引导这种按钮列表不画）。
+    pub search: bool,
+    /// 画不画左侧类型图标（纯文字按钮列表不画）。
+    pub icons: bool,
+    /// 搜索框占位词；`None` 用默认的「搜索」。
+    pub placeholder: Option<&'a str>,
+    /// 需要高亮的关键词（空格分词），`None` 不画。
+    pub highlight: Option<&'a str>,
 }
 
 pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
@@ -167,55 +175,53 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     canvas.draw_line((PAD, HEADER), (lw - PAD, HEADER), &paint);
 
     // 搜索框：左边放大镜，空着时显示占位词。
-    stroke_round(canvas, layout.search, 6.0, scene.theme.border, 1.0);
-    {
-        let cx = layout.search.left() + 12.0;
-        let cy = layout.search.top() + layout.search.height() / 2.0 - 1.0;
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(skia_safe::PaintStyle::Stroke);
-        paint.set_stroke_width(1.3);
-        paint.set_color(skia_color(scene.theme.text_secondary));
-        canvas.draw_circle((cx, cy), 4.4, &paint);
-        canvas.draw_line(
-            (cx + 3.2, cy + 3.2),
-            (cx + 6.4, cy + 6.4),
-            &paint,
-        );
-    }
-    let field_x = layout.search.left() + 25.0;
-    if scene.query.is_empty() {
-        text_at(
-            canvas,
-            t(Key::ClipSearch),
-            field_x,
-            layout.search.top() + layout.search.height() / 2.0 + 4.5,
-            12.0,
-            scene.theme.text_secondary,
-        );
-    } else {
-        let room = layout.search.width() - 34.0;
-        let font = ui_font(12.0, false);
-        let mut shown = scene.query.to_owned();
-        if font.measure_str(&shown, None).0 > room {
-            let mut cut = shown.chars().count();
-            while cut > 1 {
-                cut -= 1;
-                let candidate: String = shown.chars().take(cut).collect::<String>() + "…";
-                if font.measure_str(&candidate, None).0 <= room {
-                    shown = candidate;
-                    break;
+    if scene.search {
+        stroke_round(canvas, layout.search, 6.0, scene.theme.border, 1.0);
+        {
+            let cx = layout.search.left() + 12.0;
+            let cy = layout.search.top() + layout.search.height() / 2.0 - 1.0;
+            let mut paint = Paint::default();
+            paint.set_anti_alias(true);
+            paint.set_style(skia_safe::PaintStyle::Stroke);
+            paint.set_stroke_width(1.3);
+            paint.set_color(skia_color(scene.theme.text_secondary));
+            canvas.draw_circle((cx, cy), 4.4, &paint);
+            canvas.draw_line((cx + 3.2, cy + 3.2), (cx + 6.4, cy + 6.4), &paint);
+        }
+        let field_x = layout.search.left() + 25.0;
+        if scene.query.is_empty() {
+            text_at(
+                canvas,
+                t(Key::ClipSearch),
+                field_x,
+                layout.search.top() + layout.search.height() / 2.0 + 4.5,
+                12.0,
+                scene.theme.text_secondary,
+            );
+        } else {
+            let room = layout.search.width() - 34.0;
+            let font = ui_font(12.0, false);
+            let mut shown = scene.query.to_owned();
+            if font.measure_str(&shown, None).0 > room {
+                let mut cut = shown.chars().count();
+                while cut > 1 {
+                    cut -= 1;
+                    let candidate: String = shown.chars().take(cut).collect::<String>() + "…";
+                    if font.measure_str(&candidate, None).0 <= room {
+                        shown = candidate;
+                        break;
+                    }
                 }
             }
+            text_at(
+                canvas,
+                &shown,
+                field_x,
+                layout.search.top() + layout.search.height() / 2.0 + 4.5,
+                12.0,
+                scene.theme.text_primary,
+            );
         }
-        text_at(
-            canvas,
-            &shown,
-            field_x,
-            layout.search.top() + layout.search.height() / 2.0 + 4.5,
-            12.0,
-            scene.theme.text_primary,
-        );
     }
 
     if scene.clear {
@@ -288,7 +294,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
                 );
                 canvas.restore();
             }
-        } else {
+        } else if scene.icons {
             // 文字行：一个 T 就够了，别再加底色方块。
             let (glyph, size) = match row.kind {
                 Kind::Image => ("图", 12.0),
@@ -313,7 +319,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             ui_font(11.0, false).measure_str(&row.source, None).0 + 12.0
         };
         // 正文让出右侧「来源 · 时间」的位置，超了就用省略号收尾。
-        let text_left = rect.left() + 44.0;
+        let text_left = rect.left() + if scene.icons { 44.0 } else { 16.0 };
         let room = (rect.right() - 8.0 - ww - source_w - 10.0 - text_left).max(24.0);
         let font = ui_font(13.0, false);
         let mut label = row.text.clone();
@@ -336,6 +342,37 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             13.0,
             scene.theme.text_primary,
         );
+        // 命中词用强调色再描一遍，叠在原文上，不改布局。
+        if let Some(query) = scene.highlight {
+            let font = ui_font(13.0, false);
+            let lower = label.to_lowercase();
+            for term in query.split_whitespace() {
+                let term = term.to_lowercase();
+                if term.is_empty() {
+                    continue;
+                }
+                let mut from = 0;
+                while let Some(at) = lower[from..].find(&term) {
+                    let start = from + at;
+                    let end = start + term.chars().count();
+                    let prefix: String = label.chars().take(start).collect();
+                    let frag: String = label.chars().skip(start).take(end - start).collect();
+                    let x = text_left + font.measure_str(&prefix, None).0;
+                    text_at(
+                        canvas,
+                        &frag,
+                        x,
+                        rect.top() + ROW_H * 0.5 + 4.5,
+                        13.0,
+                        scene.theme.accent,
+                    );
+                    from = start + term.len();
+                    if from >= lower.len() {
+                        break;
+                    }
+                }
+            }
+        }
         text_at(
             canvas,
             &row.when,

@@ -38,9 +38,17 @@ fn main() {
     let theme = Theme::by_dark_mode(false);
 
     let rows: Vec<clipview::Row> = [
-        ("fraqon 项目整体开发进度：P1 剩余四项已全部落地", "2 分钟前", "Fraqon"),
+        (
+            "fraqon 项目整体开发进度：P1 剩余四项已全部落地",
+            "2 分钟前",
+            "Fraqon",
+        ),
         ("https://github.com/binsail/fraqon", "12 分钟前", "Safari"),
-        ("SELECT * FROM clip_entries WHERE app = 'com.apple.Notes'", "1 小时前", "Terminal"),
+        (
+            "SELECT * FROM clip_entries WHERE app = 'com.apple.Notes'",
+            "1 小时前",
+            "Terminal",
+        ),
         ("会议纪要：剪贴板搜索 + 隐私排除", "昨天", "飞书"),
     ]
     .into_iter()
@@ -77,10 +85,21 @@ fn main() {
                 title: None,
                 clear: true,
                 empty: None,
+                search: true,
+                icons: true,
+                placeholder: None,
+                highlight: None,
             },
         );
         save(
-            &format!("/tmp/clip-probe-{}.png", if query.is_empty() { "search-empty" } else { query }),
+            &format!(
+                "/tmp/clip-probe-{}.png",
+                if query.is_empty() {
+                    "search-empty"
+                } else {
+                    query
+                }
+            ),
             &buf,
             w,
             h,
