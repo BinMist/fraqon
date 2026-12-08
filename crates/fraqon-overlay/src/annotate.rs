@@ -570,62 +570,32 @@ fn draw_mosaic_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color)
     }
 }
 
-/// 箭头图标：用户给的「粗描边箭头」。原图是实心外形 + 白色内形，
-/// 这里把两条路径做差集得到描边带，背景是白还是深色都不受影响。
+/// 箭头图标：用户给的粗箭头，实心填充版（尾部平切、头部三角），
+/// 与工具条其他描边类图标混排时更醒目。
 fn draw_arrow_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
     let left = cx - size / 2.0;
     let top = cy - size / 2.0;
     let p = |x: f32, y: f32| (left + x * size, top + y * size);
-
-    let mut outer = PathBuilder::new();
-    outer.move_to(p(0.9998, 0.0279));
-    outer.line_to(p(0.9008, 0.7855));
-    outer.cubic_to(p(0.9001, 0.7909), p(0.8976, 0.7960), p(0.8937, 0.7998));
-    outer.cubic_to(p(0.8899, 0.8036), p(0.8850, 0.8061), p(0.8797, 0.8068));
-    outer.cubic_to(p(0.8687, 0.8084), p(0.8580, 0.8024), p(0.8536, 0.7922));
-    outer.line_to(p(0.7217, 0.4880));
-    outer.line_to(p(0.2169, 0.9928));
-    outer.cubic_to(p(0.2073, 1.0024), p(0.1916, 1.0024), p(0.1820, 0.9928));
-    outer.line_to(p(0.0072, 0.8180));
-    outer.cubic_to(p(-0.0024, 0.8084), p(-0.0024, 0.7927), p(0.0072, 0.7831));
-    outer.line_to(p(0.5120, 0.2783));
-    outer.line_to(p(0.2078, 0.1464));
-    outer.cubic_to(p(0.1977, 0.1420), p(0.1917, 0.1313), p(0.1932, 0.1203));
-    outer.cubic_to(p(0.1947, 0.1093), p(0.2034, 0.1007), p(0.2145, 0.0992));
-    outer.line_to(p(0.9721, 0.0002));
-    outer.cubic_to(p(0.9797, -0.0008), p(0.9873, 0.0018), p(0.9928, 0.0072));
-    outer.cubic_to(p(0.9982, 0.0127), p(1.0008, 0.0203), p(0.9998, 0.0279));
-    outer.line_to(p(0.9998, 0.0279));
-    outer.close();
-    let mut inner = PathBuilder::new();
-    inner.move_to(p(0.9054, 0.1058));
-    inner.line_to(p(0.8609, 0.5423));
-    inner.cubic_to(p(0.8606, 0.5450), p(0.8593, 0.5475), p(0.8574, 0.5494));
-    inner.cubic_to(p(0.8545, 0.5523), p(0.8504, 0.5536), p(0.8464, 0.5528));
-    inner.cubic_to(p(0.8424, 0.5521), p(0.8390, 0.5494), p(0.8374, 0.5456));
-    inner.line_to(p(0.7667, 0.3352));
-    inner.line_to(p(0.2133, 0.8887));
-    inner.cubic_to(p(0.2085, 0.8935), p(0.2007, 0.8935), p(0.1959, 0.8887));
-    inner.line_to(p(0.1087, 0.8015));
-    inner.cubic_to(p(0.1064, 0.7992), p(0.1051, 0.7961), p(0.1051, 0.7928));
-    inner.cubic_to(p(0.1051, 0.7895), p(0.1064, 0.7864), p(0.1087, 0.7841));
-    inner.line_to(p(0.6622, 0.2306));
-    inner.line_to(p(0.4323, 0.1591));
-    inner.cubic_to(p(0.4273, 0.1569), p(0.4243, 0.1516), p(0.4250, 0.1461));
-    inner.cubic_to(p(0.4258, 0.1406), p(0.4301, 0.1363), p(0.4356, 0.1356));
-    inner.line_to(p(0.8916, 0.0919));
-    inner.cubic_to(p(0.8954, 0.0914), p(0.8992, 0.0927), p(0.9019, 0.0954));
-    inner.cubic_to(p(0.9046, 0.0981), p(0.9059, 0.1020), p(0.9054, 0.1058));
-    inner.line_to(p(0.9054, 0.1058));
-    inner.close();
-    let outer = outer.detach();
-    let inner = inner.detach();
-    let ring = outer.op(&inner, skia_safe::PathOp::Difference);
-    let path = ring.unwrap_or(outer);
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(skia_color(color));
-    canvas.draw_path(&path, &paint);
+    let mut path = PathBuilder::new();
+    path.move_to(p(0.9998, 0.0279));
+    path.line_to(p(0.9008, 0.7855));
+    path.cubic_to(p(0.9001, 0.7909), p(0.8976, 0.7960), p(0.8937, 0.7998));
+    path.cubic_to(p(0.8899, 0.8036), p(0.8850, 0.8061), p(0.8797, 0.8068));
+    path.cubic_to(p(0.8687, 0.8084), p(0.8580, 0.8024), p(0.8536, 0.7922));
+    path.line_to(p(0.7217, 0.4880));
+    path.line_to(p(0.2169, 0.9928));
+    path.cubic_to(p(0.2073, 1.0024), p(0.1916, 1.0024), p(0.1820, 0.9928));
+    path.line_to(p(0.0072, 0.8180));
+    path.cubic_to(p(-0.0024, 0.8084), p(-0.0024, 0.7927), p(0.0072, 0.7831));
+    path.line_to(p(0.5120, 0.2783));
+    path.line_to(p(0.2078, 0.1464));
+    path.cubic_to(p(0.1977, 0.1420), p(0.1917, 0.1313), p(0.1932, 0.1203));
+    path.cubic_to(p(0.1947, 0.1093), p(0.2034, 0.1007), p(0.2145, 0.0992));
+    path.line_to(p(0.9721, 0.0002));
+    path.cubic_to(p(0.9797, -0.0008), p(0.9873, 0.0018), p(0.9928, 0.0072));
+    path.cubic_to(p(0.9982, 0.0127), p(1.0008, 0.0203), p(0.9998, 0.0279));
+    path.close();
+    fill(canvas, &mut path, color);
 }
 
 /// 画笔图标：用户给的毛笔轮廓（笔头 + 斜笔杆），两条子路径合并成一条填充路径。
@@ -685,7 +655,7 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
         ToolbarButton::Pen => draw_brush_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Highlight => draw_highlighter_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Mosaic => draw_mosaic_glyph(canvas, cx, cy, 19.0, fg),
-        ToolbarButton::Arrow => draw_arrow_glyph(canvas, cx, cy, 19.0, fg),
+        ToolbarButton::Arrow => draw_arrow_glyph(canvas, cx, cy, 18.0, fg),
         ToolbarButton::Text => {
             paint.set_style(PaintStyle::Fill);
             let font = ui_font(15.0, true);
