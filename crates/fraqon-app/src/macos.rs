@@ -569,6 +569,17 @@ impl App {
         self.interactive_logged = false;
         self.window = Some(window);
 
+        // 先把空遮罩铺上屏，别等抓帧：抓帧要 100–250 ms，等它回来再上屏
+        // 用户看到的是「屏幕卡一下、然后整屏闪一下变暗」。现在按下就变暗，
+        // 帧到了只是把背景从透明换成冻结画面，亮度不再跳。
+        if self.mode != CaptureMode::Full {
+            self.paint();
+            if let Some(window) = self.window.as_ref() {
+                window.set_visible(true);
+                focus_overlay(window);
+            }
+        }
+        // 帧回来之前窗口必须已经存在，所以抓帧放在建窗之后发。
         self.request_capture();
     }
 
@@ -725,14 +736,16 @@ impl App {
                     self.commit(rect);
                     return;
                 }
-                // 先把这一帧画进图层再上屏：`set_visible(true)` 与首次 `present`
-                // 之间隔着一个显示周期，窗口自带的黑底会闪一下。图层已经位图化
-                // 之后才 order front，AppKit 第一次合成拿到的就是画面。
+                // 遮罩已经在建窗时铺好了，这里只把背景换成刚抓到的冻结画面。
+                // （万一窗口还没上屏——比如帧比建窗还快——才补一次 order front，
+                // 同样先把画面画进图层再显示，免得露出窗口自带的黑底。）
                 self.paint();
                 if let Some(window) = self.window.as_ref() {
-                    window.set_visible(true);
-                    focus_overlay(window);
-                    tracing::info!("窗口上屏 visible={:?}", window.is_visible());
+                    if !window.is_visible().unwrap_or(false) {
+                        window.set_visible(true);
+                        focus_overlay(window);
+                        tracing::info!("窗口上屏 visible={:?}", window.is_visible());
+                    }
                 }
                 if self.settings.sound {
                     crate::output::play_capture_sound();
@@ -2890,6 +2903,10 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64) {
         let Some(ns_window) = view.window() else {
             return;
         };
+        // 遮罩是先于抓帧上屏的，这时候图层里只有半透明黑——窗口要是不透明，
+        // 透明部分会露出窗口自己的底色（一片死灰），盖住整个桌面。
+        ns_window.setOpaque(false);
+        ns_window.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
         ns_window.setLevel(NSStatusWindowLevel + 1);
         ns_window.setCollectionBehavior(
             ns_window.collectionBehavior()
