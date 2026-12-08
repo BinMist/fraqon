@@ -1451,3 +1451,14 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 上传前逐个校验插件索引：每条 `download` 的包必须在 `plugins/download/` 里，实际 SHA 与清单一致，否则列出 id 与两段 SHA 后退出。
 - 上传后除回读 `updates.json` 与整包 SHA，还回读 `plugins/index.json`，按 id 比「version + sha256」集合，不一致报「线上插件索引与本地不一致」。
 - 验证：临时站点用 hello（0.1.0）与 marketdemo（0.4.0）打两个包，部署日志「插件索引校验通过：2 个条目」「线上插件索引一致：2 个条目」；把 hello 清单 SHA 改成全 0，`--check` 正确报「插件包 SHA 不一致」并退出 1。
+
+## §64 发布一致性巡检：版本只允许一套说法
+
+- 新增 `scripts/check-release.sh`：以 `Cargo.toml` 版本为唯一基准，一次性校验
+  - `updates.json` 的 version、下载 URL 文件名；
+  - 应用包是否存在、SHA 是否等于清单、包内 `Fraqon.app/Contents/Info.plist` 的 `CFBundleShortVersionString` 是否等于版本；
+  - `index.html` 是否同时含 `v<版本>`、`版本 <版本> · arm64`、`download/Fraqon-<版本>.zip` 三处标记；
+  - 插件索引每条：包文件名 `<id>-<ver>.zip`、实际 SHA、包内 `plugin.json` 的 id / version / name / description 与索引一致（可选字段按空串归一）。
+- `release.sh` 生成完清单与下载页后调用它；`deploy.sh` 上传前也调用，巡检不过就打印逐条 `✗` 并停。
+- 支持 `SITE` / `FRAQON_SITE_DIR`，临时站点和真实 `site/` 同一套逻辑。
+- 验证：完整发布到临时站点后巡检「应用 v0.1.0，插件 0 个」；再打 hello 包后「插件 1 个」；把 updates.json 的 SHA 改成全 0，巡检正确报「应用包 SHA 不一致」并退出 1。

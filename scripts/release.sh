@@ -55,6 +55,8 @@ open(path, "w", encoding="utf-8").write(text)
 PY
 fi
 
+SITE="$SITE" ./scripts/check-release.sh
+
 echo "版本：$VER"
 echo "产物：${ZIP}（${SIZE}，${BYTES} 字节）"
 echo "SHA-256：${SHA}"

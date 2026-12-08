@@ -26,6 +26,8 @@ if [ "$LOCAL_SHA" != "$SHA" ]; then
   exit 1
 fi
 
+SITE="$SITE" ./scripts/check-release.sh || { echo "发布一致性巡检未过，停止部署"; exit 1; }
+
 if [ -f "$SITE/plugins/index.json" ]; then
   python3 - "$SITE/plugins/index.json" "$SITE/plugins/download" <<'PY'
 import hashlib, json, os, sys
