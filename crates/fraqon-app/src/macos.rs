@@ -1904,7 +1904,6 @@ impl App {
         if items.is_empty() {
             tracing::info!("晾衣绳：还没有截图");
         }
-        crate::prefs::set_activation_policy(true);
         let width = crate::panels::screen_width();
         let Some(panel) = crate::panels::Panel::new_shelf(event_loop, items, width) else {
             tracing::error!("晾衣绳建不出来");

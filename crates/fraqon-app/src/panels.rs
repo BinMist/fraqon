@@ -169,6 +169,7 @@ impl Panel {
         // 缩略图已经是解码好的小图，直接用，不重新解原图。
         panel.images = items.iter().map(|(image, ..)| image.clone()).collect();
         panel.labels = items.iter().map(|(_, label, ..)| label.clone()).collect();
+        set_nonactivating(&panel.window);
         panel.shelf_meta = items
             .into_iter()
             .map(|(_, _, index, bytes, png)| (index, bytes, png))
@@ -243,7 +244,7 @@ impl Panel {
         h: f64,
         kind: Kind,
     ) -> Option<Self> {
-        let mut panel = Self::new_styled(event_loop, title, w, h, kind, false)?;
+        let mut panel = Self::new_styled(event_loop, title, w, h, kind, false, false)?;
         panel.shelf_meta.clear();
         panel.join_all_spaces();
         Some(panel)
@@ -256,7 +257,7 @@ impl Panel {
         h: f64,
         kind: Kind,
     ) -> Option<Self> {
-        Self::new_styled(event_loop, title, w, h, kind, true)
+        Self::new_styled(event_loop, title, w, h, kind, true, true)
     }
 
     fn new_styled(
@@ -266,6 +267,8 @@ impl Panel {
         h: f64,
         kind: Kind,
         decorated: bool,
+        // 要不要把整个 App 拉到前台。晾衣绳不走这条，否则一唤出就换成了 Fraqon。
+        activate: bool,
     ) -> Option<Self> {
         let window = Arc::new(
             event_loop
@@ -291,7 +294,11 @@ impl Panel {
         // 所以面板抬到状态栏那一档——比贴图高，又还在下拉菜单之下。
         raise_level(&window);
         window.set_visible(true);
-        focus(&window);
+        if activate {
+            focus(&window);
+        } else {
+            show_passive(&window);
+        }
         // winit 默认把面板丢在屏幕右下角，录屏后处理窗会有一半跑出屏幕。
         // 显示之后再摆位置：先摆会被 AppKit 的首次布局改回去。
         if decorated {
@@ -1321,6 +1328,46 @@ fn raise_level(window: &Window) {
         let view = &*handle.ns_view.as_ptr().cast::<NSView>();
         if let Some(ns_window) = view.window() {
             ns_window.setLevel(NSStatusWindowLevel);
+        }
+    }
+}
+
+/// 只上屏、不抢前台：菜单栏和当前 App 都不变，像 Tendedero 那样挂在桌面上。
+fn show_passive(window: &Window) {
+    use objc2_app_kit::NSView;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: 主线程，窗口存活。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        if let Some(ns_window) = view.window() {
+            ns_window.orderFrontRegardless();
+        }
+    }
+}
+
+/// 让窗口点得动又不激活 App：加 `NonactivatingPanel` 位。
+pub(crate) fn set_nonactivating(window: &Window) {
+    use objc2_app_kit::{NSView, NSWindowStyleMask};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: 主线程，窗口存活。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        if let Some(ns_window) = view.window() {
+            ns_window.setStyleMask(ns_window.styleMask() | NSWindowStyleMask::NonactivatingPanel);
         }
     }
 }
