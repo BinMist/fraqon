@@ -45,6 +45,8 @@ pub(crate) enum MenuAction {
     CaptureWindow,
     /// 以光标为中心截一块 400 × 300。
     CapturePreset,
+    /// 复用上一次确认的选区。
+    CaptureLast,
     Reveal,
     Preferences,
     Quit,
@@ -123,6 +125,8 @@ enum CaptureMode {
     WindowUnderCursor,
     /// 抓帧后直接选光标周围一块固定尺寸。
     Preset,
+    /// 抓帧后直接选上次那块（全局坐标存盘，跨会话也能用）。
+    LastRegion,
 }
 
 /// 预设区域截图的尺寸（逻辑点）。
@@ -439,6 +443,22 @@ impl App {
         Some(Rect::new(x, y, w, h))
     }
 
+    /// 上次确认的选区换算到当前屏的窗口坐标。
+    ///
+    /// 存的是全局坐标，换屏之后要平移；和当前屏没交集就返回 `None`，
+    /// 调用方按手动框选处理，免得在另一块屏上凭空选出一块。
+    fn last_region_rect(&self) -> Option<Rect<Logical>> {
+        let [x, y, w, h] = self.settings.last_region?;
+        let global = Rect::<Logical>::new(f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+        let vw = f64::from(self.size.width) / self.scale;
+        let vh = f64::from(self.size.height) / self.scale;
+        let viewport = Rect::<Logical>::new(0.0, 0.0, vw, vh);
+        global
+            .translate(-self.display_origin.0, -self.display_origin.1)
+            .intersection(&viewport)
+            .filter(|rect| !rect.is_empty())
+    }
+
     /// 以光标为中心、夹在屏内的 400 × 300 预设块（窗口坐标、逻辑点）。
     fn preset_rect(&self) -> Rect<Logical> {
         let vw = f64::from(self.size.width) / self.scale;
@@ -554,6 +574,7 @@ impl App {
                 let auto = match self.mode {
                     CaptureMode::WindowUnderCursor => self.window_under_cursor(),
                     CaptureMode::Preset => Some(self.preset_rect()),
+                    CaptureMode::LastRegion => self.last_region_rect(),
                     CaptureMode::Area => None,
                 };
                 if let Some(rect) = auto {
@@ -616,6 +637,14 @@ impl App {
     /// 选区确认 → 进入标注态：窗口不关，工具栏换成工具条。
     fn enter_edit(&mut self, rect: Rect<Logical>) {
         self.selection_logical = Some(rect);
+        // 记下这块，托盘的「重复上次区域」用它。全局坐标才好跨屏复用。
+        self.settings.last_region = Some([
+            (rect.origin.x + self.display_origin.0).round().max(0.0) as u32,
+            (rect.origin.y + self.display_origin.1).round().max(0.0) as u32,
+            rect.size.width.round().max(1.0) as u32,
+            rect.size.height.round().max(1.0) as u32,
+        ]);
+        self.persist();
         self.scene.selection = self.to_skia(rect);
         self.scene.show_toolbar = false;
         self.scene.hover = None;
@@ -1228,6 +1257,10 @@ impl ApplicationHandler<AppEvent> for App {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::Area);
         }
+        if std::env::args().any(|arg| arg == "--capture-last") && self.window.is_none() {
+            self.trigger_at = Some(Instant::now());
+            self.begin_capture(event_loop, CaptureMode::LastRegion);
+        }
         if std::env::args().any(|arg| arg == "--capture-preset") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::Preset);
@@ -1379,6 +1412,14 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::CapturePreset) => {
                 self.schedule_capture(event_loop, CaptureMode::Preset)
+            }
+            AppEvent::Menu(MenuAction::CaptureLast) => {
+                if self.settings.last_region.is_none() {
+                    tracing::info!("还没有上次区域，这次退回手动框选");
+                    self.schedule_capture(event_loop, CaptureMode::Area);
+                } else {
+                    self.schedule_capture(event_loop, CaptureMode::LastRegion);
+                }
             }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),

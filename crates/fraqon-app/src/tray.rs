@@ -17,6 +17,7 @@ pub(crate) fn build(
     let capture = MenuItem::with_id("capture", "截图  F1", true, None);
     let window = MenuItem::with_id("window", "截取光标下的窗口", true, None);
     let preset = MenuItem::with_id("preset", "预设区域 400 × 300", true, None);
+    let last = MenuItem::with_id("last", "重复上次区域", true, None);
     let reveal = MenuItem::with_id("reveal", "打开截图文件夹", true, None);
     let prefs = MenuItem::with_id("prefs", "偏好设置…  ⌘,", true, None);
     let quit = MenuItem::with_id("quit", "退出 Fraqon", true, None);
@@ -24,6 +25,7 @@ pub(crate) fn build(
         &capture,
         &window,
         &preset,
+        &last,
         &reveal,
         &PredefinedMenuItem::separator(),
         &prefs,
@@ -39,6 +41,7 @@ pub(crate) fn build(
             "capture" => Some(AppEvent::Menu(crate::MenuAction::Capture)),
             "window" => Some(AppEvent::Menu(crate::MenuAction::CaptureWindow)),
             "preset" => Some(AppEvent::Menu(crate::MenuAction::CapturePreset)),
+            "last" => Some(AppEvent::Menu(crate::MenuAction::CaptureLast)),
             "reveal" => Some(AppEvent::Menu(crate::MenuAction::Reveal)),
             "prefs" => Some(AppEvent::Menu(crate::MenuAction::Preferences)),
             "quit" => Some(AppEvent::Menu(crate::MenuAction::Quit)),

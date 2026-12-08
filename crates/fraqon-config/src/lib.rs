@@ -204,6 +204,9 @@ pub struct Settings {
     pub pin_corner: u8,
     /// 新贴图的默认不透明度，20–100（100 = 不透明）。
     pub pin_alpha: u8,
+    /// 上一次确认的选区（全局逻辑点 `[x, y, w, h]`），给「重复上次区域」用。
+    /// 整数点是为了让 `Settings` 继续能 `Eq`（`f64` 不满足）。
+    pub last_region: Option<[u32; 4]>,
     /// 七个绘图工具的键位，按工具栏顺序（矩形/箭头/文字/椭圆/画笔/荧光笔/马赛克），
     /// 每个字符是一个数字键。用字符串而不是定长数组：JSON 里好读、也好手改。
     pub tool_keys: String,
@@ -236,6 +239,7 @@ impl Default for Settings {
             pin_single_space: false,
             pin_corner: 8,
             pin_alpha: 100,
+            last_region: None,
             tool_keys: DEFAULT_TOOL_KEYS.to_owned(),
         }
     }
@@ -301,6 +305,11 @@ impl Settings {
         self.pin_alpha = self.pin_alpha.clamp(MIN_PIN_ALPHA, 100);
         if !CAPTURE_DELAYS.contains(&self.capture_delay) {
             self.capture_delay = 0;
+        }
+        if let Some([_, _, w, h]) = self.last_region
+            && (w <= 1 || h <= 1)
+        {
+            self.last_region = None;
         }
         self.tool_keys = sanitize_tool_keys(&self.tool_keys);
         if let Some(dir) = self.save_dir.as_ref()
@@ -544,6 +553,18 @@ mod tests {
         assert!(clean.pin_buttons, "默认要显示贴图按钮");
         assert!(clean.pin_double_click, "默认双击关闭");
         assert!(!clean.pin_single_space, "默认跟随切桌面");
+    }
+
+    #[test]
+    fn tiny_last_region_is_dropped() {
+        let mut settings = Settings::default();
+        settings.last_region = Some([10, 20, 0, 300]);
+        assert_eq!(settings.clone().sanitized().last_region, None);
+        settings.last_region = Some([10, 20, 400, 300]);
+        assert_eq!(
+            settings.clone().sanitized().last_region,
+            Some([10, 20, 400, 300])
+        );
     }
 
     #[test]
