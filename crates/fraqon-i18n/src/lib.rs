@@ -123,6 +123,8 @@ keys! {
     // —— 窗口标题 ——
     WinPrefs       => ["偏好设置", "Preferences", "環境設定", "偏好設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
     TrayShelf         => ["晾衣绳", "Clothesline", "物干しロープ", "晾衣繩", "빨래줄", "Corde à linge", "Wäscheleine", "Tendedero"],
+    MarketTitle       => ["插件市场", "Plugin market", "プラグインマーケット", "外掛市集", "플러그인 마켓", "Marché d'extensions", "Plugin-Markt", "Mercado de plugins"],
+    MarketEmpty       => ["市场里还没有插件 · 索引地址可在配置里改", "No plugins in the market yet", "まだプラグインがありません", "市集裡還沒有外掛", "아직 플러그인 없음", "Aucune extension pour l'instant", "Noch keine Plugins im Markt", "Aún no hay plugins"],
     PaletteTitle      => ["命令面板", "Command palette", "コマンドパレット", "命令面板", "명령 팔레트", "Palette de commandes", "Befehlspalette", "Paleta de comandos"],
     PaletteEmpty      => ["没有匹配的命令 · 插件放在 ~/Library/Application Support/Fraqon/plugins", "No matching command · plugins live in ~/Library/Application Support/Fraqon/plugins", "一致するコマンドなし · プラグインは ~/Library/Application Support/Fraqon/plugins", "沒有相符的命令 · 外掛放在 ~/Library/Application Support/Fraqon/plugins", "일치하는 명령 없음 · 플러그인 경로 ~/Library/Application Support/Fraqon/plugins", "Aucune commande · extensions dans ~/Library/Application Support/Fraqon/plugins", "Kein Befehl · Plugins unter ~/Library/Application Support/Fraqon/plugins", "Sin comandos · plugins en ~/Library/Application Support/Fraqon/plugins"],
     TrayPalette       => ["命令面板", "Command palette", "コマンドパレット", "命令面板", "명령 팔레트", "Palette de commandes", "Befehlspalette", "Paleta de comandos"],

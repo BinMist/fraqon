@@ -761,6 +761,8 @@ pub struct Settings {
     pub shelf_keep: u8,
     /// 卡片大小。
     pub shelf_size: ShelfSize,
+    /// 插件市场索引地址（HTTPS 或本地路径，联调可用 `FRAQON_MARKET` 覆盖）。
+    pub market_url: String,
 }
 
 impl Default for Settings {
@@ -808,6 +810,7 @@ impl Default for Settings {
             shelf_on_new: false,
             shelf_keep: 8,
             shelf_size: ShelfSize::Medium,
+            market_url: "https://fraqon.app/plugins/index.json".to_owned(),
         }
     }
 }

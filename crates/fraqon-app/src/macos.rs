@@ -90,6 +90,8 @@ enum PaletteRun {
     Builtin(MenuAction),
     /// 插件命令：插件下标 + 命令 id。
     Plugin(usize, String),
+    /// 打开插件市场。
+    Market,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +135,14 @@ pub(crate) enum AppEvent {
     IndexText(String),
     /// 命令面板：用户选中了第 n 条。
     PaletteRun(usize),
+    /// 自动化钩子：直接打开插件市场。
+    OpenMarket,
+    /// 插件市场：装第 n 个条目（回事件循环起线程）。
+    MarketInstall(usize),
+    /// 插件市场：索引拉回来了。
+    MarketLoaded(Result<Vec<crate::market::Entry>, String>),
+    /// 插件市场：某个插件装完了。
+    MarketInstalled { name: String, result: Result<String, String> },
     /// 命令面板：插件子进程跑完了。
     PluginDone { title: String, result: Result<String, String> },
     /// 贴图缩放攒到一帧了，可以落地。
@@ -351,6 +361,8 @@ struct App {
     palette: Vec<PaletteEntry>,
     /// 插件清单（启动时扫一遍，打开面板时再扫）。
     plugins: Vec<crate::plugins::Plugin>,
+    /// 市场索引条目（面板打开时拉一次）。
+    market: Vec<crate::market::Entry>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -426,6 +438,7 @@ impl App {
             search: crate::search::load(),
             palette: Vec::new(),
             plugins: Vec::new(),
+            market: Vec::new(),
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -551,6 +564,18 @@ impl App {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 let _ = proxy.send_event(AppEvent::ProbeTray);
+            });
+        }
+
+        // 自动化钩子：`FRAQON_AUTOMARKET=<毫秒>` 直接开插件市场（联调 / 截图用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTOMARKET")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::OpenMarket);
             });
         }
 
@@ -2154,6 +2179,9 @@ impl App {
         match action {
             crate::panels::Action::None => {}
             crate::panels::Action::Close => self.close_panel(),
+            crate::panels::Action::MarketInstall(index) => {
+                let _ = self.proxy.send_event(AppEvent::MarketInstall(index));
+            }
             crate::panels::Action::PaletteRun(index) => {
                 // 这里没有 event_loop，转一圈再执行。
                 let _ = self.proxy.send_event(AppEvent::PaletteRun(index));
@@ -2890,6 +2918,20 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Palette) => self.open_palette(event_loop),
             AppEvent::Menu(MenuAction::NewNote) => self.open_note(event_loop),
             AppEvent::PaletteRun(index) => self.run_palette(event_loop, index),
+            AppEvent::OpenMarket => self.open_market(event_loop),
+            AppEvent::MarketLoaded(result) => self.show_market(event_loop, result),
+            AppEvent::MarketInstall(index) => self.install_market(index),
+            AppEvent::MarketInstalled { name, result } => match result {
+                Ok(path) => {
+                    tracing::info!("插件已安装：{name} -> {path}");
+                    notify("Fraqon", &format!("已安装插件：{name}"));
+                    self.plugins = crate::plugins::scan();
+                }
+                Err(err) => {
+                    tracing::error!("插件 {name} 安装失败：{err}");
+                    notify("Fraqon", &format!("安装失败：{err}"));
+                }
+            },
             AppEvent::ShelfRefresh => {
                 if let Some(panel) = self.panel.as_ref() {
                     panel.window.request_redraw();
@@ -3264,6 +3306,7 @@ impl App {
         push("全局搜索", PaletteRun::Builtin(M::Search), "Fraqon");
         push("开始 / 停止录屏", PaletteRun::Builtin(M::Record), "Fraqon");
         push("偏好设置", PaletteRun::Builtin(M::Preferences), "Fraqon");
+        push("插件市场", PaletteRun::Market, "Fraqon");
         for (index, plugin) in self.plugins.iter().enumerate() {
             for command in &plugin.manifest.commands {
                 entries.push(PaletteEntry {
@@ -3315,6 +3358,9 @@ impl App {
                 let _ = self.proxy.send_event(AppEvent::Menu(action));
                 let _ = event_loop;
             }
+            PaletteRun::Market => {
+                self.open_market(event_loop);
+            }
             PaletteRun::Plugin(plugin, command) => {
                 let Some(plugin) = self.plugins.get(plugin).cloned() else {
                     return;
@@ -3330,6 +3376,91 @@ impl App {
     }
 
     /// 全局搜索：把 OCR 索引摊成一行一条，交给搜索窗过滤。
+    /// 装一个市场条目：下载 + 校验 + 解包都在线程里，回来再通知。
+    fn install_market(&mut self, index: usize) {
+        let Some(entry) = self.market.get(index).cloned() else {
+            return;
+        };
+        let name = entry.name.clone();
+        self.close_panel();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = crate::market::install(&entry).map(|path| path.display().to_string());
+            let _ = proxy.send_event(AppEvent::MarketInstalled { name, result });
+        });
+    }
+
+    /// 打开插件市场：索引在后台拉，回来再建窗（网络慢也不冻界面）。
+    fn open_market(&mut self, event_loop: &ActiveEventLoop) {
+        let _ = event_loop;
+        let url = crate::market::index_url(&self.settings.market_url);
+        tracing::info!("插件市场：拉索引 {url}");
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = crate::market::fetch_index(&url).map(|index| index.plugins);
+            let _ = proxy.send_event(AppEvent::MarketLoaded(result));
+        });
+    }
+
+    /// 索引回来了：列出条目（已装的标版本 + 已装）。
+    fn show_market(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        result: Result<Vec<crate::market::Entry>, String>,
+    ) {
+        let entries = match result {
+            Ok(entries) => entries,
+            Err(err) => {
+                tracing::error!("插件市场索引失败：{err}");
+                notify("Fraqon", &format!("插件市场：{err}"));
+                return;
+            }
+        };
+        self.plugins = crate::plugins::scan();
+        self.market = entries;
+        let rows: Vec<fraqon_overlay::clipview::Row> = self
+            .market
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let installed = self
+                    .plugins
+                    .iter()
+                    .any(|plugin| plugin.manifest.id == entry.id);
+                let state = if installed { "已安装" } else { "未安装" };
+                fraqon_overlay::clipview::Row {
+                    text: entry.name.clone(),
+                    when: String::new(),
+                    kind: fraqon_overlay::clipview::Kind::Text,
+                    thumb: None,
+                    index,
+                    source: if entry.version.is_empty() {
+                        state.to_owned()
+                    } else {
+                        format!("v{} · {state}", entry.version)
+                    },
+                }
+            })
+            .collect();
+        tracing::info!("插件市场：{} 个条目", rows.len());
+        // 自动化钩子：`FRAQON_AUTOINSTALL=1` 建完窗立刻装第一个（安装链路自检）。
+        if std::env::var("FRAQON_AUTOINSTALL").is_ok() {
+            self.install_market(0);
+            return;
+        }
+        match crate::panels::Panel::new_market(event_loop, rows) {
+            Some(panel) => {
+                panel.window.focus_window();
+                self.show_panel(panel);
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            None => tracing::error!("插件市场窗建不出来"),
+        }
+    }
+
     fn open_search(&mut self, event_loop: &ActiveEventLoop) {
         let rows: Vec<fraqon_overlay::clipview::Row> = self
             .search

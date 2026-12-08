@@ -52,6 +52,8 @@ pub(crate) enum Kind {
     Search,
     /// 命令面板：内置命令 + 插件命令。
     Palette,
+    /// 插件市场：远程索引里挑一个装。
+    Market,
 }
 
 /// 录屏后处理面板的状态。图片只在这里留一份像素。
@@ -93,6 +95,8 @@ pub(crate) enum Action {
     CopySearch(u64),
     /// 命令面板选中第 n 条命令。
     PaletteRun(usize),
+    /// 插件市场：装第 n 个条目。
+    MarketInstall(usize),
     /// 按当前裁剪框 + 压缩档导出。
     RecordSave {
         x: u32,
@@ -296,6 +300,36 @@ impl Panel {
 
     pub(crate) fn is_note_edit(&self) -> bool {
         matches!(self.kind, Kind::NoteEdit)
+    }
+
+    /// 插件市场：和命令面板同一套列表，右侧显示版本 / 已装。
+    pub(crate) fn new_market(
+        event_loop: &ActiveEventLoop,
+        rows: Vec<clipview::Row>,
+    ) -> Option<Self> {
+        let mut panel = Self::new_styled(
+            event_loop,
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::MarketTitle)),
+            f64::from(clipview::PANEL_W),
+            f64::from(clipview::PANEL_H),
+            Kind::Market,
+            false,
+            true,
+        )?;
+        panel.window.set_ime_allowed(true);
+        panel.center_top();
+        let _ = panel
+            .window
+            .request_inner_size(winit::dpi::LogicalSize::new(
+                f64::from(clipview::PANEL_W),
+                f64::from(clipview::PANEL_H),
+            ));
+        panel.center_top();
+        panel.clip_all = rows;
+        panel.apply_clip_filter();
+        focus(&panel.window);
+        panel.join_all_spaces();
+        Some(panel)
     }
 
     /// 命令面板：和搜索窗同一套列表，标题换成「命令面板」，也不画「清空」。
@@ -783,14 +817,20 @@ impl Panel {
                 fraqon_overlay::shelfview::render(bytes, w as usize, h as usize, self.scale as f32, &scene);
 
             }
-            Kind::Search | Kind::Palette => {
-                let title = match &self.kind {
-                    Kind::Palette => fraqon_i18n::t(fraqon_i18n::Key::PaletteTitle),
-                    _ => fraqon_i18n::t(fraqon_i18n::Key::SearchTitle),
-                };
-                let empty = match &self.kind {
-                    Kind::Palette => fraqon_i18n::t(fraqon_i18n::Key::PaletteEmpty),
-                    _ => fraqon_i18n::t(fraqon_i18n::Key::SearchEmpty),
+            Kind::Search | Kind::Palette | Kind::Market => {
+                let (title, empty) = match &self.kind {
+                    Kind::Palette => (
+                        fraqon_i18n::t(fraqon_i18n::Key::PaletteTitle),
+                        fraqon_i18n::t(fraqon_i18n::Key::PaletteEmpty),
+                    ),
+                    Kind::Market => (
+                        fraqon_i18n::t(fraqon_i18n::Key::MarketTitle),
+                        fraqon_i18n::t(fraqon_i18n::Key::MarketEmpty),
+                    ),
+                    _ => (
+                        fraqon_i18n::t(fraqon_i18n::Key::SearchTitle),
+                        fraqon_i18n::t(fraqon_i18n::Key::SearchEmpty),
+                    ),
                 };
                 let scene = clipview::Scene {
                     rows: &self.clip_rows,
@@ -902,7 +942,7 @@ impl Panel {
                 self.note_text.push_str(&text);
                 self.window.request_redraw();
             }
-            WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_search() || self.is_palette() => {
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_search() || self.is_palette() || self.is_market() => {
                 if !text.is_empty() {
                     self.clip_query.push_str(&text);
                     self.apply_clip_filter();
@@ -1036,6 +1076,11 @@ impl Panel {
     /// 当前面板是不是命令面板。
     pub(crate) fn is_palette(&self) -> bool {
         matches!(self.kind, Kind::Palette)
+    }
+
+    /// 当前面板是不是插件市场。
+    pub(crate) fn is_market(&self) -> bool {
+        matches!(self.kind, Kind::Market)
     }
 
     /// 晾衣绳要整窗透明，不能铺毛玻璃底。
@@ -1212,7 +1257,7 @@ impl Panel {
         );
                 self.hover = fraqon_overlay::shelfview::hit(&layout, x, y);
             }
-            Kind::Search | Kind::Palette | Kind::Clipboard => {
+            Kind::Search | Kind::Palette | Kind::Market | Kind::Clipboard => {
                 let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 self.hover = match clipview::hit(&layout, x, y) {
                     Some(clipview::Hit::Row(index)) => Some(index),
@@ -1304,14 +1349,14 @@ impl Panel {
                     None => Action::None,
                 }
             }
-            Kind::Search | Kind::Palette => {
+            Kind::Search | Kind::Palette | Kind::Market => {
                 let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 if let Some(clipview::Hit::Row(index)) = clipview::hit(&layout, x, y) {
                     if let Some(row) = self.clip_rows.get(index) {
-                        return if matches!(self.kind, Kind::Palette) {
-                            Action::PaletteRun(row.index)
-                        } else {
-                            Action::CopySearch(row.index as u64)
+                        return match self.kind {
+                            Kind::Palette => Action::PaletteRun(row.index),
+                            Kind::Market => Action::MarketInstall(row.index),
+                            _ => Action::CopySearch(row.index as u64),
                         };
                     }
                 }
@@ -1359,7 +1404,7 @@ impl Panel {
             self.window.request_redraw();
             return Action::None;
         }
-        if self.is_search() || self.is_palette() {
+        if self.is_search() || self.is_palette() || self.is_market() {
             match key {
                 Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
                 Key::Named(winit::keyboard::NamedKey::Backspace) => {
@@ -1371,6 +1416,12 @@ impl Panel {
                 }
                 Key::Named(winit::keyboard::NamedKey::Enter) => {
                     // 回车直接拿第一条：搜索窗的用途就是「找到 -> 用上」。
+                    if self.is_market() {
+                        return self
+                            .clip_rows
+                            .first()
+                            .map_or(Action::None, |row| Action::MarketInstall(row.index));
+                    }
                     if self.is_palette() {
                         return self
                             .clip_rows
@@ -1469,7 +1520,7 @@ impl Panel {
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
                         Kind::Record | Kind::Exclude | Kind::Shelf | Kind::NoteEdit => Action::None,
-                        Kind::Search | Kind::Palette => self
+                        Kind::Search | Kind::Palette | Kind::Market => self
                             .clip_rows
                             .first()
                             .map_or(Action::None, |row| Action::CopySearch(row.index as u64)),
@@ -1499,7 +1550,8 @@ impl Panel {
             | Kind::Shelf
             | Kind::NoteEdit
             | Kind::Search
-            | Kind::Palette => None,
+            | Kind::Palette
+            | Kind::Market => None,
         }
     }
 

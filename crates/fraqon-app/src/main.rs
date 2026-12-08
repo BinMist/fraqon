@@ -11,6 +11,7 @@ mod history;
 mod notes;
 #[cfg(target_os = "macos")]
 mod macos;
+mod market;
 #[cfg(target_os = "macos")]
 mod menu;
 mod output;

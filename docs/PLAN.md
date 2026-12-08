@@ -1306,3 +1306,15 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 示例：`plugins/hello/`（清单 + `run.sh`，两条命令）验证扫描、列表与子进程执行；`plugins.rs` 单测覆盖清单默认值、未知命令拒绝、真实脚本执行。
 - 验证：`cargo test --release` 全绿；真机 ⌥P 开出 560×520 命令面板，14 条内置 + 2 条示例插件共 16 条，右侧来源正确。
 - 待补：插件启用 / 停用开关、热键触发插件命令、插件市场在线安装（P2 第 ⑥ 项）。
+
+## §47 插件市场与在线安装（P2⑥）
+
+- 入口：命令面板（⌥P）里的「插件市场」，不新开顶栏入口（延续 §46 偏好）。
+- 索引：`market::Index{plugins:[{id,name,version,description,download,sha256}]}`；地址优先 `FRAQON_MARKET`，其次 `Settings.market_url`（默认 `https://fraqon.app/plugins/index.json`），本地路径 / `file://` 直读，否则 `curl -fsSL --max-time 20`。
+- 安装：临时目录 → 下载（`curl -o` 或拷贝）→ `shasum -a 256` 校验（不符删临时目录报错）→ `ditto -xk`（zip，保权限位）/ `tar -xzf`（tgz）→ 最多下钻一层找 `plugin.json` → 清单 id 必须等于索引 id → 整目录替换 `plugins/<id>`（同路径即升级）→ 清临时目录。
+- 三道防线：HTTPS、索引写死 SHA-256、装前核对 id；V1 无 Developer ID 不做签名校验。
+- UI：复用 clipview（560×520），标题「插件市场 · N 条」，行右侧 `v0.2.0 · 已安装/未安装`，回车或点击即装，装完 notify 并重扫插件，面板关闭。
+- 后台线程：`open_market` 拉索引 → `AppEvent::MarketLoaded`；`install_market` 下载校验 → `AppEvent::MarketInstalled`，不冻界面。
+- 联调钩子：`FRAQON_AUTOMARKET=<ms>` 直开市场、`FRAQON_AUTOINSTALL=1` 建窗后装第一条（仅自检用）。
+- 验证：本地 `index.json` + `marketdemo.zip`，`FRAQON_MARKET=/tmp/fq/index.json` 启动 → 市场列出「市场示例 v0.2.0 · 未安装」→ 自动装成功落 `plugins/marketdemo`，日志「插件已安装」；再开显示「已安装」。截图 `/tmp/fq/market1.png`、`market2.png`。
+- 未做：市场页/`market_url` 的 UI 编辑、安装前确认页（权限/清单预览）、版本比较与回滚、真实索引托管内容。
