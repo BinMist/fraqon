@@ -11,7 +11,7 @@ use crate::annotate::ui_font;
 /// 绳子的最高点（逻辑像素）。
 const ROPE_TOP: f32 = 8.0;
 /// 绳子中段下垂量，越大越像晾衣绳。
-const SAG: f32 = 96.0;
+const SAG: f32 = 60.0;
 /// 相框外径（含白边）。
 const CARD_W: f32 = 150.0;
 const CARD_H: f32 = 108.0;
