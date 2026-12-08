@@ -1443,3 +1443,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 上传后回读：`FRAQON_DEPLOY_URL` 支持 `https://` 与本地绝对路径；拉取远端 `updates.json` 比版本 / SHA，再下载整包算 SHA，双重一致才报「回读校验通过」。
 - `--check` 只校验不上传，用于发布后巡检；目标格式不认识或未设目标时给出明确提示。
 - 验证：本地目标完整跑通（上传 → 回读清单与包 SHA 一致）；把副本清单 SHA 改成全 0，`--check` 正确报「线上清单不一致」并退出 1。修了脚本里 `$VER（` 紧贴中文括号被 dash 吞变量名的同类问题，统一 `${VER}` 形式。
+
+## §63 插件发布与部署校验
+
+- 新增 `scripts/plugin-pack.sh <插件目录>`：读 `plugin.json` 的 id / version / name / description，`ditto` 打成 `<id>-<ver>.zip`，算 SHA-256，写入 `site/plugins/index.json`（同 id 覆盖旧条目），下载地址默认 `https://fraqon.app/plugins/download/<id>-<ver>.zip`；`FRAQON_PLUGIN_SITE` / `FRAQON_PLUGIN_BASE` 可改输出目录与地址前缀。
+- `scripts/deploy.sh` 支持 `FRAQON_SITE_DIR`（默认 `site`），与 `release.sh` 的临时站点联调口径一致。
+- 上传前逐个校验插件索引：每条 `download` 的包必须在 `plugins/download/` 里，实际 SHA 与清单一致，否则列出 id 与两段 SHA 后退出。
+- 上传后除回读 `updates.json` 与整包 SHA，还回读 `plugins/index.json`，按 id 比「version + sha256」集合，不一致报「线上插件索引与本地不一致」。
+- 验证：临时站点用 hello（0.1.0）与 marketdemo（0.4.0）打两个包，部署日志「插件索引校验通过：2 个条目」「线上插件索引一致：2 个条目」；把 hello 清单 SHA 改成全 0，`--check` 正确报「插件包 SHA 不一致」并退出 1。
