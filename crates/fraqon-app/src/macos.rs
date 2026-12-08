@@ -3048,7 +3048,13 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
-            AppEvent::Menu(MenuAction::Clipboard) => self.clipboard_panel(event_loop),
+            AppEvent::Menu(MenuAction::Clipboard) => {
+                if self.panel.as_ref().is_some_and(|panel| panel.is_clipboard()) {
+                    self.close_panel();
+                } else {
+                    self.clipboard_panel(event_loop);
+                }
+            }
             AppEvent::Menu(MenuAction::Shelf) => self.shelf(event_loop),
             AppEvent::Menu(MenuAction::Search) => self.open_search(event_loop),
             AppEvent::Menu(MenuAction::Palette) => self.open_palette(event_loop),
