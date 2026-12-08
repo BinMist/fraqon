@@ -305,9 +305,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
 
         // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
         let clip_w = 16.0;
-        let clip_h = 22.0;
-        // 夹子跨在绳上：绳比照片上沿高 18px，夹子得够长才能让它穿过去。
-        let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 20.0, clip_w, clip_h + 8.0);
+        let clip_h = 28.0;
+        // 夹子跨在绳上：绳比照片上沿高 18px，夹子拉长到 44 才像真夹子那样探出绳头、咬住相框。
+        let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 28.0, clip_w, clip_h + 16.0);
         let mut clip_paint = Paint::default();
         clip_paint.set_anti_alias(true);
         clip_paint.set_color(if dark {
@@ -320,7 +320,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         shine.set_anti_alias(true);
         shine.set_color(Color::from_argb(120, 255, 255, 255));
         canvas.draw_rect(
-            Rect::from_xywh(clip.left() + 3.0, clip.top() + 3.0, 2.0, clip_h - 8.0),
+            Rect::from_xywh(clip.left() + 3.0, clip.top() + 3.0, 2.0, clip.height() - 10.0),
             &shine,
         );
 
