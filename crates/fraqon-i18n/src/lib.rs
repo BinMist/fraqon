@@ -235,7 +235,7 @@ tr_rows! {
     "录屏格式" => ["Video format", "録画形式", "녹화 형식", "Format vidéo", "Aufnahmeformat", "Formato de vídeo"],
     "GIF 只留画面、体积小；MP4 带音轨" => ["GIF is small and silent; MP4 keeps the audio track", "GIF は映像のみで軽量、MP4 は音声付き", "GIF는 화면만, 작음; MP4는 오디오 포함", "GIF léger et muet ; MP4 garde l'audio", "GIF ist klein und stumm; MP4 behält den Ton", "GIF es pequeño y mudo; MP4 conserva el audio"],
     "录屏帧率" => ["Frame rate", "フレームレート", "프레임 레이트", "Cadence", "Bildrate", "Fotogramas por segundo"],
-    "画面越流畅文件越大；GIF 固定 12 fps" => ["Higher is smoother and larger; GIF stays at 12 fps", "高いほど滑らかで大容量、GIF は 12 fps 固定", "높을수록 부드럽고 용량 큼, GIF는 12fps 고정", "Plus fluide mais plus lourd ; GIF reste à 12 fps", "Flüssiger, aber größer; GIF bleibt bei 12 fps", "Más fluido y pesado; GIF queda en 12 fps"],
+    "画面越流畅文件越大；动图（GIF / APNG / WebP）固定 12 fps" => ["Higher is smoother and larger; GIF / APNG / WebP stay at 12 fps", "高いほど滑らかで大容量、GIF / APNG / WebP は 12 fps 固定", "높을수록 부드럽고 용량 큼, GIF / APNG / WebP는 12fps 고정", "Plus fluide mais plus lourd ; GIF / APNG / WebP restent à 12 fps", "Flüssiger, aber größer; GIF / APNG / WebP bleiben bei 12 fps", "Más fluido y pesado; GIF / APNG / WebP quedan a 12 fps"],
     "录屏尺寸" => ["Video size", "録画サイズ", "녹화 크기", "Taille vidéo", "Aufnahmegröße", "Tamaño de vídeo"],
     "按选区物理像素缩放，缩一半体积约剩四分之一" => ["Scales the selection, half size is about a quarter of the data", "選択範囲の実ピクセルで縮小、半分で容量は約 1/4", "선택 영역 픽셀 기준 축소, 절반이면 용량 약 1/4", "Réduit selon les pixels réels ; moitié = quart du poids", "Skaliert die Auswahl; halbe Größe, etwa ein Viertel der Daten", "Escala los píxeles; a la mitad queda un cuarto"],
     "延时截图" => ["Capture delay", "遅延キャプチャ", "지연 캡처", "Capture différée", "Verzögerte Aufnahme", "Captura con retardo"],

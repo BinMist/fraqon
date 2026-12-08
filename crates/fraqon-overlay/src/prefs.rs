@@ -351,7 +351,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::RecordFps(0),
                 label: fraqon_i18n::tr("录屏帧率"),
-                hint: Some(fraqon_i18n::tr("画面越流畅文件越大；GIF 固定 12 fps")),
+                hint: Some(fraqon_i18n::tr("画面越流畅文件越大；动图（GIF / APNG / WebP）固定 12 fps")),
                 kind: Select { count: 3 },
             },
             RowSpec {
