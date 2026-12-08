@@ -1206,3 +1206,22 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 因此 `SaveFormat::Webp` 从「有损」改为「无损」：`is_lossy()` 只留 JPEG，质量滑块在 WebP 下置灰，文案改成「仅 JPEG 生效，PNG 与 WebP 都是无损」。
 
 验证：`cargo test --workspace` 全绿、`cargo clippy --all-targets` 零告警；`dist/Fraqon.app/Contents/MacOS/fraqon-anim` 对 `/tmp/src.mp4` 产出 25 帧 APNG 与动图 WebP（Pillow 可读）。
+
+## 41. 多屏真机验证（混合缩放 ≤1px）（✅ 2026-12-08）
+
+### 41.1 验法
+- 本机只有一块 2x 内置屏，用 CoreGraphics 的虚拟显示器（`CGVirtualDisplay`，1920×1080 @1x）拼出「2x + 1x」的真实混合缩放环境；对系统与 SCK 来说它就是一块外接屏，不是 mock。
+- 靶子：一块画黑白棋盘 + 6×6 红角标的无边框浮窗，落在 1x 屏上，保证内容非均匀、错位可被逐像素量出来。
+- 新增探针 `crates/fraqon-capture-mac/examples/region_probe.rs`：同一块内容走「整屏抓取」与「选区抓取」两条路径，把选区帧在整屏帧里滑 -3..3 px 找最佳匹配，比对 `round(roi*scale)` 的理论偏移。
+
+### 41.2 实测结果
+- 2x 内置屏：整数点选区 0 px 偏移；199×149 奇数点 0 px；半点（100.5）1 px。
+- 1x 虚拟屏：整数点 0 px；奇数点 0 px；半点 1 px。
+- SCK 对半点原点是向下取整，我们算的是四舍五入，所以只有「选区落在半点」时差 1 px，尺寸始终与理论一致。验收 ≤1 px 通过。
+- 端到端：光标放到 1x 屏 → `FRAQON_AUTOCAPTURE` 拉起覆盖层 → 合成鼠标拖 200×300 点 → 落盘 `200×300` 像素；同尺寸在 2x 屏落盘 `400×600` 像素，与直接整屏抓取裁剪比对，最佳偏移正好落在理论位置 (1400,800)，偏移 0 px。
+
+### 41.3 顺手修的真 bug
+- `cover_screen` 原来只按「窗口尺寸 == 屏幕尺寸」找 NSScreen：两块同型号外接（尺寸完全一样）时会永远铺第一块。改成先按「CG 原点换算到 NSScreen 坐标 + 尺寸」精确匹配，再退回按尺寸，最后才铺主屏。
+- 单测补两条：`mixed_scale_displays_map_by_origin_and_size`、`same_size_displays_are_not_confused`。
+
+验证：`cargo test -p fraqon-app` 7 通过、clippy 零告警；两屏同时在线时 `region_probe` 最差 1 px。

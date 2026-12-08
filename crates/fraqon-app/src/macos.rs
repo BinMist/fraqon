@@ -600,7 +600,7 @@ impl App {
                 .expect("create overlay window"),
         );
         window.set_cursor(CursorIcon::Crosshair);
-        cover_screen(&window, size, scale);
+        cover_screen(&window, size, scale, origin);
         activate_app();
 
         let presenter = Presenter::new(&window, size.width, size.height, self.scale);
@@ -3779,7 +3779,12 @@ fn capture_once(
 ///
 /// winit 的 `WindowLevel` 最高只到 `NSFloatingWindowLevel`（3），够不到菜单栏
 /// （25）。普通窗口会被系统压到菜单栏下方，截到的帧整体下沉 32 pt。
-fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64) {
+fn cover_screen(
+    window: &Window,
+    size: PhysicalSize<u32>,
+    scale: f64,
+    origin: (f64, f64),
+) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSScreen, NSStatusWindowLevel, NSWindowCollectionBehavior};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -3809,15 +3814,31 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64) {
                 | NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary,
         );
-        // 多屏：找和这块窗口同尺寸同缩放的那块 NSScreen，别一律铺主屏。
+        // 多屏：找和这块窗口同原点同尺寸的那块 NSScreen，别一律铺主屏。
+        //
+        // 只按尺寸找，两块同型号外接（尺寸一模一样）时会永远命中第一块；
+        // 所以先按「原点 + 尺寸」精确匹配，再退回按尺寸，最后才铺主屏。
         let screens = NSScreen::screens(mtm);
         let want_w = size.width as f64 / scale;
         let want_h = size.height as f64 / scale;
-        let target = screens.iter().find(|screen| {
+        // CG 原点是主屏左上、y 向下；NSScreen.frame 原点是主屏左下、y 向上。
+        let main_height = NSScreen::mainScreen(mtm)
+            .map(|screen| screen.frame().size.height)
+            .unwrap_or(0.0);
+        let want_x = origin.0;
+        let want_y = main_height - origin.1 - want_h;
+        let by_both = screens.iter().find(|screen| {
+            let frame = screen.frame();
+            (frame.size.width - want_w).abs() < 1.0
+                && (frame.size.height - want_h).abs() < 1.0
+                && (frame.origin.x - want_x).abs() < 1.0
+                && (frame.origin.y - want_y).abs() < 1.0
+        });
+        let by_size = screens.iter().find(|screen| {
             let frame = screen.frame();
             (frame.size.width - want_w).abs() < 1.0 && (frame.size.height - want_h).abs() < 1.0
         });
-        match target {
+        match by_both.or(by_size) {
             Some(screen) => ns_window.setFrame_display(screen.frame(), true),
             None => {
                 if let Some(screen) = NSScreen::mainScreen(mtm) {
@@ -4136,6 +4157,38 @@ mod tests {
         );
         assert_eq!(
             match_display_in(&displays, (1512.0, 0.0), PhysicalSize::new(3840, 2160), 2.0),
+            1
+        );
+    }
+
+    /// 混合缩放：2x 内置屏 + 1x 外接屏（原点不同、尺寸不同）。
+    #[test]
+    fn mixed_scale_displays_map_by_origin_and_size() {
+        let mut big = display(0.0, 0.0, 1512.0, 982.0);
+        let mut small = display(1512.0, 0.0, 1920.0, 1080.0);
+        small.pixels = fraqon_core::Size::new(1920.0, 1080.0);
+        small.scale = 1.0;
+        big.pixels = fraqon_core::Size::new(3024.0, 1964.0);
+        let displays = vec![big, small];
+        assert_eq!(
+            match_display_in(&displays, (0.0, 0.0), PhysicalSize::new(3024, 1964), 2.0),
+            0
+        );
+        assert_eq!(
+            match_display_in(&displays, (1512.0, 0.0), PhysicalSize::new(1920, 1080), 1.0),
+            1
+        );
+    }
+
+    /// 两块同型号同尺寸的屏并排：原点不同，必须按原点分，不能永远命中第一块。
+    #[test]
+    fn same_size_displays_are_not_confused() {
+        let displays = vec![
+            display(0.0, 0.0, 1920.0, 1080.0),
+            display(1920.0, 0.0, 1920.0, 1080.0),
+        ];
+        assert_eq!(
+            match_display_in(&displays, (1920.0, 0.0), PhysicalSize::new(1920, 1080), 1.0),
             1
         );
     }
