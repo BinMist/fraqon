@@ -490,6 +490,53 @@ fn fill(canvas: &Canvas, path: &mut PathBuilder, color: Color) {
     canvas.draw_path(&path.detach(), &paint);
 }
 
+/// 荧光笔图标：用户给的马克笔轮廓（含椭圆弧，已由 SVG 的 a 指令转成三次贝塞尔）。
+/// 按 0..1 归一化后填充，路径本身闭合，不需要描边。
+fn draw_highlighter_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
+    let left = cx - size / 2.0;
+    let top = cy - size / 2.0;
+    let p = |x: f32, y: f32| (left + x * size, top + y * size);
+    let mut path = PathBuilder::new();
+    path.move_to(p(0.4600, 0.7947));
+    path.cubic_to(p(0.4943, 0.7598), p(0.5295, 0.7229), p(0.5658, 0.6841));
+    path.line_to(p(0.6210, 0.7356));
+    path.cubic_to(p(0.5742, 0.7858), p(0.5266, 0.8352), p(0.4781, 0.8838));
+    path.cubic_to(p(0.4706, 0.8914), p(0.4601, 0.8954), p(0.4494, 0.8948));
+    path.cubic_to(p(0.3560, 0.8897), p(0.2940, 0.9145), p(0.2223, 0.9862));
+    path.cubic_to(p(0.2111, 0.9974), p(0.1941, 1.0004), p(0.1797, 0.9938));
+    path.cubic_to(p(0.1688, 0.9888), p(0.1221, 0.9666), p(0.1101, 0.9610));
+    path.cubic_to(p(0.0816, 0.9476), p(0.0528, 0.9349), p(0.0236, 0.9230));
+    path.cubic_to(p(0.0124, 0.9185), p(0.0040, 0.9089), p(0.0011, 0.8971));
+    path.cubic_to(p(-0.0018, 0.8853), p(0.0011, 0.8729), p(0.0089, 0.8637));
+    path.cubic_to(p(0.0924, 0.7648), p(0.1137, 0.7055), p(0.1084, 0.5531));
+    path.cubic_to(p(0.1080, 0.5426), p(0.1120, 0.5325), p(0.1195, 0.5251));
+    path.cubic_to(p(0.2674, 0.3771), p(0.4531, 0.2098), p(0.6767, 0.0231));
+    path.cubic_to(p(0.7117, -0.0061), p(0.7633, -0.0038), p(0.7955, 0.0285));
+    path.line_to(p(0.9743, 0.2072));
+    path.cubic_to(p(1.0068, 0.2398), p(1.0088, 0.2919), p(0.9788, 0.3269));
+    path.cubic_to(p(0.8677, 0.4564), p(0.7935, 0.5424), p(0.7562, 0.5850));
+    path.line_to(p(0.6994, 0.5352));
+    path.cubic_to(p(0.7365, 0.4929), p(0.8106, 0.4070), p(0.9215, 0.2777));
+    path.cubic_to(p(0.9258, 0.2727), p(0.9255, 0.2652), p(0.9208, 0.2606));
+    path.line_to(p(0.7421, 0.0819));
+    path.cubic_to(p(0.7375, 0.0773), p(0.7302, 0.0770), p(0.7251, 0.0811));
+    path.cubic_to(p(0.7004, 0.1018), p(0.6762, 0.1222), p(0.6524, 0.1423));
+    path.line_to(p(0.8058, 0.2958));
+    path.line_to(p(0.7524, 0.3492));
+    path.line_to(p(0.5947, 0.1915));
+    path.cubic_to(p(0.4465, 0.3188), p(0.3177, 0.4361), p(0.2085, 0.5432));
+    path.line_to(p(0.4600, 0.7947));
+    path.line_to(p(0.4600, 0.7947));
+    path.move_to(p(0.3798, 0.8213));
+    path.line_to(p(0.1840, 0.6256));
+    path.cubic_to(p(0.1799, 0.7299), p(0.1556, 0.7961), p(0.0984, 0.8726));
+    path.cubic_to(p(0.1125, 0.8788), p(0.1268, 0.8854), p(0.1421, 0.8925));
+    path.cubic_to(p(0.1498, 0.8961), p(0.1709, 0.9061), p(0.1882, 0.9143));
+    path.cubic_to(p(0.2485, 0.8593), p(0.3082, 0.8299), p(0.3798, 0.8213));
+    path.line_to(p(0.3798, 0.8213));
+    fill(canvas, &mut path, color);
+}
+
 fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
     let cx = rect.center_x();
     let cy = rect.center_y();
@@ -532,14 +579,7 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
             fill.set_style(PaintStyle::Fill);
             canvas.draw_path(&nib.detach(), &fill);
         }
-        ToolbarButton::Highlight => {
-            // 一根粗斜线 + 一条细线，表示「宽笔触」。
-            let mut wide = paint.clone();
-            wide.set_stroke_width(6.0);
-            wide.set_color(skia_color(fg.with_alpha(150)));
-            canvas.draw_line((cx - 8.0, cy + 6.0), (cx + 8.0, cy - 6.0), &wide);
-            canvas.draw_line((cx - 8.0, cy + 6.0), (cx + 8.0, cy - 6.0), &paint);
-        }
+        ToolbarButton::Highlight => draw_highlighter_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Mosaic => {
             // 2×2 小方块，留缝，一眼看出是「打码」。
             let mut fill = paint.clone();
