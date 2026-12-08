@@ -20,7 +20,7 @@ use skia_safe::{
 
 /// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
 pub const WINDOW_W: f32 = 800.0;
-pub const WINDOW_H: f32 = 700.0;
+pub const WINDOW_H: f32 = 760.0;
 
 /// 侧栏宽度。
 const SIDEBAR_W: f32 = 196.0;
@@ -268,6 +268,7 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
         S::Shelf => t(Key::TrayShelf),
         S::NewNote => t(Key::NewNote),
         S::Search => t(Key::TraySearch),
+        S::Palette => t(Key::TrayPalette),
     }
 }
 
@@ -640,8 +641,8 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         (PrefsTab::Annotate, PrefsItem::Tool(_)) => ROW_H,
         // 按钮行留高一点，否则描边贴着卡片边显得挤。
         (PrefsTab::Annotate, PrefsItem::ResetKeys) => 34.0,
-        // 通用页十五条快捷键，38 会顶出页脚，压到 33 刚好装下。
-        (PrefsTab::General, PrefsItem::HotkeySlot(_)) => 28.0,
+        // 通用页快捷键从 15 条涨到 21 条（搜索 / 命令面板），28 会顶出页脚，压到 25。
+        (PrefsTab::General, PrefsItem::HotkeySlot(_)) => 25.0,
         // 25 pt 时十二行挤在一起、标签几乎贴着分隔线；32 pt 之后每行有呼吸。
         (PrefsTab::Annotate, _) => 32.0,
         // 贴图页八行，按 42 挤一挤刚好落在卡片里；两行只读键帽与按钮再矮一点。

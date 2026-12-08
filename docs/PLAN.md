@@ -1292,3 +1292,17 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - i18n：`SearchTitle / SearchEmpty / TraySearch` 八语言。
 - 验证：`cargo test --release` 全绿（`search.rs` 三条单测：AND 命中、空查询、词频排序）；真机 ⌥K 开出 560×520 搜索窗，三条索引正确列出（OCR · 刚刚 / 1 小时前 / 昨天）。
 - 待补：打字过滤与回车的真机人工确认（合成键盘事件仍进不了窗口，和便签编辑窗同一限制）；索引目前只收 OCR，剪贴板文字与便签要不要一起进索引未定。
+
+## 46. 插件系统（清单 / 隔离加载 / 命令面板）（2026-12-09）
+
+- 目录：`~/Library/Application Support/Fraqon/plugins/<id>/`，一个插件一个文件夹；`plugin.json` 必填 `id / name / exec`，可选 `version / description / commands[]`（每条命令 `id / title / args`）。
+- 扫描：`crates/fraqon-app/src/plugins.rs` 启动与每次打开面板时各扫一遍；清单解析失败、id 重复、可执行文件不存在的直接跳过并记日志，不打断主程序。
+- 隔离：插件代码不进主进程，每条命令起独立子进程执行（`Command::new(exec).args(...).current_dir(dir)`），注入 `FRAQON_PLUGIN_ID / FRAQON_PLUGIN_DIR / FRAQON_DATA_DIR`；stdout 回主线程开文字结果窗，非零退出弹通知。插件崩了带不走 Fraqon。
+- 入口：只放命令面板（首页不加入口，符合既有约定）。新热键槽 `HotkeySlot::Palette`（第 21 槽，默认 ⌥P）＋托盘菜单「命令面板」，`palette` 也进托盘 CLI 分发。
+- 命令面板：复用 `clipview` 列表与筛选，标题「命令面板」，右侧标来源（Fraqon / 插件）；内置 14 条（截图各模式、贴图剪贴板、贴图库、剪贴板历史、晾衣绳、新建便签、全局搜索、录屏、偏好设置），插件命令以「插件名 · 命令名」接在后面。输入过滤、回车/点击执行、Esc 关闭。
+- 执行：内置命令投递回 `AppEvent::Menu(...)` 复用原有分发；插件命令起线程跑子进程，结果投递 `AppEvent::PluginDone`。
+- 偏好设置：快捷键从 18 涨到 21 槽，通用页行高压到 25，窗口高 700 → 760，页脚断言仍通过。
+- i18n：`PaletteTitle / PaletteEmpty / TrayPalette` 八语言。
+- 示例：`plugins/hello/`（清单 + `run.sh`，两条命令）验证扫描、列表与子进程执行；`plugins.rs` 单测覆盖清单默认值、未知命令拒绝、真实脚本执行。
+- 验证：`cargo test --release` 全绿；真机 ⌥P 开出 560×520 命令面板，14 条内置 + 2 条示例插件共 16 条，右侧来源正确。
+- 待补：插件启用 / 停用开关、热键触发插件命令、插件市场在线安装（P2 第 ⑥ 项）。

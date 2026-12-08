@@ -72,11 +72,31 @@ pub(crate) enum MenuAction {
     Shelf,
     /// ⌥K：OCR 索引里搜字。
     Search,
+    /// ⌥P：命令面板（内置命令 + 插件命令）。
+    Palette,
+    /// 新建便签（命令面板 / 托盘共用）。
+    NewNote,
     /// ⌥⇧V：打开剪贴板历史。
     Clipboard,
     Reveal,
     Preferences,
     Quit,
+}
+
+/// 命令面板里一条命令的来源。
+#[derive(Clone, Debug)]
+enum PaletteRun {
+    /// 内置动作，直接复用托盘那套 MenuAction。
+    Builtin(MenuAction),
+    /// 插件命令：插件下标 + 命令 id。
+    Plugin(usize, String),
+}
+
+#[derive(Clone, Debug)]
+struct PaletteEntry {
+    title: String,
+    source: &'static str,
+    run: PaletteRun,
 }
 
 /// 成品交出去之前要做的二次加工。
@@ -107,8 +127,14 @@ pub(crate) enum AppEvent {
     NewNote,
     /// 全局搜索：OCR 索引里找字。
     Search,
+    /// 命令面板。
+    Palette,
     /// 后台 OCR 完的文字，回主线程追加进全文索引。
     IndexText(String),
+    /// 命令面板：用户选中了第 n 条。
+    PaletteRun(usize),
+    /// 命令面板：插件子进程跑完了。
+    PluginDone { title: String, result: Result<String, String> },
     /// 贴图缩放攒到一帧了，可以落地。
     PinZoom,
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
@@ -321,6 +347,10 @@ struct App {
     notes: Vec<crate::notes::Note>,
     /// OCR 全文索引（搜索窗的数据源）。
     search: Vec<crate::search::Entry>,
+    /// 命令面板里的条目（打开时重建）。
+    palette: Vec<PaletteEntry>,
+    /// 插件清单（启动时扫一遍，打开面板时再扫）。
+    plugins: Vec<crate::plugins::Plugin>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -394,6 +424,8 @@ impl App {
             history: crate::history::History::load(),
             notes: crate::notes::load(),
             search: crate::search::load(),
+            palette: Vec::new(),
+            plugins: Vec::new(),
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -461,6 +493,7 @@ impl App {
                     18 => AppEvent::Menu(MenuAction::Shelf),
                     19 => AppEvent::NewNote,
                     20 => AppEvent::Search,
+                    21 => AppEvent::Palette,
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
@@ -2121,6 +2154,10 @@ impl App {
         match action {
             crate::panels::Action::None => {}
             crate::panels::Action::Close => self.close_panel(),
+            crate::panels::Action::PaletteRun(index) => {
+                // 这里没有 event_loop，转一圈再执行。
+                let _ = self.proxy.send_event(AppEvent::PaletteRun(index));
+            }
             crate::panels::Action::CopySearch(id) => {
                 if let Some(entry) = self.search.iter().find(|entry| entry.id == id) {
                     let text = entry.text.clone();
@@ -2850,6 +2887,9 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Clipboard) => self.clipboard_panel(event_loop),
             AppEvent::Menu(MenuAction::Shelf) => self.shelf(event_loop),
             AppEvent::Menu(MenuAction::Search) => self.open_search(event_loop),
+            AppEvent::Menu(MenuAction::Palette) => self.open_palette(event_loop),
+            AppEvent::Menu(MenuAction::NewNote) => self.open_note(event_loop),
+            AppEvent::PaletteRun(index) => self.run_palette(event_loop, index),
             AppEvent::ShelfRefresh => {
                 if let Some(panel) = self.panel.as_ref() {
                     panel.window.request_redraw();
@@ -2862,6 +2902,15 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
             AppEvent::NewNote => self.open_note(event_loop),
             AppEvent::Search => self.open_search(event_loop),
+            AppEvent::Palette => self.open_palette(event_loop),
+            AppEvent::PluginDone { title, result } => match result {
+                Ok(out) if !out.is_empty() => self.open_text_panel(event_loop, "插件输出", format!("{title}\n\n{out}")),
+                Ok(_) => tracing::info!("插件 {title} 没有输出"),
+                Err(err) => {
+                    tracing::error!("插件 {title} 失败：{err}");
+                    notify("Fraqon", &format!("插件 {title} 失败：{err}"));
+                }
+            },
             AppEvent::IndexText(text) => {
                 crate::search::add(&mut self.search, &text);
                 tracing::info!("全文索引 +1 条（共 {} 条）", self.search.len());
@@ -3190,6 +3239,93 @@ impl App {
                 }
             }
             None => tracing::error!("便签编辑窗建不出来"),
+        }
+    }
+
+    /// 命令面板：内置命令在前，插件命令在后；不放进顶栏，只留命令面板入口。
+    fn open_palette(&mut self, event_loop: &ActiveEventLoop) {
+        use MenuAction as M;
+        self.plugins = crate::plugins::scan();
+        let mut entries: Vec<PaletteEntry> = Vec::new();
+        let mut push = |title: &str, run: PaletteRun, source: &'static str| {
+            entries.push(PaletteEntry { title: title.to_owned(), source, run });
+        };
+        push("截图", PaletteRun::Builtin(M::Capture), "Fraqon");
+        push("截取窗口", PaletteRun::Builtin(M::CaptureWindow), "Fraqon");
+        push("预设区域", PaletteRun::Builtin(M::CapturePreset), "Fraqon");
+        push("重复上次区域", PaletteRun::Builtin(M::CaptureLast), "Fraqon");
+        push("滚动长截图", PaletteRun::Builtin(M::CaptureLong), "Fraqon");
+        push("多窗口截图", PaletteRun::Builtin(M::CaptureMulti), "Fraqon");
+        push("贴图剪贴板", PaletteRun::Builtin(M::PinClipboard), "Fraqon");
+        push("贴图库", PaletteRun::Builtin(M::PinLib), "Fraqon");
+        push("剪贴板历史", PaletteRun::Builtin(M::Clipboard), "Fraqon");
+        push("晾衣绳", PaletteRun::Builtin(M::Shelf), "Fraqon");
+        push("新建便签", PaletteRun::Builtin(M::NewNote), "Fraqon");
+        push("全局搜索", PaletteRun::Builtin(M::Search), "Fraqon");
+        push("开始 / 停止录屏", PaletteRun::Builtin(M::Record), "Fraqon");
+        push("偏好设置", PaletteRun::Builtin(M::Preferences), "Fraqon");
+        for (index, plugin) in self.plugins.iter().enumerate() {
+            for command in &plugin.manifest.commands {
+                entries.push(PaletteEntry {
+                    title: format!("{} · {}", plugin.manifest.name, command.title),
+                    source: "插件",
+                    run: PaletteRun::Plugin(index, command.id.clone()),
+                });
+            }
+        }
+        self.palette = entries;
+        let rows: Vec<fraqon_overlay::clipview::Row> = self
+            .palette
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| fraqon_overlay::clipview::Row {
+                text: entry.title.clone(),
+                // 右侧只显示来源（内置 / 插件），没有时间。
+                when: String::new(),
+                kind: fraqon_overlay::clipview::Kind::Text,
+                thumb: None,
+                index,
+                source: entry.source.to_owned(),
+            })
+            .collect();
+        tracing::info!("命令面板：{} 条（插件 {} 个）", rows.len(), self.plugins.len());
+        match crate::panels::Panel::new_palette(event_loop, rows) {
+            Some(panel) => {
+                panel.window.focus_window();
+                self.show_panel(panel);
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            None => tracing::error!("命令面板建不出来"),
+        }
+    }
+
+    /// 执行命令面板里的第 n 条：内置的直接投递，插件的起子进程。
+    fn run_palette(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+        let Some(entry) = self.palette.get(index).cloned() else {
+            return;
+        };
+        self.close_panel();
+        match entry.run {
+            PaletteRun::Builtin(action) => {
+                tracing::info!("命令面板：执行 {}", entry.title);
+                // 走同一套分发，别为每种命令再写一遍分支。
+                let _ = self.proxy.send_event(AppEvent::Menu(action));
+                let _ = event_loop;
+            }
+            PaletteRun::Plugin(plugin, command) => {
+                let Some(plugin) = self.plugins.get(plugin).cloned() else {
+                    return;
+                };
+                let title = format!("{} · {command}", plugin.manifest.name);
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let result = crate::plugins::run(&plugin, &command).map(|(out, _)| out);
+                    let _ = proxy.send_event(AppEvent::PluginDone { title, result });
+                });
+            }
         }
     }
 
@@ -3984,6 +4120,7 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "clipboard" => MenuAction::Clipboard,
         "shelf" => MenuAction::Shelf,
         "search" => MenuAction::Search,
+        "palette" => MenuAction::Palette,
         "reveal" => MenuAction::Reveal,
         "prefs" => MenuAction::Preferences,
         "quit" => MenuAction::Quit,

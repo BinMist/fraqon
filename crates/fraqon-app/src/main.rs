@@ -16,6 +16,7 @@ mod menu;
 mod output;
 mod panels;
 mod pins;
+mod plugins;
 #[cfg(target_os = "macos")]
 mod prefs;
 mod present;
