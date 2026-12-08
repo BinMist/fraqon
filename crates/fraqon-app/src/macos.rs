@@ -149,6 +149,10 @@ pub(crate) enum AppEvent {
     OpenMarket,
     /// 检查更新（About 页按钮）。
     CheckUpdate,
+    /// 用户确认安装应用更新：下载 + 校验 + 解包。
+    UpdateInstall(crate::updates::Release),
+    /// 更新包准备好了（`Fraqon.app` 路径 + 版本），主线程做替换并退出。
+    UpdateReady(Result<(std::path::PathBuf, String), String>),
     /// 启动后台检查插件更新。
     CheckPluginUpdates,
     /// 插件更新检查结果：逐条可升级项。
@@ -457,6 +461,8 @@ struct App {
     market: Vec<crate::market::Entry>,
     /// 确认窗正在等哪个条目的「安装」。
     pending_market: Option<usize>,
+    /// 确认窗正在等哪个应用版本的「安装」。
+    pending_update: Option<crate::updates::Release>,
     /// 磁盘上的全部插件（含停用的），命令面板据此给开关项。
     all_plugins: Vec<crate::plugins::Plugin>,
     /// 已注册的插件命令热键：「插件 id::命令 id」，下标对应热键 id - 1000。
@@ -540,6 +546,7 @@ impl App {
             plugins: Vec::new(),
             market: Vec::new(),
             pending_market: None,
+            pending_update: None,
             all_plugins: Vec::new(),
             plugin_hotkey_map: Vec::new(),
             plugin_updates: Vec::new(),
@@ -2395,12 +2402,16 @@ impl App {
                 let _ = self.proxy.send_event(AppEvent::MarketConfirm(index));
             }
             crate::panels::Action::ConfirmYes => {
-                if let Some(index) = self.pending_market.take() {
+                if let Some(release) = self.pending_update.take() {
+                    let _ = self.proxy.send_event(AppEvent::UpdateInstall(release));
+                } else if let Some(index) = self.pending_market.take() {
                     let _ = self.proxy.send_event(AppEvent::MarketInstall(index));
                 }
+                self.close_panel();
             }
             crate::panels::Action::ConfirmNo => {
                 self.pending_market = None;
+                self.pending_update = None;
                 self.close_panel();
             }
             crate::panels::Action::PaletteRun(index) => {
@@ -3165,6 +3176,22 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::OpenMarket => self.open_market(event_loop),
             AppEvent::CheckUpdate => self.check_update(),
             AppEvent::CheckPluginUpdates => self.check_plugin_updates(),
+            AppEvent::UpdateInstall(release) => {
+                tracing::info!("开始下载更新 {}", release.version);
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let version = release.version.clone();
+                    let result = crate::updates::prepare(&release).map(|app| (app, version));
+                    let _ = proxy.send_event(AppEvent::UpdateReady(result));
+                });
+            }
+            AppEvent::UpdateReady(result) => match result {
+                Ok((app, version)) => self.start_update(event_loop, app, version),
+                Err(err) => {
+                    tracing::error!("更新包准备失败：{err}");
+                    notify("Fraqon", &format!("更新失败：{err}"));
+                }
+            },
             AppEvent::PluginUpdates(list) => {
                 if list.is_empty() {
                     tracing::info!("插件更新检查：已是最新");
@@ -3196,7 +3223,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.plugin_updates = list;
             }
             AppEvent::Guide => self.show_guide(event_loop),
-            AppEvent::UpdateChecked(result) => self.show_update(result),
+            AppEvent::UpdateChecked(result) => self.show_update(event_loop, result),
             AppEvent::MarketLoaded(result) => self.show_market(event_loop, result),
             AppEvent::MarketInstall(index) => self.install_market(index),
             AppEvent::MarketConfirm(index) => self.confirm_market(event_loop, index),
@@ -3823,6 +3850,104 @@ impl App {
     }
 
     /// 检查更新：线程里拉清单，回事件循环再比版本（网络慢不冻设置窗）。
+    /// 应用更新确认窗：列版本、备注与校验和前缀，点「安装」才下载。
+    fn confirm_update(&mut self, event_loop: &ActiveEventLoop, release: crate::updates::Release) {
+        use fraqon_overlay::clipview;
+        let sha = release.sha256.chars().take(8).collect::<String>();
+        let note = release.notes.lines().next().unwrap_or_default().to_owned();
+        let rows = vec![
+            clipview::Row {
+                text: format!(
+                    "{} v{}",
+                    fraqon_i18n::t(fraqon_i18n::Key::UpdateTitle),
+                    release.version
+                ),
+                when: String::new(),
+                kind: clipview::Kind::Text,
+                thumb: None,
+                index: 0,
+                source: if sha.is_empty() {
+                    note
+                } else {
+                    format!("{note} · SHA-256 {sha}")
+                },
+            },
+            clipview::Row {
+                text: fraqon_i18n::t(fraqon_i18n::Key::ConfirmCancel).to_owned(),
+                when: String::new(),
+                kind: clipview::Kind::Text,
+                thumb: None,
+                index: 1,
+                source: String::new(),
+            },
+        ];
+        if std::env::var("FRAQON_AUTOUPDATEINSTALL").is_ok() {
+            let proxy = self.proxy.clone();
+            let release = release.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                let _ = proxy.send_event(AppEvent::UpdateInstall(release));
+            });
+        }
+        self.pending_update = Some(release);
+        match crate::panels::Panel::new_confirm(
+            event_loop,
+            rows,
+            fraqon_i18n::t(fraqon_i18n::Key::UpdateTitle),
+        ) {
+            Some(panel) => self.show_panel(panel),
+            None => tracing::error!("更新确认窗建不出来"),
+        }
+    }
+
+    /// 下载校验完：写一个等本进程退出后替换 .app 的脚本，然后退出让位。
+    fn start_update(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        app: std::path::PathBuf,
+        version: String,
+    ) {
+        let Ok(exe) = std::env::current_exe() else {
+            notify("Fraqon", "拿不到当前程序路径，无法自动更新");
+            return;
+        };
+        let Some(bundle) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) else {
+            notify("Fraqon", "当前不是 .app 运行，无法自动更新");
+            return;
+        };
+        if bundle.extension().is_none_or(|ext| ext != "app") {
+            notify("Fraqon", "开发环境下不替换应用，请手动安装");
+            return;
+        }
+        let log = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join("Library/Logs/Fraqon/update.log");
+        let script = std::env::temp_dir().join(format!("fraqon-update-{}.sh", std::process::id()));
+        let body = format!(
+            "#!/bin/sh\nexec >>\"{log}\" 2>&1\nAPP=\"$1\"; NEW=\"$2\"; PID=\"$3\"\necho waiting $PID\nwhile kill -0 \"$PID\" 2>/dev/null; do sleep 0.2; done\nrm -rf \"$APP.old\"\nif mv \"$APP\" \"$APP.old\"; then\n  if ditto \"$NEW\" \"$APP\"; then\n    rm -rf \"$APP.old\"\n    xattr -dr com.apple.quarantine \"$APP\" 2>/dev/null\n    echo updated to {version}\n    open \"$APP\"\n  else\n    echo ditto failed, rolling back\n    rm -rf \"$APP\"\n    mv \"$APP.old\" \"$APP\"\n    open \"$APP\"\n  fi\nelse\n  echo move old app failed\nfi\nrm -rf \"$(dirname \"$NEW\")\"\nrm -f \"$0\"\n",
+            log = log.display(),
+            version = version
+        );
+        if let Err(err) = std::fs::write(&script, body) {
+            notify("Fraqon", &format!("写更新脚本失败：{err}"));
+            return;
+        }
+        let spawn = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .arg(bundle)
+            .arg(&app)
+            .arg(std::process::id().to_string())
+            .spawn();
+        match spawn {
+            Ok(_) => {
+                tracing::info!("应用更新已排好：{} -> {}", version, bundle.display());
+                notify("Fraqon", &format!("正在安装 {version}，重启后生效"));
+                self.close_panel();
+                event_loop.exit();
+            }
+            Err(err) => notify("Fraqon", &format!("启动更新脚本失败：{err}")),
+        }
+    }
+
     fn check_update(&mut self) {
         let url = crate::updates::index_url(&self.settings.update_url);
         tracing::info!("检查更新：拉清单 {url}");
@@ -3834,21 +3959,16 @@ impl App {
     }
 
     /// 清单回来了：比版本，有新版本就开下载页。
-    fn show_update(&mut self, result: Result<crate::updates::Release, String>) {
+    fn show_update(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        result: Result<crate::updates::Release, String>,
+    ) {
         match result {
             Ok(release) => {
                 if crate::updates::is_newer(&release.version, crate::updates::current()) {
-                    tracing::info!("发现新版本 {}", release.version);
-                    notify(
-                        "Fraqon",
-                        &format!("发现新版本 {}，已打开下载页", release.version),
-                    );
-                    let url = if release.url.is_empty() {
-                        "https://fraqon.app/download"
-                    } else {
-                        release.url.as_str()
-                    };
-                    crate::output::open_url(url);
+                    tracing::info!("发现新版本 {}，等待确认安装", release.version);
+                    self.confirm_update(event_loop, release);
                 } else {
                     tracing::info!("已是最新版本 {}", crate::updates::current());
                     notify(
@@ -3909,7 +4029,11 @@ impl App {
                 source: String::new(),
             },
         ];
-        match crate::panels::Panel::new_confirm(event_loop, rows) {
+        match crate::panels::Panel::new_confirm(
+            event_loop,
+            rows,
+            fraqon_i18n::t(fraqon_i18n::Key::ConfirmTitle),
+        ) {
             Some(panel) => {
                 panel.window.focus_window();
                 self.show_panel(panel);

@@ -182,6 +182,8 @@ pub(crate) struct Panel {
     shelf_meta: Vec<(usize, Vec<u8>, bool)>,
     /// 新建 / 编辑便签的草稿；只有 `Kind::NoteEdit` 用。
     note_text: String,
+    /// 确认窗自定义标题（插件安装 / 应用更新各用各的），`None` 用 i18n 默认。
+    confirm_title: Option<String>,
     /// 正在改哪张便签（`None` 表示新建）。
     note_editing: Option<u64>,
     /// 绳上第一张被挤掉的那次下落动画的起点。
@@ -329,10 +331,11 @@ impl Panel {
     pub(crate) fn new_confirm(
         event_loop: &ActiveEventLoop,
         rows: Vec<clipview::Row>,
+        title: &str,
     ) -> Option<Self> {
         let mut panel = Self::new_styled(
             event_loop,
-            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ConfirmTitle)),
+            &format!("Fraqon · {title}"),
             f64::from(clipview::PANEL_W),
             220.0,
             Kind::Confirm,
@@ -347,6 +350,7 @@ impl Panel {
                 220.0,
             ));
         panel.center_top();
+        panel.confirm_title = Some(title.to_owned());
         panel.clip_all = rows;
         panel.apply_clip_filter();
         focus(&panel.window);
@@ -623,6 +627,7 @@ impl Panel {
             exclude_rows: Vec::new(),
             shelf_cards: Vec::new(),
             note_text: String::new(),
+            confirm_title: None,
             note_editing: None,
             shelf_drop: None,
             shelf_meta: Vec::new(),
@@ -932,7 +937,9 @@ impl Panel {
             Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Confirm => {
                 let (title, empty) = match &self.kind {
                     Kind::Confirm => (
-                        fraqon_i18n::t(fraqon_i18n::Key::ConfirmTitle),
+                        self.confirm_title
+                            .as_deref()
+                            .unwrap_or_else(|| fraqon_i18n::t(fraqon_i18n::Key::ConfirmTitle)),
                         fraqon_i18n::t(fraqon_i18n::Key::ConfirmEmpty),
                     ),
                     Kind::Guide => (

@@ -1419,3 +1419,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 通知去重：`Settings.plugin_update_seen` 记住上次提示过的「名称::新版本」签名，同一批更新只在首次发现时弹系统通知；没有可升级项时清空签名并落盘。
 - 安装 / 升级完成后立即再查一次，面板角标随安装结果收敛，不会整场会话停在旧数量。
 - 真机验证：索引 0.5.0、本地 0.4.0，启动 600 ms 检查日志「插件更新检查：1 个可升级（市场示例 v0.4.0 → v0.5.0）」，命令面板首行显示「插件市场（1 个可升级）」。`cargo test --release` 全绿。
+
+## §60 应用更新闭环：确认、校验、替换、重启
+
+- `updates::Release` 增 `sha256`；`updates::prepare` 负责「下载（curl / file:// 直拷）→ shasum 校验 → ditto 解包 → 找 `Fraqon.app`」，清单缺 64 位 SHA-256 直接拒绝，临时目录在失败路径上清掉。
+- 检查到新版本不再自动打开下载页，而是弹 560×220 确认窗（标题「安装更新」，第一行「安装更新 vX」+ 备注与 SHA-256 前 8 位，第二行「取消」）；`Panel::new_confirm` 增加自定义标题参数，`App.pending_update` 与市场安装互斥。
+- 点「安装」后后台准备更新包，主线程写一个 `/bin/sh` 替换脚本再 `event_loop.exit()`：脚本等原 PID 退出 → 旧 `.app` 改名 `.old` → `ditto` 覆盖 → 去 quarantine → `open` 重启；失败自动回滚旧包，日志写 `~/Library/Logs/Fraqon/update.log`。
+- 开发环境（binary 不在 `.app` 里）拒绝替换并提示；`FRAQON_AUTOUPDATEINSTALL=1` 为联调钩子，确认窗 900 ms 后自动点安装。
+- 真机验证：本地更新包 0.2.0、SHA `d00cf7a4…`，确认窗正常；自动安装后日志「应用更新已排好：0.2.0」，update.log「updated to 0.2.0」，PID 从 30850 换成 30919，`dist/Fraqon.app` 完好。`cargo test --release` 全绿（新增缺 SHA 拒绝、嵌套 .app 查找两条单测）。
