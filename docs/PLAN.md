@@ -1280,3 +1280,4 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 配置：`Settings` 新增 `shelf_edge=true / shelf_on_new=false / shelf_keep=8 / shelf_size=Medium`，旧配置文件靠 `#[serde(default)]` 补齐。
 - i18n：新增 15 条中文串补英 / 日 / 韩 / 法 / 德 / 西六语（`tr()` 的 ROWS 表）。
 - 验证：`cargo test -p fraqon-overlay` 46 条全绿；`FRAQON_AUTOPREFS=7` 直开晾衣绳页签截图确认排版与四行控件；手改 `shelf_size=Large` 真机唤出，卡明显变宽、窗口变高、菜单栏依旧完整；复制一张图片后绳自动放下且不再立刻收起。
+- 抓帧排掉自己（`0b9f` 修）：`SCContentFilter` 之前是 `with_excluding_windows(&[])`，而 SCK 的帧是在覆盖层已经铺上屏幕之后才回来的（实测首帧 1.3 s），于是选区那层半透明黑被拍进成品——历史里那些整屏压暗的截图就是这么来的。现在 `MacCapture` 缓存本进程自己的窗口（`SCShareableContent::windows()` 里按 pid 过滤，250 ms 复用一次，窗口指纹进 `CaptureKey`），建 filter 时整批排除。验证：`--capture-preset` 自动抓一块白底区域，改前最亮 176（白被压到 ~140），改后 255、角落 249。

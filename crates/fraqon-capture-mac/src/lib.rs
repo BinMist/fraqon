@@ -24,7 +24,7 @@ use fraqon_core::Size;
 use fraqon_core::geometry::{DisplaySpace, Rect};
 use screencapturekit::cg::CGRect;
 use screencapturekit::screenshot_manager::{CGImageExt, SCScreenshotManager};
-use screencapturekit::shareable_content::{SCDisplay, SCShareableContent};
+use screencapturekit::shareable_content::{SCDisplay, SCShareableContent, SCWindow};
 use screencapturekit::stream::configuration::SCStreamConfiguration;
 use screencapturekit::stream::content_filter::SCContentFilter;
 
@@ -106,6 +106,8 @@ struct DisplayEntry {
 struct CaptureKey {
     display: usize,
     roi: Option<(u64, u64, u64, u64)>,
+    /// 本进程当前可见窗口的指纹：窗口一变，缓存里的 filter 就不再有效。
+    own: u64,
 }
 
 struct CachedCapture {
@@ -116,6 +118,9 @@ struct CachedCapture {
 /// macOS 捕获后端。构造即完成权限检查与显示器枚举。
 pub struct MacCapture {
     displays: Vec<DisplayEntry>,
+    /// 本进程自己的窗口（覆盖层、面板、贴图……）。抓帧时必须排掉：
+    /// SCK 的帧在窗口铺上屏幕之后才回来，不排就会把选区遮罩一起拍进成品。
+    own: Mutex<(Option<Instant>, Vec<SCWindow>, u64)>,
     /// 抓帧时是否把鼠标指针一起截进来（SCK 的 `showsCursor`）。
     /// 构造时定死：config 是缓存复用的，中途改值会让缓存里的 config 全部失效。
     shows_cursor: bool,
@@ -179,6 +184,7 @@ impl MacCapture {
             .collect();
         Ok(Self {
             displays,
+            own: Mutex::new((None, Vec::new(), 0)),
             shows_cursor,
             cache: Mutex::new(HashMap::new()),
         })
@@ -226,6 +232,32 @@ impl MacCapture {
 }
 
 impl MacCapture {
+    /// 列出本进程自己的窗口，顺带算个指纹。250 ms 内复用，别每次抓帧都重新枚举。
+    fn own_windows(&self) -> (Vec<SCWindow>, u64) {
+        let mut slot = self.own.lock().unwrap();
+        let stale = slot.0.is_none_or(|at: Instant| at.elapsed() > Duration::from_millis(250));
+        if stale {
+            let pid = std::process::id() as i32;
+            if let Ok(content) = SCShareableContent::get() {
+                let windows: Vec<SCWindow> = content
+                    .windows()
+                    .into_iter()
+                    .filter(|window| {
+                        window
+                            .owning_application()
+                            .is_some_and(|app| app.process_id() == pid)
+                    })
+                    .collect();
+                let fingerprint = windows.iter().fold(0u64, |acc, window| {
+                    acc.wrapping_mul(1_000_003)
+                        .wrapping_add(u64::from(window.window_id()))
+                });
+                *slot = (Some(Instant::now()), windows, fingerprint);
+            }
+        }
+        (slot.1.clone(), slot.2)
+    }
+
     fn capture_inner(
         &self,
         display: usize,
@@ -237,6 +269,9 @@ impl MacCapture {
             .ok_or(CaptureError::DisplayUnavailable(display))?;
         let info = entry.info;
         let mut timing = StageTiming::default();
+
+        // 先弄清自己有哪些窗口，filter 里要把它们排掉（见 `own` 字段的注释）。
+        let (own, own_hash) = self.own_windows();
 
         let started = Instant::now();
         let (key, source_rect, target) = match roi {
@@ -258,12 +293,13 @@ impl MacCapture {
                             width.to_bits(),
                             height.to_bits(),
                         )),
+                        own: own_hash,
                     },
                     Some((clamped, px, py)),
                     Size::new(px as f64, py as f64),
                 )
             }
-            None => (CaptureKey { display, roi: None }, None, info.pixels),
+            None => (CaptureKey { display, roi: None, own: own_hash }, None, info.pixels),
         };
 
         // 缓存命中就直接拿走；未命中才建一套，并在抓帧完成后写回。
@@ -271,9 +307,10 @@ impl MacCapture {
         let (filter, config, fresh) = match cache.remove(&key) {
             Some(entry) => (entry.filter, entry.config, false),
             None => {
+                let refs: Vec<&SCWindow> = own.iter().collect();
                 let filter = SCContentFilter::create()
                     .with_display(&entry.display)
-                    .with_excluding_windows(&[])
+                    .with_excluding_windows(&refs)
                     .build()
                     .map_err(|e| CaptureError::Backend(format!("建 SCContentFilter 失败：{e}")))?;
                 let mut config =
