@@ -120,6 +120,8 @@ pub(crate) struct Panel {
     modifiers: ModifiersState,
     /// 晾衣绳的动画时钟（Panel 打开那一刻）。
     opened: std::time::Instant,
+    /// 光标是否还停在晾衣绳这块区域里（非 key 窗口收不到移动事件，靠主线程轮询喂）。
+    shelf_in: bool,
 }
 
 impl Panel {
@@ -314,6 +316,7 @@ impl Panel {
             shelf_meta: Vec::new(),
             hover_record: None,
             opened: std::time::Instant::now(),
+            shelf_in: false,
             modifiers: ModifiersState::empty(),
         })
     }
@@ -497,7 +500,9 @@ impl Panel {
                     // 目标样式没有说明文字：操作提示留在贴图库面板里，绳上只挂照片。
                     hint: "",
                     // 鼠标进来才开始晃，鼠标走了立刻停住，避免后台一直重绘。
-                    wind: self.hover.map(|_| self.opened.elapsed().as_secs_f32()),
+                    wind: self
+                        .shelf_in
+                        .then(|| self.opened.elapsed().as_secs_f32()),
                 };
                 let buffer = self.presenter.buffer_mut();
                 // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
@@ -563,6 +568,13 @@ impl Panel {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = *position;
+                // 晾衣绳是「顶部悬停条」：光标往下走出面板就收起来。
+                if self.is_shelf() {
+                    let (_, y) = self.logical(*position);
+                    if y > self.lh() + 10.0 {
+                        return Action::Close;
+                    }
+                }
                 self.refresh_hover();
             }
             WindowEvent::CursorLeft { .. } => {
@@ -712,6 +724,28 @@ impl Panel {
     }
 
     /// 晾衣绳要整窗透明，不能铺毛玻璃底。
+    /// 主线程轮询喂进来的光标位置（屏幕逻辑点）。返回 `true` 表示光标已经
+    /// 往下走出面板，该收起来了。
+    pub(crate) fn shelf_pointer(&mut self, x: f32, y: f32) -> bool {
+        if !self.is_shelf() {
+            return false;
+        }
+        if y > self.lh() + 8.0 {
+            self.shelf_in = false;
+            self.hover = None;
+            return true;
+        }
+        let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
+        let hover = fraqon_overlay::shelfview::hit(&layout, x, y);
+        let inside = y >= 0.0;
+        if self.shelf_in != inside || self.hover != hover {
+            self.shelf_in = inside;
+            self.hover = hover;
+            self.window.request_redraw();
+        }
+        false
+    }
+
     pub(crate) fn is_shelf(&self) -> bool {
         matches!(self.kind, Kind::Shelf)
     }

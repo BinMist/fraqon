@@ -147,20 +147,33 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     let lw = width as f32 / scale;
     let lh = height as f32 / scale;
 
-    // 风：鼠标在面板里时绳子按相位轻轻摆，越靠中间摆动越大。
-    let sway = |x: f32| -> f32 {
+    // 风：鼠标在面板里时绳子左右缓慢漂，像被一阵风推着走。
+    // 0.9 rad/s ≈ 7 秒一个来回；前 0.8 秒把幅度渐入，避免一到就跳。
+    let wind = scene.wind.unwrap_or(0.0);
+    let ramp = if scene.wind.is_some() {
+        (wind / 0.8).min(1.0)
+    } else {
+        1.0
+    };
+    let drift = if scene.wind.is_some() {
+        (wind * 0.9).sin() * 22.0 * ramp
+    } else {
+        0.0
+    };
+    // 卡片像钟摆一样跟绳一起慢慢左右荡，每张相位错开一点。
+    let sway = |index: usize| -> (f32, f32) {
         if scene.wind.is_none() {
-            return 0.0;
+            return (0.0, 0.0);
         }
-        let wind = scene.wind.unwrap_or(0.0);
-        let t = (x / lw.max(1.0)).clamp(0.0, 1.0);
-        ((t * 7.0) - wind * 2.6).sin() * (2.0 + 5.0 * t * (1.0 - t))
+        let phase = wind * 0.9 + index as f32 * 0.42;
+        let swing = phase.sin() * 0.9 + (phase * 2.1).sin() * 0.25;
+        (drift * 0.35 + swing * 1.6, swing * 0.85)
     };
     // 绳子：一条轻微下坠的线，带一点投影，像挂在天上。
     let rope: Vec<(f32, f32)> = (0..=48)
         .map(|i| {
             let x = lw * i as f32 / 48.0;
-            (x, rope_y(lw, x) + sway(x))
+            (x, rope_y(lw, x + drift))
         })
         .collect();
     let mut shadow = Paint::default();
@@ -202,11 +215,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         let hovered = scene.hover == Some(card.index);
         let lift = if hovered { 3.0 } else { 0.0 };
         canvas.save();
-        canvas.translate((
-            card.center.0,
-            card.center.1 - lift + sway(card.center.0),
-        ));
-        canvas.rotate(card.angle, None);
+        let (dx, dangle) = sway(card.index);
+        canvas.translate((card.center.0 + dx, card.center.1 - lift));
+        canvas.rotate(card.angle + dangle, None);
         let cw = card.rect.width();
         let ch = card.rect.height();
         let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);

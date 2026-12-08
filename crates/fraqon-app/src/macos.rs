@@ -266,6 +266,8 @@ struct App {
     capture: Option<Arc<fraqon_capture_mac::MacCapture>>,
     /// 本次会话抓哪块屏（`MacCapture` 的显示器下标）。多屏时跟随光标所在屏。
     display_index: usize,
+    /// 下一次检查「光标是否顶到屏幕上沿」的时间（晾衣绳的热边）。
+    shelf_edge_next: Instant,
     /// 已确认的选区（逻辑点、窗口坐标）。标注坐标都相对它的左上角。
     selection_logical: Option<fraqon_core::Rect<Logical>>,
     annotator: Annotator,
@@ -372,6 +374,7 @@ impl App {
             pending_edit: None,
             history: crate::history::History::load(),
             clip_next: Instant::now(),
+            shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
             downgrade_at: None,
             collect_next: Instant::now(),
@@ -2717,6 +2720,25 @@ impl ApplicationHandler<AppEvent> for App {
         if now >= self.collect_next {
             self.collect_tick();
         }
+        // 晾衣绳热边：光标顶到屏幕上沿 2pt 内就把绳放下来（120 ms 一次判断）。
+        if now >= self.shelf_edge_next {
+            self.shelf_edge_next = now + std::time::Duration::from_millis(120);
+            // 已经挂着的晾衣绳：光标移出面板就收，留在里面就一直吹风。
+            if let Some(panel) = self.panel.as_mut().filter(|panel| panel.is_shelf()) {
+                match global_cursor_points() {
+                    Some((x, y)) if panel.shelf_pointer(x as f32, y as f32) => self.close_panel(),
+                    Some(_) => {}
+                    None => {}
+                }
+            } else if self.panel.is_none()
+                && self.window.is_none()
+                && self.menu.is_none()
+                && self.prefs.is_none()
+                && global_cursor_points().is_some_and(|(_, y)| y <= 2.0)
+            {
+                self.shelf(event_loop);
+            }
+        }
         // 延时截图到点了就开工；没到点就让事件循环睡到那一刻。
         if let Some((due, mode)) = self.pending
             && now >= due {
@@ -2727,7 +2749,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         // 空闲等待。主线程必须真正阻塞，macOS 主队列才能服务，
         // SCK 的完成回调才会来（轮询会把主队列饿死，实测直接超时）。
-        let mut deadline = self.clip_next.min(self.collect_next);
+        let mut deadline = self.clip_next.min(self.collect_next).min(self.shelf_edge_next);
         if let Some((due, _)) = self.pending {
             deadline = deadline.min(due);
         }
