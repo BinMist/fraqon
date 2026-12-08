@@ -48,6 +48,15 @@ fn main() {
                     settings: &settings,
                     hover,
                     capturing: None,
+                    open: std::env::var("FRAQON_PROBE_OPEN")
+                        .ok()
+                        .map(|_| PrefsItem::Lang(0)),
+                    pointer: std::env::var("FRAQON_PROBE_POINTER")
+                        .ok()
+                        .and_then(|v| {
+                            let mut it = v.split(',');
+                            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+                        }),
                     theme,
                     scale,
                 },

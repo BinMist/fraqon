@@ -29,6 +29,8 @@ pub(crate) struct PrefsWindow {
     pub(crate) dragging: Option<PrefsItem>,
     /// 正在等按键的快捷键行。非空时下一次数字键就改到这一行。
     pub(crate) capturing: Option<PrefsItem>,
+    /// 展开着的下拉控件（目前只有语言）。
+    pub(crate) open_select: Option<PrefsItem>,
     size: PhysicalSize<u32>,
     scale: f64,
     /// 最后一次光标位置（物理像素）。`MouseInput` 不带坐标，按下时要靠它。
@@ -74,6 +76,7 @@ impl PrefsWindow {
             hover: None,
             dragging: None,
             capturing: None,
+            open_select: None,
             size,
             scale,
             cursor: PhysicalPosition::new(0.0, 0.0),
@@ -134,6 +137,8 @@ impl PrefsWindow {
             settings,
             hover: self.hover,
             capturing: self.capturing,
+            open: self.open_select,
+            pointer: Some(self.logical(self.cursor)),
             theme,
             scale: self.scale as f32,
         };

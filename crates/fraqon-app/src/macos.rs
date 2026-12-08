@@ -2965,6 +2965,10 @@ impl App {
                     prefs.hover = hover;
                     dirty = true;
                 }
+                if prefs.open_select.is_some() {
+                    // 列表里的悬停高亮跟着光标走，每动一下都要重画。
+                    dirty = true;
+                }
                 if let Some(item) = prefs.dragging
                     && let Some(value) = prefs.slider_at(item, position.x)
                 {
@@ -2979,7 +2983,38 @@ impl App {
                 ..
             } => {
                 let cursor = prefs.cursor();
+                // 下拉展开时先判列表：点中选项就落盘，点到别处只收起列表。
+                if let Some(open) = prefs.open_select {
+                    let (x, y) = (
+                        (cursor.x / prefs.window.scale_factor()) as f32,
+                        (cursor.y / prefs.window.scale_factor()) as f32,
+                    );
+                    if let Some(index) =
+                        fraqon_overlay::prefs::select_option_hit(&fraqon_overlay::prefs::layout(prefs.tab), open, x, y)
+                    {
+                        let item = match open {
+                            fraqon_overlay::PrefsItem::Lang(_) => fraqon_overlay::PrefsItem::Lang(index),
+                            other => other,
+                        };
+                        prefs.open_select = None;
+                        self.apply_prefs_item(&mut prefs, item);
+                    } else {
+                        prefs.open_select = None;
+                    }
+                    prefs.redraw();
+                    self.prefs = Some(prefs);
+                    return;
+                }
                 if let Some(item) = prefs.hit(&self.settings, cursor) {
+                    // 下拉控件只负责展开，不直接改组值。
+                    if matches!(item, fraqon_overlay::PrefsItem::Lang(_)) {
+                        tracing::debug!("偏好：语言下拉展开");
+                        prefs.open_select = Some(item);
+                        prefs.capturing = None;
+                        prefs.redraw();
+                        self.prefs = Some(prefs);
+                        return;
+                    }
                     if matches!(
                         item,
                         fraqon_overlay::PrefsItem::Quality
@@ -3012,6 +3047,14 @@ impl App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if prefs.open_select.is_some()
+                    && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+                {
+                    prefs.open_select = None;
+                    prefs.redraw();
+                    self.prefs = Some(prefs);
+                    return;
+                }
                 if let Some(slot) = prefs.capturing {
                     // 快捷键行的录制：组合键（⌃⌥⇧⌘ + 主键/F 键）。
                     if let fraqon_overlay::PrefsItem::HotkeySlot(index) = slot {

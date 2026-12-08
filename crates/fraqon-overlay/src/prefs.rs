@@ -168,6 +168,9 @@ pub enum PrefsItem {
 pub enum RowKind {
     Toggle,
     Segment { count: usize },
+    /// 下拉选择：控件里只显示当前值，点开是一张浮起的列表。
+    /// 语言有八项，横着排八格挤得太满，所以改用下拉。
+    Select { count: usize },
     Button,
     Path,
     Slider,
@@ -242,7 +245,7 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
 }
 
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
-    use RowKind::{Action, Button, KeyChip, Link, Path, Segment, Slider, Toggle};
+    use RowKind::{Action, Button, KeyChip, Link, Path, Segment, Select, Slider, Toggle};
     match tab {
         PrefsTab::General => {
             let mut rows = vec![
@@ -257,7 +260,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                     label: fraqon_i18n::t(fraqon_i18n::Key::SetLanguage),
                     // 说明得短：八格分段控件几乎贴着左侧标签，长句会被压到控件底下。
                     hint: Some(fraqon_i18n::tr("立即生效")),
-                    kind: Segment { count: 8 },
+                    kind: Select { count: 8 },
                 },
             ];
             for (index, slot) in fraqon_config::HotkeySlot::ALL.iter().enumerate() {
@@ -603,6 +606,13 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
                 right - 16.0 - w - 12.0,
             )
         }
+        RowKind::Select { .. } => {
+            let w = 160.0;
+            (
+                Rect::from_xywh(right - 16.0 - w, cy - 14.0, w, 28.0),
+                right - 16.0 - w - 12.0,
+            )
+        }
         RowKind::Segment { count } => {
             let total = segment_total(count);
             (
@@ -768,6 +778,12 @@ pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<Prefs
             }
             continue;
         }
+        if let RowKind::Select { .. } = row.kind {
+            if inside(row.control, p.0, p.1) {
+                return Some(row.item);
+            }
+            continue;
+        }
         if let RowKind::Segment { count } = row.kind {
             if inside(row.control, p.0, p.1) {
                 let seg = segment_width(count);
@@ -886,6 +902,10 @@ pub struct PrefsScene<'a> {
     pub hover: Option<PrefsItem>,
     /// 正在等用户按一个数字键的那一行。
     pub capturing: Option<PrefsItem>,
+    /// 下拉控件展开的行（目前只有语言）。
+    pub open: Option<PrefsItem>,
+    /// 光标（逻辑坐标），用来给下拉选项做悬停高亮。
+    pub pointer: Option<(f32, f32)>,
     pub theme: Theme,
     pub scale: f32,
 }
@@ -1022,6 +1042,11 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         draw_row(canvas, row, scene, hovered);
     }
 
+    // 4.5 展开的下拉列表要压在所有行之上。
+    if let Some(open) = scene.open {
+        draw_select_popup(canvas, &layout, open, scene);
+    }
+
     // 5. 底部说明
     text(
         canvas,
@@ -1106,6 +1131,10 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         RowKind::Segment { count } => {
             let selected = segment_value(row.item, settings);
             draw_segments(canvas, row, count, selected, theme);
+        }
+        RowKind::Select { count } => {
+            let selected = segment_value(row.item, settings).min(count.saturating_sub(1));
+            draw_select(canvas, row, selected, theme, hovered || scene.open == Some(row.item));
         }
         RowKind::Button => {
             // 版本/许可这类行是只读的：右侧画成纯文字，不做按钮外观。
@@ -1335,6 +1364,166 @@ fn draw_toggle(canvas: &Canvas, rect: Rect, on: bool, hovered: bool, theme: Them
     paint.set_anti_alias(true);
     paint.set_color(skia_color(Color::rgb(255, 255, 255)));
     canvas.draw_circle((cx, rect.top() + rect.height() / 2.0), d / 2.0, &paint);
+}
+
+
+/// 下拉控件里显示的值文案。目前只有语言与主题用到。
+fn select_label(item: PrefsItem, index: usize) -> &'static str {
+    match item {
+        PrefsItem::Lang(_) => Lang::ALL
+            .get(index)
+            .map(|l| l.label())
+            .unwrap_or("简体中文"),
+        PrefsItem::Theme(_) => ThemeMode::ALL
+            .get(index)
+            .map(|t| t.label())
+            .unwrap_or("跟随系统"),
+        _ => "",
+    }
+}
+
+/// 一行下拉控件：当前值 + 右侧小箭头。
+fn draw_select(canvas: &Canvas, row: &Row, selected: usize, theme: Theme, active: bool) {
+    let rect = row.control;
+    fill_rect(
+        canvas,
+        rect,
+        theme.surface_raised.with_alpha(210),
+        Radius::SM as f32,
+    );
+    hairline_rect(
+        canvas,
+        rect,
+        if active {
+            theme.accent.with_alpha(200)
+        } else {
+            theme.border.with_alpha(120)
+        },
+        Radius::SM as f32,
+    );
+    let label = select_label(row.item, selected);
+    text_fit(
+        canvas,
+        label,
+        rect.left() + 12.0,
+        rect.top() + rect.height() / 2.0 + 4.0,
+        12.5,
+        theme.text_primary,
+        rect.width() - 34.0,
+    );
+    // 箭头：一条细竖线加两个斜边的「V」，用两条线段拼出来就够。
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(theme.text_secondary));
+    let cx = rect.right() - 14.0;
+    let cy = rect.top() + rect.height() / 2.0;
+    canvas.draw_line((cx - 4.0, cy - 2.0), (cx, cy + 2.0), &paint);
+    canvas.draw_line((cx, cy + 2.0), (cx + 4.0, cy - 2.0), &paint);
+}
+
+/// 展开列表的矩形：优先往下展开，下方放不下就翻到上方。
+fn select_popup_rect(row: &Row, count: usize) -> Rect {
+    const ITEM_H: f32 = 28.0;
+    const PAD: f32 = 6.0;
+    let w = row.control.width().max(168.0);
+    let h = count as f32 * ITEM_H + PAD * 2.0;
+    let x = row.control.right() - w;
+    let below = row.control.bottom() + 6.0;
+    let y = if below + h <= WINDOW_H - 16.0 {
+        below
+    } else {
+        (row.control.top() - 6.0 - h).max(16.0)
+    };
+    Rect::from_xywh(x, y, w, h)
+}
+
+fn draw_select_popup(canvas: &Canvas, layout: &Layout, open: PrefsItem, scene: &PrefsScene) {
+    let Some(row) = layout.rows.iter().find(|row| row.item == open) else {
+        return;
+    };
+    let count = match row.kind {
+        RowKind::Select { count } => count,
+        _ => return,
+    };
+    let rect = select_popup_rect(row, count);
+    // 阴影做一点点，浮起感靠层次而不是描边。
+    let mut shadow = Paint::default();
+    shadow.set_anti_alias(true);
+    shadow.set_color(skia_safe::Color::from_argb(38, 0, 0, 0));
+    canvas.draw_round_rect(
+        Rect::from_xywh(rect.left() + 1.0, rect.top() + 3.0, rect.width(), rect.height()),
+        9.0,
+        9.0,
+        &shadow,
+    );
+    fill_rect(canvas, rect, scene.theme.surface, 8.0);
+    hairline_rect(
+        canvas,
+        rect,
+        scene.theme.border.with_alpha(140),
+        8.0,
+    );
+    let selected = segment_value(row.item, scene.settings).min(count.saturating_sub(1));
+    for index in 0..count {
+        let cell = Rect::from_xywh(
+            rect.left() + 4.0,
+            rect.top() + 6.0 + index as f32 * 28.0,
+            rect.width() - 8.0,
+            28.0,
+        );
+        let hovered = scene
+            .pointer
+            .map(|(x, y)| inside(cell, x, y))
+            .unwrap_or(false);
+        if hovered {
+            fill_rect(canvas, cell, scene.theme.accent.with_alpha(30), 6.0);
+        }
+        let color = if index == selected {
+            scene.theme.text_primary
+        } else {
+            scene.theme.text_secondary
+        };
+        text(
+            canvas,
+            select_label(row.item, index),
+            cell.left() + 10.0,
+            cell.top() + 19.0,
+            12.5,
+            index == selected,
+            color,
+        );
+        if index == selected {
+            // 选中项右侧一条短竖线表示「当前值」。
+            let mut paint = Paint::default();
+            paint.set_anti_alias(true);
+            paint.set_color(skia_color(scene.theme.accent));
+            canvas.draw_round_rect(
+                Rect::from_xywh(cell.right() - 22.0, cell.top() + 9.0, 3.0, 10.0),
+                1.5,
+                1.5,
+                &paint,
+            );
+        }
+    }
+}
+
+/// 展开列表里的命中：返回被点中的选项序号。
+pub fn select_option_hit(layout: &Layout, open: PrefsItem, x: f32, y: f32) -> Option<usize> {
+    let row = layout.rows.iter().find(|row| row.item == open)?;
+    let count = match row.kind {
+        RowKind::Select { count } => count,
+        _ => return None,
+    };
+    let rect = select_popup_rect(row, count);
+    if !inside(rect, x, y) {
+        return None;
+    }
+    let index = ((y - rect.top() - 6.0) / 28.0).floor();
+    if index >= 0.0 && (index as usize) < count {
+        Some(index as usize)
+    } else {
+        None
+    }
 }
 
 fn draw_segments(canvas: &Canvas, row: &Row, count: usize, selected: usize, theme: Theme) {
@@ -1694,6 +1883,37 @@ mod tests {
     }
 
     /// 每一页的行都得在卡片和窗口里，不能压到底部那行说明。
+    #[test]
+    fn select_control_opens_and_options_are_hittable() {
+        let layout = layout(PrefsTab::General);
+        let settings = Settings::default();
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| matches!(row.kind, RowKind::Select { .. }))
+            .expect("通用页应当有语言下拉");
+        // 控件本身：点一下返回该行（应用层据此展开列表）。
+        let cx = row.control.left() + row.control.width() / 2.0;
+        let cy = row.control.top() + row.control.height() / 2.0;
+        assert_eq!(
+            hit(&layout, &settings, cx, cy),
+            Some(PrefsItem::Lang(0)),
+            "点下拉控件应命中语言行"
+        );
+        // 展开后的列表：第 3 项要能被点中。
+        let rect = select_popup_rect(row, 8);
+        let third = rect.top() + 6.0 + 2.0 * 28.0 + 14.0;
+        assert_eq!(
+            select_option_hit(&layout, PrefsItem::Lang(0), cx, third),
+            Some(2)
+        );
+        // 列表外沿不算命中，避免误点。
+        assert_eq!(
+            select_option_hit(&layout, PrefsItem::Lang(0), cx, rect.bottom() + 4.0),
+            None
+        );
+    }
+
     #[test]
     fn rows_never_collide_with_the_footer() {
         for tab in PrefsTab::ALL {
