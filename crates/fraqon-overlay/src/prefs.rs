@@ -1190,7 +1190,7 @@ fn hairline_rect(canvas: &Canvas, rect: Rect, color: Color, radius: f32) {
 
 
 /// 键帽里显示的字。动作类的组合键固定，工具类的读偏好里的键位表。
-/// 侧栏顶部的品牌 logo（横向彩色版，透明底，28 pt 高）。
+/// 侧栏顶部的品牌 logo（横向彩色版，透明底，22 pt 高）。
 ///
 /// 图片只在第一次绘制时解码，之后复用；两个主题各缓存一份。
 fn draw_brand_logo(canvas: &Canvas, theme: Theme) {
@@ -1207,9 +1207,9 @@ fn draw_brand_logo(canvas: &Canvas, theme: Theme) {
     let Some(image) = image else {
         return;
     };
-    let height = 28.0_f32;
+    let height = 22.0_f32;
     let width = height * image.width() as f32 / image.height() as f32;
-    let dst = Rect::from_xywh(24.0, BRAND_BASELINE - 24.0, width, height);
+    let dst = Rect::from_xywh(24.0, BRAND_BASELINE - 19.0, width, height);
     canvas.draw_image_rect_with_sampling_options(
         image,
         None,
