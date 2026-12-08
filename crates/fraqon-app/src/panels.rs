@@ -382,10 +382,12 @@ impl Panel {
             return;
         };
         let frame = screen.frame();
-        // 晾衣绳铺满整个屏幕宽度，绳从最左挂到最右。
+        let visible = screen.visibleFrame();
+        let inset = (frame.size.height - (visible.origin.y + visible.size.height)).max(0.0);
+        // 晾衣绳铺满整个屏幕宽度，绳从最左挂到最右，但落在菜单栏下面。
         let (w, h) = (self.lw() as f64, self.lh() as f64);
         let target = NSRect::new(
-            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - h),
+            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - inset - h),
             NSSize::new(frame.size.width, h),
         );
         // 从屏幕上方整块滑出来：起点完全在屏幕外，落点贴顶。
@@ -768,14 +770,21 @@ impl Panel {
         if !self.is_shelf() {
             return false;
         }
+        // 传进来的是主屏坐标（y 从屏幕顶端往下），窗口从菜单栏下面开始，先换成窗内坐标。
+        let y = y - top_inset() as f32;
         if y > self.lh() + 8.0 {
             self.shelf_in = false;
             self.hover = None;
             return true;
         }
         let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
-        let hover = fraqon_overlay::shelfview::hit(&layout, x, y);
-        let inside = y >= 0.0;
+        // 光标在菜单栏那一条（窗内 y<0）时不算悬停任何一张。
+        let hover = if y >= 0.0 {
+            fraqon_overlay::shelfview::hit(&layout, x, y)
+        } else {
+            None
+        };
+        let inside = true;
         if self.shelf_in != inside || self.hover != hover {
             self.shelf_in = inside;
             self.hover = hover;
@@ -1208,6 +1217,21 @@ pub(crate) fn screen_width() -> f64 {
     NSScreen::mainScreen(mtm).map_or(SHELF_W, |screen| screen.frame().size.width)
 }
 
+/// 主屏顶部被菜单栏占掉的高度（逻辑点）。晾衣绳要从这条线下面开始，别盖住菜单栏。
+pub(crate) fn top_inset() -> f64 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 0.0;
+    };
+    let Some(screen) = NSScreen::mainScreen(mtm) else {
+        return 0.0;
+    };
+    let frame = screen.frame();
+    let visible = screen.visibleFrame();
+    (frame.size.height - (visible.origin.y + visible.size.height)).max(0.0)
+}
+
 fn place_top_full(window: &winit::window::Window, h: f64) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
@@ -1231,9 +1255,11 @@ fn place_top_full(window: &winit::window::Window, h: f64) {
         return;
     };
     let frame = screen.frame();
+    let visible = screen.visibleFrame();
+    let inset = (frame.size.height - (visible.origin.y + visible.size.height)).max(0.0);
     ns_window.setFrame_display(
         NSRect::new(
-            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - h),
+            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - inset - h),
             NSSize::new(frame.size.width, h),
         ),
         false,

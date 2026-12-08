@@ -2742,7 +2742,11 @@ impl ApplicationHandler<AppEvent> for App {
                 && self.window.is_none()
                 && self.menu.is_none()
                 && self.prefs.is_none()
-                && global_cursor_points().is_some_and(|(_, y)| y <= 2.0)
+                && global_cursor_points().is_some_and(|(_, y)| {
+                    // 只认菜单栏下沿这一小条：既不会在点菜单时误唤出，也不用把光标顶到屏幕最顶端。
+                    let inset = crate::panels::top_inset();
+                    y >= inset - 6.0 && y <= inset + 5.0
+                })
             {
                 self.shelf(event_loop);
             }

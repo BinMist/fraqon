@@ -1255,6 +1255,7 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 渲染：`crates/fraqon-overlay/src/shelfview.rs` 按 Tendero 参考图重写——透明底、没有面板矩形，只有一条微微下坠的绳（48 段折线近似二次曲线）、白相框照片、灰色夹子和固定节奏的倾斜角；照片按可用宽自动压窄（≥96），标签画在相框下方、超宽逐字截断加省略号；悬停抬 3px、投影更散更重、标签换强调色；3 个单测覆盖排布 / 空态 / 命中。
 - 绳形：`rope_y = ROPE_TOP(8) + 4·SAG(96)·t·(1-t)`，两端落在屏幕左上 / 右上角，正中下垂 96；卡片顶 = 绳在该 x 处 +18，夹子拉到 30 高跨在绳上，让绳从夹子中间穿过去；窗口高度随之升到 268。
 - 风：`Scene::wind: Option<f32>`。绳的抛物线控制点沿 x 漂 `sin(wind·0.9)·22`（约 7 秒一个来回），卡片当钟摆跟摆 `sin(phase)·0.9°`，每张相位错开 0.42；相位起于面板打开时刻，前 0.8 秒幅度渐入，避免出现就跳。
+- 让开菜单栏：窗口落点 y = 屏高 − `top_inset()`（= frame 高 − visibleFrame 顶），本机刘海屏菜单栏 34pt，所以窗口顶在 34 而不是 0；热区改成菜单栏下沿 [-6, +5] 这一小条，点菜单不会再误唤出；窗内坐标统一减掉 inset（`shelf_pointer`），光标落在菜单栏那一条时不触发任何卡片悬停。
 - 不抢前台：晾衣绳不再调 `set_activation_policy(true)` / `activateIgnoringOtherApps`，窗建好后只 `orderFrontRegardless`（`show_passive`），并给 NSWindow 加上 `NonactivatingPanel` 位，点击卡片也不会把菜单栏换成 Fraqon；验证方式是对比唤出前后菜单栏标题（豆包 → 仍是豆包）。
 - 悬停：照片不再上抬起（去掉原 3px lift，也不再有悬停专属抖动）；所有卡都绕夹子做钟摆式左右慢摇，悬停只改投影、标签强调色和左上角叉号。
 - 删除：悬停卡左上角画 22px 深色圆 + 白色叉（`CLOSE_R 9.5`、`CLOSE_INSET 13`），`hit_close` 命中即 `Action::ShelfRemove` → `Panel::remove_shelf` 只从绳上摘卡，不动剪贴板历史；摘光自动收起。
