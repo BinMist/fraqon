@@ -1231,3 +1231,21 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - V1 = P0 + P1 的 macOS 口径，P2（晾衣绳、Finder/QuickLook 拖拽、笔记卡片、OCR 全文索引、插件系统与市场）与 P3（Windows）都不进 V1。
 - P0 工程项改口径：`scripts/bundle.sh` 的 ad-hoc 签名 + 官网分发即算完成，Developer ID 公证与 Windows SmartScreen 移到 V2。
 - 进度口径随之改为「V1 功能 19/19 + 8/8」，剩余只有发布收尾（下载页、更新检查、首启引导、崩溃日志）。
+
+## 43. P2 并入 V1：先做「生态」再做「检索」（进行中）
+
+### 43.1 顺序
+1. 拖拽到 Finder / Quick Look（**本轮已落地贴图库**）
+2. 晾衣绳悬浮面板（顶部滑下、命中、拖拽）
+3. 笔记卡片 / 链接卡片
+4. OCR 全文索引 + 全局搜索热键
+5. 插件系统（清单、隔离加载、生命周期）
+6. 插件市场与在线安装
+
+### 43.2 本轮落地
+- `drag.rs` 新增 `begin_file[_from_window]`：用 `NSURL` 作 pasteboard writer 起拖拽，Finder 一定收到文件（而不是只收一张内存图）。
+- 贴图库：`⌥ + 点卡片` 把该图编码成 PNG 落到 `~/Library/Caches/Fraqon/preview/`，直接拖出去；`空格` 走 `qlmanage -p`，和 Finder 里按空格是同一个 Quick Look 服务。
+- 底栏加提示文案（八语言 `PinLibHint`）：`⌥ 拖出到 Finder · 空格 Quick Look`。
+- 为什么拖拽绑 `⌥`：卡片单击原本是「提到最前」，直接改拖拽会把点击语义吞掉。
+
+验证：`cargo test --workspace` 全绿、clippy 零告警、内置产物重打包。

@@ -122,6 +122,7 @@ keys! {
 
     // —— 窗口标题 ——
     WinPrefs       => ["偏好设置", "Preferences", "環境設定", "偏好設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
+    PinLibHint        => ["⌥ 拖出到 Finder · 空格 Quick Look", "⌥ drag to Finder · Space for Quick Look", "⌥ で Finder へドラッグ · スペースで Quick Look", "⌥ 拖到 Finder · 空白鍵 Quick Look", "⌥ Finder로 드래그 · Space로 Quick Look", "⌥ glisser vers Finder · Espace pour Quick Look", "⌥ in Finder ziehen · Leertaste für Quick Look", "⌥ arrastrar a Finder · Espacio para Quick Look"],
     PinLibTitle       => ["贴图库", "Pin library", "ピンライブラリ", "貼圖庫", "고정 라이브러리", "Bibliothèque d'épingles", "Pin-Bibliothek", "Biblioteca de fijados"],
 
     // —— 通用页补充 ——

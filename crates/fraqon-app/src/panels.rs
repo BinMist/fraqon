@@ -296,7 +296,9 @@ impl Panel {
                         label: label.clone(),
                     })
                     .collect();
+                let hint = fraqon_i18n::t(fraqon_i18n::Key::PinLibHint);
                 let scene = pinlib::Scene {
+                    hint,
                     items: &items,
                     hover: self.hover,
                     scroll: self.scroll,
@@ -621,6 +623,11 @@ impl Panel {
                 if self.modifiers.super_key() {
                     return Action::Copy(index);
                 }
+                // ⌥ 拖：直接拖成 PNG 文件，Finder / 聊天窗 / 浏览器都能接。
+                if self.modifiers.alt_key() {
+                    self.drag_out(index);
+                    return Action::None;
+                }
                 // 单击就把这张提到前面，然后收起面板——用户点它是为了看它。
                 Action::Raise(index)
             }
@@ -706,6 +713,13 @@ impl Panel {
                 _ => {}
             }
         }
+        // 贴图库 / 剪贴板图片行：空格用 Quick Look 看一眼，不看就走。
+        if let (Key::Named(winit::keyboard::NamedKey::Space), Kind::Library, Some(index)) =
+            (key, &self.kind, self.selected.or(self.hover))
+        {
+            self.quick_look(index);
+            return Action::None;
+        }
         match key {
             Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
             Key::Named(winit::keyboard::NamedKey::Delete)
@@ -750,6 +764,46 @@ impl Panel {
         }
     }
 
+    /// 第 n 张贴图编码成 PNG 字节，拖拽和 Quick Look 共用。
+    #[allow(deprecated)]
+    fn png_of_library(&self, index: usize) -> Option<Vec<u8>> {
+        let image = self.images.get(index)?;
+        // skia-safe 0.158 只留了旧的编码入口；这里的图都是 CPU 解码出来的光栅图。
+        image
+            .encode_to_data(skia_safe::EncodedImageFormat::PNG)
+            .map(|data| data.as_bytes().to_vec())
+    }
+
+    /// ⌥ 拖：写一份临时 PNG，用文件 URL 起拖拽。
+    fn drag_out(&self, index: usize) {
+        let Some(png) = self.png_of_library(index) else {
+            tracing::warn!("贴图 {index} 编码失败，拖拽取消");
+            return;
+        };
+        let Some(path) = write_temp_png(&png, index) else {
+            return;
+        };
+        if crate::drag::begin_file_from_window(&self.window, &path) {
+            tracing::debug!("贴图 {index} 开始拖出：{}", path.display());
+        }
+    }
+
+    /// 空格：把这张写到临时文件，交给系统 Quick Look 预览。
+    fn quick_look(&self, index: usize) {
+        let Some(png) = self.png_of_library(index) else {
+            return;
+        };
+        let Some(path) = write_temp_png(&png, index) else {
+            return;
+        };
+        // qlmanage 就是 Quick Look 的服务端本体，和 Finder 里按空格是同一个窗口。
+        let _ = std::process::Command::new("/usr/bin/qlmanage")
+            .arg("-p")
+            .arg(&path)
+            .spawn();
+        tracing::debug!("Quick Look：{}", path.display());
+    }
+
     pub(crate) fn redraw(&self) {
         self.window.request_redraw();
     }
@@ -760,6 +814,21 @@ impl Drop for Panel {
         self.window.set_visible(false);
         skia_safe::graphics::purge_all_caches();
     }
+}
+
+/// 把 PNG 落到缓存目录，返回路径。文件名带序号，Quick Look 的窗口标题好认。
+fn write_temp_png(png: &[u8], index: usize) -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let dir = std::path::PathBuf::from(home)
+        .join("Library/Caches/Fraqon/preview");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    let path = dir.join(format!("fraqon-{stamp}-{index}.png"));
+    std::fs::write(&path, png).ok()?;
+    Some(path)
 }
 
 /// `Frame` 的 RGBA → Skia `Image`。

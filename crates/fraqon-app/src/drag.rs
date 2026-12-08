@@ -89,6 +89,56 @@ pub(crate) fn begin_from_window(window: &winit::window::Window, png: &[u8]) -> b
     begin(view, &ns_window, png)
 }
 
+/// 把一个落盘文件拖出去（Finder 认文件 URL，比拖 NSImage 稳得多）。
+///
+/// 从某个 winit 窗口发起；`path` 已经写好，拖拽期间由系统读取。
+pub(crate) fn begin_file_from_window(window: &winit::window::Window, path: &std::path::Path) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: 句柄由 winit 提供、窗口在拖拽期间一直存活；调用都在主线程。
+    let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
+    let Some(ns_window) = view.window() else {
+        return false;
+    };
+    begin_file(view, &ns_window, path)
+}
+
+/// 用文件 URL 起一次拖拽会话。语义同 [`begin`]：必须在一次真实鼠标事件里调用。
+pub(crate) fn begin_file(view: &NSView, window: &NSWindow, path: &std::path::Path) -> bool {
+    use objc2_foundation::NSString;
+    use objc2_foundation::NSURL;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let writer: &ProtocolObject<dyn objc2_app_kit::NSPasteboardWriting> =
+        ProtocolObject::from_ref(&*url);
+    let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+    // 拖拽图像用一个文件图标大小的空框，系统会自己画文件缩略图。
+    item.setDraggingFrame(NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        objc2_foundation::NSSize::new(64.0, 64.0),
+    ));
+    let items = NSArray::from_retained_slice(&[item]);
+
+    let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else {
+        return false;
+    };
+    window.setIgnoresMouseEvents(true);
+    let restore: Retained<NSWindow> = window.retain();
+    let source = DragSource::new(mtm, Box::new(move || restore.setIgnoresMouseEvents(false)));
+    let source_obj: &ProtocolObject<dyn NSDraggingSource> = ProtocolObject::from_ref(&*source);
+    let session = view.beginDraggingSessionWithItems_event_source(&items, &event, source_obj);
+    std::mem::forget(session);
+    true
+}
+
 /// 用 PNG 起一次拖拽会话。
 ///
 /// 返回 `false` 表示没起起来（比如当前没有鼠标事件——拖拽必须由一次真实的

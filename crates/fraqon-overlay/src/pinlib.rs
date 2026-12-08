@@ -26,6 +26,8 @@ pub struct Item<'a> {
 #[derive(Debug)]
 pub struct Scene<'a> {
     pub items: &'a [Item<'a>],
+    /// 底栏提示（已按当前语言取好），空串就不画。
+    pub hint: &'a str,
     pub hover: Option<usize>,
     pub scroll: f32,
     pub theme: fraqon_ui::Theme,
@@ -235,6 +237,20 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             &badge,
             card.rect.right() - 8.0 - bw,
             base,
+            12.0,
+            scene.theme.text_secondary,
+        );
+    }
+
+    // 底栏提示：告诉用户还能拖出去 / 空格预览。
+    if !scene.hint.is_empty() {
+        let font = ui_font(12.0, false);
+        let width = font.measure_str(scene.hint, None).0;
+        text_at(
+            canvas,
+            scene.hint,
+            (lw - width) / 2.0,
+            lh - 12.0,
             12.0,
             scene.theme.text_secondary,
         );
