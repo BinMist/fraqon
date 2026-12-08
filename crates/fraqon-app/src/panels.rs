@@ -27,7 +27,8 @@ use crate::present::Presenter;
 const LIBRARY_W: f64 = 660.0;
 /// 晾衣绳：贴着屏幕顶端的一条。
 const SHELF_W: f64 = 980.0;
-const SHELF_H: f64 = 190.0;
+/// 绳子起点到屏幕上沿的留白；窗口高度跟着绳子走。
+const SHELF_H: f64 = 216.0;
 const LIBRARY_H: f64 = 520.0;
 const TEXT_W: f64 = 540.0;
 const TEXT_H: f64 = 420.0;
@@ -148,11 +149,12 @@ impl Panel {
     pub(crate) fn new_shelf(
         event_loop: &ActiveEventLoop,
         items: Vec<(Image, String, usize, Vec<u8>, bool)>,
+        width: f64,
     ) -> Option<Self> {
         let mut panel = Self::new_bare(
             event_loop,
             &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ShelfTitle)),
-            SHELF_W,
+            width,
             SHELF_H,
             Kind::Shelf,
         )?;
@@ -287,7 +289,7 @@ impl Panel {
         if decorated {
             center_on_cursor(event_loop, &window, w, h);
         } else {
-            place_top_center(&window, w, h);
+            place_top_full(&window, h);
         }
         Some(Self {
             window,
@@ -363,13 +365,11 @@ impl Panel {
             return;
         };
         let frame = screen.frame();
-        let (w, h) = (SHELF_W, SHELF_H);
+        // 晾衣绳铺满整个屏幕宽度，绳从最左挂到最右。
+        let (w, h) = (self.lw() as f64, self.lh() as f64);
         let target = NSRect::new(
-            NSPoint::new(
-                frame.origin.x + (frame.size.width - w) / 2.0,
-                frame.origin.y + frame.size.height - h,
-            ),
-            NSSize::new(w, h),
+            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - h),
+            NSSize::new(frame.size.width, h),
         );
         let start = NSRect::new(
             NSPoint::new(target.origin.x, target.origin.y + h + 6.0),
@@ -1112,6 +1112,49 @@ fn drag_rect(a: (f32, f32), b: (f32, f32), video: (f32, f32)) -> Rect {
 
 /// 把窗口摆到光标所在显示器的正中间（winit 默认位置不可控）。
 /// 无边框条只摆到「屏幕顶端居中」；滑下动画由 `slide_from_top` 接着做。
+/// 主屏宽度（逻辑点）：晾衣绳要铺满整屏。
+pub(crate) fn screen_width() -> f64 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return SHELF_W;
+    };
+    NSScreen::mainScreen(mtm).map_or(SHELF_W, |screen| screen.frame().size.width)
+}
+
+fn place_top_full(window: &winit::window::Window, h: f64) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: 句柄由 winit 提供、窗口存活；主线程调用。
+    let view = unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(screen) = NSScreen::mainScreen(mtm) else {
+        return;
+    };
+    let frame = screen.frame();
+    ns_window.setFrame_display(
+        NSRect::new(
+            NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height - h),
+            NSSize::new(frame.size.width, h),
+        ),
+        false,
+    );
+}
+
+#[allow(dead_code)]
 fn place_top_center(window: &winit::window::Window, w: f64, h: f64) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;

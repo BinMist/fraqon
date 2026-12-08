@@ -11,8 +11,8 @@
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView,
+    NSAutoresizingMaskOptions, NSColor, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -114,6 +114,12 @@ pub(crate) fn clear_background(window: &Window) {
         if let Some(ns_window) = view.window() {
             ns_window.setOpaque(false);
             ns_window.setBackgroundColor(None);
+            // 内容视图的图层也得清底，否则无边框窗会露出 AppKit 默认的窗口底色。
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                layer.setOpaque(false);
+                layer.setBackgroundColor(Some(&NSColor::clearColor().CGColor()));
+            }
             // 无边框透明窗靠 view 自己的图层透出桌面：图层底色不清，
             // AppKit 会拿窗口色当底，看起来就是一整块白。
             view.setWantsLayer(true);

@@ -9,7 +9,7 @@ use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, RRec
 use crate::annotate::ui_font;
 
 /// 绳子的最高点（逻辑像素）。
-const ROPE_TOP: f32 = 26.0;
+const ROPE_TOP: f32 = 52.0;
 /// 绳子中段下垂量，越大越像晾衣绳。
 const SAG: f32 = 46.0;
 /// 相框外径（含白边）。
