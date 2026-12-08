@@ -195,6 +195,8 @@ pub enum PrefsItem {
     PluginToggle(usize),
     /// 插件页：在访达里打开插件目录。
     OpenPluginsDir,
+    /// 插件页：卸载第 n 个插件（第一次点变「确认」，第二次才删）。
+    PluginRemove(usize),
 }
 
 /// 行里控件的类型。
@@ -247,6 +249,8 @@ pub struct Row {
     pub control: Rect,
     /// 控件左侧可用给数值/路径文本的右边界。
     pub value_right: f32,
+    /// 同行右边第二个小控件（插件行的「卸载」），命中直接返回这里的 item。
+    pub extra: Option<(Rect, PrefsItem)>,
 }
 
 /// 一次布局的全部几何。
@@ -787,6 +791,7 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
         row,
         control,
         value_right,
+        extra: None,
     }
 }
 
@@ -882,6 +887,15 @@ pub fn layout_with_plugins(tab: PrefsTab, plugins: &[PluginInfo]) -> Layout {
                 } else {
                     format!("{}  ·  v{}", plugin.name, plugin.version)
                 };
+                // 开关左边留一个「卸载」小按钮，第一次点要再确认一次。
+                let erase_w = 52.0;
+                let rect = Rect::from_xywh(
+                    built.control.left() - 10.0 - erase_w,
+                    built.control.top() + (built.control.height() - 24.0) / 2.0,
+                    erase_w,
+                    24.0,
+                );
+                built.extra = Some((rect, PrefsItem::PluginRemove(index)));
                 rows.push(built);
                 top += h;
                 rows_end = top;
@@ -916,6 +930,11 @@ pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<Prefs
     for row in &layout.rows {
         if !inside(row.row, p.0, p.1) {
             continue;
+        }
+        if let Some((rect, item)) = row.extra {
+            if inside(rect, p.0, p.1) {
+                return Some(item);
+            }
         }
         // 置灰的行点了也没意义，直接不给命中。
         if is_disabled(row.item, settings) {
@@ -1068,6 +1087,8 @@ pub struct PrefsScene<'a> {
     pub scale: f32,
     /// 插件页用：app 层传进来的插件清单（含启停状态）。
     pub plugins: &'a [PluginInfo],
+    /// 正在等第二次确认的卸载下标（插件页）。
+    pub remove_confirm: Option<usize>,
 }
 
 /// 把一帧偏好界面画进 BGRA 呈现缓冲。
@@ -1425,6 +1446,45 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             };
             draw_slider(canvas, row, value, suffix, theme, hovered);
         }
+    }
+
+    if let Some((rect, item)) = row.extra {
+        let confirming = match item {
+            PrefsItem::PluginRemove(index) => scene.remove_confirm == Some(index),
+            _ => false,
+        };
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_color(skia_color(theme.background));
+        canvas.draw_round_rect(rect, 6.0, 6.0, &paint);
+        paint.set_style(PaintStyle::Stroke);
+        paint.set_stroke_width(1.0);
+        paint.set_color(skia_color(if confirming {
+            theme.accent
+        } else {
+            theme.border
+        }));
+        canvas.draw_round_rect(rect, 6.0, 6.0, &paint);
+        let label = if confirming {
+            fraqon_i18n::tr("确认")
+        } else {
+            fraqon_i18n::tr("卸载")
+        };
+        let font = ui_font(11.5, false);
+        let (w, _) = font.measure_str(label, None);
+        text(
+            canvas,
+            label,
+            rect.right() - rect.width() / 2.0 - w / 2.0,
+            rect.top() + rect.height() / 2.0 + 4.0,
+            11.5,
+            false,
+            if confirming {
+                theme.accent
+            } else {
+                theme.text_secondary
+            },
+        );
     }
 
     if disabled {

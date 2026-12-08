@@ -77,6 +77,7 @@ fn main() {
                     theme,
                     scale,
                     plugins: &[],
+                    remove_confirm: None,
                 },
             );
 

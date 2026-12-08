@@ -26,6 +26,8 @@ pub(crate) struct PrefsWindow {
     pub(crate) tab: PrefsTab,
     /// 插件页的数据：打开设置时由 app 层扫一遍传进来。
     pub(crate) plugins: Vec<PluginInfo>,
+    /// 插件页里点了「卸载」、还差一次确认的那个下标。
+    pub(crate) remove_confirm: Option<usize>,
     pub(crate) hover: Option<PrefsItem>,
     /// 正在拖的控件（目前只有质量滑杆）。
     pub(crate) dragging: Option<PrefsItem>,
@@ -80,6 +82,7 @@ impl PrefsWindow {
             presenter,
             tab,
             plugins,
+            remove_confirm: None,
             hover: None,
             dragging: None,
             capturing: None,
@@ -150,6 +153,7 @@ impl PrefsWindow {
             theme,
             scale: self.scale as f32,
             plugins: &self.plugins,
+            remove_confirm: self.remove_confirm,
         };
         prefs::render(
             self.presenter.buffer_mut(),

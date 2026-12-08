@@ -1363,3 +1363,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 验证：`FRAQON_AUTOPREFS=8` 开插件页 → 「市场示例 · v0.2.0」「示例插件 · v0.1.0」两个开关均开；点开关 → 日志「插件已停用：marketdemo」，开关变灰、`disabled_plugins` 写入；再点恢复。截图 `/tmp/fq/prefs-plugins-off.png`。
 - 测试：overlay 47、prefs 46、app 20 全绿。
 - 未做：插件页里的「卸载」（删目录）、单插件命令热键、插件描述展示。
+
+## §53 插件页「卸载」
+
+- 插件行在开关左侧多一个「卸载」描边小按钮（`Row.extra`：同行第二个命中区）。
+- 两段式：第一次点只把按钮变「确认」（accent 描边），再点一次才 `remove_dir_all` 删插件目录；点别处或换行会取消待确认（`prefs_confirm_remove`）。
+- 删完清 `disabled_plugins` 里的 id、保存配置、重扫、刷新插件列表与命令面板。
+- 验证：`FRAQON_AUTOPREFS=8` → 点「卸载」变「确认」→ 再点日志「插件已卸载：marketdemo」，`plugins/` 里只剩 `hello`；再走市场确认页一键装回。截图 `/tmp/fq/prefs-confirm.png`。
+- 未做：卸载前展示将删除的目录、插件页里的描述/命令清单。

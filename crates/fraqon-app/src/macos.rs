@@ -4366,6 +4366,9 @@ impl App {
         item: fraqon_overlay::PrefsItem,
     ) {
         use fraqon_overlay::PrefsItem as I;
+        if !matches!(item, I::PluginRemove(_)) {
+            prefs.remove_confirm = None;
+        }
         match item {
             I::Tab(tab) => {
                 prefs.tab = tab;
@@ -4377,6 +4380,37 @@ impl App {
                     prefs.plugins = self.prefs_plugins();
                     prefs.render(&self.settings, self.panel_theme());
                 }
+                return;
+            }
+            I::PluginRemove(index) => {
+                let Some(plugin) = prefs.plugins.get(index).cloned() else {
+                    return;
+                };
+                if prefs.remove_confirm != Some(index) {
+                    // 第一次点只换成「确认」，避免误删整块目录。
+                    prefs.remove_confirm = Some(index);
+                    prefs.render(&self.settings, self.panel_theme());
+                    return;
+                }
+                let dir = self
+                    .all_plugins
+                    .iter()
+                    .find(|item| item.manifest.id == plugin.id)
+                    .map(|item| item.dir.clone());
+                if let Some(dir) = dir {
+                    match std::fs::remove_dir_all(&dir) {
+                        Ok(()) => tracing::info!("插件已卸载：{} -> {}", plugin.id, dir.display()),
+                        Err(err) => tracing::error!("卸载插件 {} 失败：{err}", plugin.id),
+                    }
+                }
+                self.settings.disabled_plugins.retain(|id| id != &plugin.id);
+                if let Err(err) = fraqon_config::save(&self.settings) {
+                    tracing::error!("卸载后写配置失败：{err}");
+                }
+                self.rescan_plugins();
+                prefs.plugins = self.prefs_plugins();
+                prefs.remove_confirm = None;
+                prefs.render(&self.settings, self.panel_theme());
                 return;
             }
             I::OpenPluginsDir => {
