@@ -43,6 +43,62 @@ impl ThemeMode {
     }
 }
 
+/// 界面语言。默认简体中文；其余七种先覆盖菜单与面板文案。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lang {
+    #[default]
+    Zh,
+    En,
+    Ja,
+    ZhHant,
+    Ko,
+    Fr,
+    De,
+    Es,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 8] = [
+        Lang::Zh,
+        Lang::En,
+        Lang::Ja,
+        Lang::ZhHant,
+        Lang::Ko,
+        Lang::Fr,
+        Lang::De,
+        Lang::Es,
+    ];
+
+    /// 分段控件里用的两三个字符的短标记：八种语言并排放不下全长名。
+    pub const fn code(self) -> &'static str {
+        match self {
+            Lang::Zh => "简",
+            Lang::En => "EN",
+            Lang::Ja => "日",
+            Lang::ZhHant => "繁",
+            Lang::Ko => "한",
+            Lang::Fr => "FR",
+            Lang::De => "DE",
+            Lang::Es => "ES",
+        }
+    }
+
+    /// 语言自称，设置页直接显示。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Lang::Zh => "简体中文",
+            Lang::En => "English",
+            Lang::Ja => "日本語",
+            Lang::ZhHant => "繁體中文",
+            Lang::Ko => "한국어",
+            Lang::Fr => "Français",
+            Lang::De => "Deutsch",
+            Lang::Es => "Español",
+        }
+    }
+}
+
 /// 图片格式。`Png` 无损，另外两种按质量参数编码。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -520,6 +576,12 @@ impl ShadowColor {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeMode,
+    /// 界面语言。
+    pub lang: Lang,
+    /// 面板是否用系统毛玻璃材质（关掉是纯色卡片）。
+    pub material: bool,
+    /// 自动把系统截图目录里新出现的图片收进剪贴板历史。
+    pub auto_collect: bool,
     /// 全局快捷键（截图系列 + 贴图两条）。
     pub hotkeys: Hotkeys,
     /// 登录时自动启动：写一份 LaunchAgent，而不是调已弃用的 `LSSharedFileList`。
@@ -588,6 +650,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Auto,
+            lang: Lang::Zh,
+            material: false,
+            auto_collect: true,
             hotkeys: Hotkeys::default(),
             launch_at_login: false,
             copy_after_capture: true,

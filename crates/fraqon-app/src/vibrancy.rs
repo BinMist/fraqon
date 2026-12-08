@@ -1,0 +1,108 @@
+//! 面板的毛玻璃材质：在窗口内容视图底下铺一层 `NSVisualEffectView`。
+//!
+//! Skia 每帧整窗覆盖，所以「毛玻璃」不是把窗口调透明就行——必须让系统模糊层
+//! 待在渲染图层的**下面**，再让 Skia 画出的背景带 alpha，桌面才会从缝隙里透出来。
+//!
+//! 图层顺序靠 `insertSubview_atIndex(0)`：效果视图插在内容视图的第 0 层，
+//! `Presenter` 挂的那个子图层是后加的，天然压在它上面。窗口尺寸变化由
+//! `NSViewWidthSizable | NSViewHeightSizable` 自动跟随，不用每帧调 frame。
+
+#![cfg(target_os = "macos")]
+
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView,
+};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
+
+/// 铺上模糊层。返回 `None` 表示这个窗口没法加（无窗口句柄 / 不在主线程）。
+///
+/// 已有的效果视图会被复用：切换材质开关时反复调用不会叠加。
+pub(crate) fn install(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        tracing::warn!("材质层：不在主线程，跳过");
+        return;
+    };
+
+    // SAFETY: `ns_view` 归 winit 所有，调用期间窗口存活；全部操作在主线程。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        // 已经有一层就不用再加：遍历子视图找同类型的实例。
+        for sub in view.subviews().iter() {
+            if sub.downcast_ref::<NSVisualEffectView>().is_some() {
+                return;
+            }
+        }
+
+        let effect = NSVisualEffectView::new(mtm);
+        effect.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        // 固定成「激活」外观：面板是浮层，不跟着窗口激活态变暗。
+        effect.setState(NSVisualEffectState::Active);
+        effect.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        effect.setFrame(view.bounds());
+        tracing::info!(
+            "材质层已挂上：{}×{}",
+            view.bounds().size.width,
+            view.bounds().size.height
+        );
+        // 图层顺序：`Presenter` 的图层 zPosition 是 1，模糊层留在默认的 0，
+        // 所以不管这层是什么时候加进来的都压在渲染图下面。
+        view.addSubview(&effect);
+    }
+}
+
+/// 让窗口底子透明：Skia 画的半透明背景才能透到下面的材质层。
+pub(crate) fn clear_background(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: 窗口归 winit 所有，调用期间存活；都在主线程。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        if let Some(ns_window) = view.window() {
+            ns_window.setOpaque(false);
+            ns_window.setBackgroundColor(None);
+        }
+    }
+}
+
+/// 拆掉模糊层。`NSVisualEffectView` 是本模块创建的，可以安全移除。
+pub(crate) fn remove(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: 同上；只移除自己加的那一层。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        for sub in view.subviews().iter() {
+            if sub.downcast_ref::<NSVisualEffectView>().is_some() {
+                sub.removeFromSuperview();
+                break;
+            }
+        }
+    }
+}

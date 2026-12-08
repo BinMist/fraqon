@@ -56,6 +56,8 @@ impl Presenter {
         let root = window_layer(window)?;
         let layer = CALayer::new();
         layer.setAnchorPoint(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        // 压在任何非渲染子图层（比如毛玻璃材质层）之上；它们用默认的 0。
+        layer.setZPosition(1.0);
         layer.setGeometryFlipped(true);
         layer.setContentsScale(contents_scale);
         layer.setFrame(root.bounds());

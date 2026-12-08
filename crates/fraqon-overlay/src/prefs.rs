@@ -10,8 +10,7 @@
 use crate::annotate::{ToolbarButton, draw_button_glyph, ui_font};
 use fraqon_config::{
     DefaultTool, MAX_CORNER, MAX_PIN_CORNER, MAX_QUALITY, MAX_SHADOW, MIN_PIN_ALPHA, MIN_QUALITY,
-    SaveFormat, Settings,
-    ShadowColor, ThemeMode,
+    Lang, SaveFormat, Settings, ShadowColor, ThemeMode,
 };
 use fraqon_ui::{Color, Radius, Theme};
 use skia_safe::{
@@ -21,7 +20,7 @@ use skia_safe::{
 
 /// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
 pub const WINDOW_W: f32 = 800.0;
-pub const WINDOW_H: f32 = 660.0;
+pub const WINDOW_H: f32 = 700.0;
 
 /// 侧栏宽度。
 const SIDEBAR_W: f32 = 196.0;
@@ -65,39 +64,42 @@ impl PrefsTab {
         PrefsTab::About,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
+        use fraqon_i18n::{t, Key};
         match self {
-            PrefsTab::General => "通用",
-            PrefsTab::Capture => "截图",
-            PrefsTab::Effects => "效果",
-            PrefsTab::Output => "输出",
-            PrefsTab::Annotate => "标注",
-            PrefsTab::Pin => "贴图",
-            PrefsTab::About => "关于",
+            PrefsTab::General => t(Key::TabGeneral),
+            PrefsTab::Capture => t(Key::TabCapture),
+            PrefsTab::Effects => t(Key::TabEffects),
+            PrefsTab::Output => t(Key::TabOutput),
+            PrefsTab::Annotate => t(Key::TabAnnotate),
+            PrefsTab::Pin => t(Key::TabPin),
+            PrefsTab::About => t(Key::TabAbout),
         }
     }
 
-    const fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
+        use fraqon_i18n::{t, Key};
         match self {
-            PrefsTab::General => "通用",
-            PrefsTab::Capture => "截图",
-            PrefsTab::Effects => "效果",
-            PrefsTab::Output => "输出",
-            PrefsTab::Annotate => "标注",
-            PrefsTab::Pin => "贴图",
-            PrefsTab::About => "关于 Fraqon",
+            PrefsTab::General => t(Key::TitleGeneral),
+            PrefsTab::Capture => t(Key::TitleCapture),
+            PrefsTab::Effects => t(Key::TitleEffects),
+            PrefsTab::Output => t(Key::TitleOutput),
+            PrefsTab::Annotate => t(Key::TitleAnnotate),
+            PrefsTab::Pin => t(Key::TitlePin),
+            PrefsTab::About => t(Key::TitleAbout),
         }
     }
 
-    const fn hint(self) -> &'static str {
+    fn hint(self) -> &'static str {
+        use fraqon_i18n::{t, Key};
         match self {
-            PrefsTab::General => "外观、快捷键与启动行为",
-            PrefsTab::Capture => "框选时取哪些东西、给哪些辅助",
-            PrefsTab::Effects => "成品图的圆角与投影，只作用于保存/复制的那张",
-            PrefsTab::Output => "截图落到哪里、存成什么格式",
-            PrefsTab::Annotate => "进入标注态后的默认状态",
-            PrefsTab::Pin => "贴图的快捷键与新建时的默认外观",
-            PrefsTab::About => "版本、许可与参考项目",
+            PrefsTab::General => t(Key::HintGeneral),
+            PrefsTab::Capture => t(Key::HintCapture),
+            PrefsTab::Effects => t(Key::HintEffects),
+            PrefsTab::Output => t(Key::HintOutput),
+            PrefsTab::Annotate => t(Key::HintAnnotate),
+            PrefsTab::Pin => t(Key::HintPin),
+            PrefsTab::About => t(Key::HintAbout),
         }
     }
 }
@@ -107,6 +109,12 @@ impl PrefsTab {
 pub enum PrefsItem {
     Tab(PrefsTab),
     Theme(usize),
+    /// 界面语言：参数是 `fraqon_config::Lang::ALL` 的下标。
+    Lang(usize),
+    /// 面板毛玻璃材质。
+    Material,
+    /// 自动收录系统截图。
+    AutoCollect,
     /// 全局快捷键表：参数是 `fraqon_config::HotkeySlot::ALL` 的下标。
     HotkeySlot(usize),
     Launch,
@@ -207,6 +215,32 @@ struct RowSpec {
     kind: RowKind,
 }
 
+/// 快捷键槽的显示名。`HotkeySlot::label` 是中文常量（日志也在用），
+/// 界面这边走 i18n 表，两者共用同一套叫法。
+fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
+    use fraqon_config::HotkeySlot as S;
+    use fraqon_i18n::{t, Key};
+    match slot {
+        S::Area => t(Key::TrayCapture),
+        S::Window => t(Key::TrayWindow),
+        S::Preset => t(Key::TrayPreset),
+        S::Last => t(Key::TrayRepeat),
+        S::Long => t(Key::TrayScroll),
+        S::Multi => t(Key::TrayMulti),
+        S::Pin => t(Key::SlotPin),
+        S::PinToggle => t(Key::SlotPinToggle),
+        S::DelayFull => t(Key::TrayDelayFull),
+        S::Frame => t(Key::TrayFrame),
+        S::Ocr => t(Key::TrayOcr),
+        S::Translate => t(Key::TrayTranslate),
+        S::Record => t(Key::TrayRecord),
+        S::RecordArea => t(Key::TrayRecordArea),
+        S::Audio => t(Key::TrayAudio),
+        S::PinLib => t(Key::TrayPinLib),
+        S::Clipboard => t(Key::TrayClipboard),
+    }
+}
+
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
     use RowKind::{Action, Button, KeyChip, Link, Path, Segment, Slider, Toggle};
     match tab {
@@ -214,15 +248,22 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             let mut rows = vec![
                 RowSpec {
                     item: PrefsItem::Theme(0),
-                    label: "外观",
-                    hint: Some("跟随系统时随 macOS 明暗自动切换"),
+                    label: fraqon_i18n::t(fraqon_i18n::Key::SetTheme),
+                    hint: Some(fraqon_i18n::tr("跟随系统时随 macOS 明暗自动切换")),
                     kind: Segment { count: 3 },
+                },
+                RowSpec {
+                    item: PrefsItem::Lang(0),
+                    label: fraqon_i18n::t(fraqon_i18n::Key::SetLanguage),
+                    // 说明得短：八格分段控件几乎贴着左侧标签，长句会被压到控件底下。
+                    hint: Some(fraqon_i18n::tr("立即生效")),
+                    kind: Segment { count: 8 },
                 },
             ];
             for (index, slot) in fraqon_config::HotkeySlot::ALL.iter().enumerate() {
                 rows.push(RowSpec {
                     item: PrefsItem::HotkeySlot(index),
-                    label: slot.label(),
+                    label: slot_label(*slot),
                     // 两列排布时行宽只有一半，说明文字会压到键帽上，索性只留标题。
                     hint: None,
                     kind: KeyChip { editable: true },
@@ -231,14 +272,14 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             rows.extend([
                 RowSpec {
                     item: PrefsItem::Launch,
-                    label: "登录时自动启动",
-                    hint: Some("常驻菜单栏，不弹出任何窗口"),
+                    label: fraqon_i18n::t(fraqon_i18n::Key::SetLaunch),
+                    hint: Some(fraqon_i18n::tr("常驻菜单栏，不弹出任何窗口")),
                     kind: Toggle,
                 },
                 RowSpec {
                     item: PrefsItem::CopyAfter,
-                    label: "截图后复制到剪贴板",
-                    hint: Some("TIFF 先行，PNG 随后追加到同一条目"),
+                    label: fraqon_i18n::t(fraqon_i18n::Key::SetCopyAfter),
+                    hint: Some(fraqon_i18n::tr("TIFF 先行，PNG 随后追加到同一条目")),
                     kind: Toggle,
                 },
             ]);
@@ -246,134 +287,146 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
         }
         PrefsTab::Capture => vec![
             RowSpec {
+                item: PrefsItem::AutoCollect,
+                label: fraqon_i18n::t(fraqon_i18n::Key::SetAutoCollect),
+                hint: Some(fraqon_i18n::tr("桌面与保存目录里新出现的图片自动进剪贴板历史")),
+                kind: Toggle,
+            },
+            RowSpec {
                 item: PrefsItem::Snap,
-                label: "窗口吸附",
-                hint: Some("光标移到窗口上，自动框住整块窗口"),
+                label: fraqon_i18n::tr("窗口吸附"),
+                hint: Some(fraqon_i18n::tr("光标移到窗口上，自动框住整块窗口")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::Magnifier,
-                label: "像素放大镜",
-                hint: Some("10× 放大，光标处显示 #RRGGBB 色值"),
+                label: fraqon_i18n::tr("像素放大镜"),
+                hint: Some(fraqon_i18n::tr("10× 放大，光标处显示 #RRGGBB 色值")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::Crosshair,
-                label: "十字辅助线",
-                hint: Some("从光标拉出贯穿全屏的细线，对齐边缘用"),
+                label: fraqon_i18n::tr("十字辅助线"),
+                hint: Some(fraqon_i18n::tr("从光标拉出贯穿全屏的细线，对齐边缘用")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::CaptureCursor,
-                label: "截取鼠标指针",
-                hint: Some("把指针一起截进画面，讲操作步骤时有用"),
+                label: fraqon_i18n::tr("截取鼠标指针"),
+                hint: Some(fraqon_i18n::tr("把指针一起截进画面，讲操作步骤时有用")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::RecordSystemAudio,
-                label: "录屏收录系统声音",
-                hint: Some("把应用正在放的声音录进去；和麦克风可同时开"),
+                label: fraqon_i18n::tr("录屏收录系统声音"),
+                hint: Some(fraqon_i18n::tr("把应用正在放的声音录进去；和麦克风可同时开")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::RecordMic,
-                label: "录屏收录麦克风",
-                hint: Some("用系统默认输入设备录声音，适合边操作边讲解"),
+                label: fraqon_i18n::tr("录屏收录麦克风"),
+                hint: Some(fraqon_i18n::tr("用系统默认输入设备录声音，适合边操作边讲解")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::RecordFormat(0),
-                label: "录屏格式",
-                hint: Some("GIF 只留画面、体积小；MP4 带音轨"),
+                label: fraqon_i18n::tr("录屏格式"),
+                hint: Some(fraqon_i18n::tr("GIF 只留画面、体积小；MP4 带音轨")),
                 kind: Segment { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::RecordFps(0),
-                label: "录屏帧率",
-                hint: Some("画面越流畅文件越大；GIF 固定 12 fps"),
+                label: fraqon_i18n::tr("录屏帧率"),
+                hint: Some(fraqon_i18n::tr("画面越流畅文件越大；GIF 固定 12 fps")),
                 kind: Segment { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::RecordScale(0),
-                label: "录屏尺寸",
-                hint: Some("按选区物理像素缩放，缩一半体积约剩四分之一"),
+                label: fraqon_i18n::tr("录屏尺寸"),
+                hint: Some(fraqon_i18n::tr("按选区物理像素缩放，缩一半体积约剩四分之一")),
                 kind: Segment { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::Delay(0),
-                label: "延时截图",
-                hint: Some("按 F1 后等几秒再抓帧，方便展开菜单"),
+                label: fraqon_i18n::tr("延时截图"),
+                hint: Some(fraqon_i18n::tr("按 F1 后等几秒再抓帧，方便展开菜单")),
                 kind: Segment { count: 4 },
             },
             RowSpec {
                 item: PrefsItem::PresetSize(0),
-                label: "预设区域尺寸",
-                hint: Some("托盘「预设区域」用这块，统一 4:3"),
+                label: fraqon_i18n::tr("预设区域尺寸"),
+                hint: Some(fraqon_i18n::tr("托盘「预设区域」用这块，统一 4:3")),
                 kind: Segment { count: 4 },
             },
             RowSpec {
                 item: PrefsItem::Sound,
-                label: "截图音效",
-                hint: Some("抓帧完成时播一声，确认已经抓到了"),
+                label: fraqon_i18n::tr("截图音效"),
+                hint: Some(fraqon_i18n::tr("抓帧完成时播一声，确认已经抓到了")),
                 kind: Toggle,
             },
         ],
         PrefsTab::Effects => vec![
             RowSpec {
+                item: PrefsItem::Material,
+                label: fraqon_i18n::t(fraqon_i18n::Key::SetMaterial),
+                hint: Some(fraqon_i18n::tr("面板背景改用系统材质，透过窗口能看到桌面")),
+                kind: Toggle,
+            },
+            RowSpec {
                 item: PrefsItem::Shadow,
-                label: "添加阴影",
-                hint: Some("成品四周留出透明边，压一层投影"),
+                label: fraqon_i18n::tr("添加阴影"),
+                hint: Some(fraqon_i18n::tr("成品四周留出透明边，压一层投影")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::ShadowSize,
-                label: "阴影大小",
-                hint: Some("0–40 pt，越大越虚"),
+                label: fraqon_i18n::tr("阴影大小"),
+                hint: Some(fraqon_i18n::tr("0–40 pt，越大越虚")),
                 kind: Slider,
             },
             RowSpec {
                 item: PrefsItem::ShadowColor(0),
-                label: "阴影颜色",
-                hint: Some("只是背景装饰，不必配得跟主题一致"),
+                label: fraqon_i18n::tr("阴影颜色"),
+                hint: Some(fraqon_i18n::tr("只是背景装饰，不必配得跟主题一致")),
                 kind: Segment { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::Corner,
-                label: "增加圆角",
-                hint: Some("0 pt 就是直角，最多 40 pt"),
+                label: fraqon_i18n::tr("增加圆角"),
+                hint: Some(fraqon_i18n::tr("0 pt 就是直角，最多 40 pt")),
                 kind: Slider,
             },
         ],
         PrefsTab::Output => vec![
             RowSpec {
                 item: PrefsItem::AutoSave,
-                label: "自动保存到文件",
-                hint: Some("每张截图都写一份到下面的目录"),
+                label: fraqon_i18n::tr("自动保存到文件"),
+                hint: Some(fraqon_i18n::tr("每张截图都写一份到下面的目录")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::ChooseDir,
-                label: "保存位置",
+                label: fraqon_i18n::tr("保存位置"),
                 hint: None,
                 kind: Path,
             },
             RowSpec {
                 item: PrefsItem::Format(0),
-                label: "图片格式",
+                label: fraqon_i18n::tr("图片格式"),
                 hint: None,
                 kind: Segment { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::Quality,
-                label: "图片质量",
-                hint: Some("仅 JPEG / WebP 生效，PNG 总是无损"),
+                label: fraqon_i18n::tr("图片质量"),
+                hint: Some(fraqon_i18n::tr("仅 JPEG / WebP 生效，PNG 总是无损")),
                 kind: Slider,
             },
         ],
         PrefsTab::Annotate => {
             let mut rows = vec![RowSpec {
                 item: PrefsItem::Tool(0),
-                label: "默认工具",
+                label: fraqon_i18n::tr("默认工具"),
                 hint: None,
                 kind: Segment { count: 3 },
             }];
@@ -389,7 +442,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             }
             rows.push(RowSpec {
                 item: PrefsItem::ResetKeys,
-                label: "工具快捷键",
+                label: fraqon_i18n::tr("工具快捷键"),
                 hint: None,
                 kind: Action,
             });
@@ -398,49 +451,49 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
         PrefsTab::Pin => vec![
             RowSpec {
                 item: PrefsItem::PinKey(0),
-                label: "贴图剪贴板内容",
-                hint: Some("把剪贴板里的图片贴到光标处"),
+                label: fraqon_i18n::tr("贴图剪贴板内容"),
+                hint: Some(fraqon_i18n::tr("把剪贴板里的图片贴到光标处")),
                 kind: KeyChip { editable: false },
             },
             RowSpec {
                 item: PrefsItem::PinKey(1),
-                label: "隐藏 / 显示全部贴图",
-                hint: Some("再按一次就全部露出来"),
+                label: fraqon_i18n::tr("隐藏 / 显示全部贴图"),
+                hint: Some(fraqon_i18n::tr("再按一次就全部露出来")),
                 kind: KeyChip { editable: false },
             },
             RowSpec {
                 item: PrefsItem::PinButtons,
-                label: "显示贴图窗口按钮",
-                hint: Some("鼠标移入时右上角出现关闭与透明度按钮"),
+                label: fraqon_i18n::tr("显示贴图窗口按钮"),
+                hint: Some(fraqon_i18n::tr("鼠标移入时右上角出现关闭与透明度按钮")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::PinDoubleClick,
-                label: "双击鼠标左键关闭贴图",
+                label: fraqon_i18n::tr("双击鼠标左键关闭贴图"),
                 hint: None,
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::PinSingleSpace,
-                label: "固定在单个桌面上",
-                hint: Some("只在创建它当时所在的那个桌面出现"),
+                label: fraqon_i18n::tr("固定在单个桌面上"),
+                hint: Some(fraqon_i18n::tr("只在创建它当时所在的那个桌面出现")),
                 kind: Toggle,
             },
             RowSpec {
                 item: PrefsItem::PinCorner,
-                label: "默认圆角大小",
-                hint: Some("0–24 pt，只影响之后新建的贴图"),
+                label: fraqon_i18n::tr("默认圆角大小"),
+                hint: Some(fraqon_i18n::tr("0–24 pt，只影响之后新建的贴图")),
                 kind: Slider,
             },
             RowSpec {
                 item: PrefsItem::PinAlpha,
-                label: "默认透明度",
-                hint: Some("0% 完全不透明，最多 80%"),
+                label: fraqon_i18n::tr("默认透明度"),
+                hint: Some(fraqon_i18n::tr("0% 完全不透明，最多 80%")),
                 kind: Slider,
             },
             RowSpec {
                 item: PrefsItem::ResetPin,
-                label: "贴图默认设置",
+                label: fraqon_i18n::tr("贴图默认设置"),
                 hint: None,
                 kind: Action,
             },
@@ -448,25 +501,25 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
         PrefsTab::About => vec![
             RowSpec {
                 item: PrefsItem::LinkSnipLite,
-                label: "SnipLite",
-                hint: Some("Windows · C# · MIT · 功能全集参考"),
+                label: fraqon_i18n::tr("SnipLite"),
+                hint: Some(fraqon_i18n::tr("Windows · C# · MIT · 功能全集参考")),
                 kind: Link,
             },
             RowSpec {
                 item: PrefsItem::LinkTendedero,
-                label: "Tendedero",
-                hint: Some("macOS · Swift · MIT · 交互与面板参考"),
+                label: fraqon_i18n::tr("Tendedero"),
+                hint: Some(fraqon_i18n::tr("macOS · Swift · MIT · 交互与面板参考")),
                 kind: Link,
             },
             RowSpec {
                 item: PrefsItem::Tab(PrefsTab::About),
-                label: "版本",
+                label: fraqon_i18n::tr("版本"),
                 hint: None,
                 kind: Button,
             },
             RowSpec {
                 item: PrefsItem::Tab(PrefsTab::About),
-                label: "许可",
+                label: fraqon_i18n::tr("许可"),
                 hint: None,
                 kind: Button,
             },
@@ -758,7 +811,14 @@ fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
 
 /// 每格宽度。4 档（延时截图）比 3 档窄，否则控件会压到左边的说明文字。
 fn segment_width(count: usize) -> f32 {
-    if count >= 4 { 60.0 } else { 76.0 }
+    if count >= 8 {
+        // 八种语言一格 48 pt：全长名放不下，标签用 `Lang::code` 的两三字符。
+        48.0
+    } else if count >= 4 {
+        60.0
+    } else {
+        76.0
+    }
 }
 
 /// 整条分段控件的宽度（含左右各 4 pt 内边距）。
@@ -851,6 +911,8 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
 
     let layout = layout(scene.tab);
     let canvas = surface.canvas();
+    // 同上：半透明材质下必须每帧清底，避免残影。
+    canvas.clear(skia_safe::Color::TRANSPARENT);
     canvas.scale((scene.scale, scene.scale));
     let logical_w = width as f32 / scene.scale;
     let logical_h = height as f32 / scene.scale;
@@ -873,7 +935,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
     draw_brand_logo(canvas, scene.theme);
     text(
         canvas,
-        "偏好设置",
+        fraqon_i18n::tr("偏好设置"),
         24.0,
         BRAND_BASELINE + BRAND_SUBTITLE_GAP,
         11.0,
@@ -963,7 +1025,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
     // 5. 底部说明
     text(
         canvas,
-        "修改立即生效，并自动保存到本机配置",
+        fraqon_i18n::tr("修改立即生效，并自动保存到本机配置"),
         CONTENT_X,
         logical_h - 18.0,
         10.5,
@@ -1000,33 +1062,39 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
     }
     match row.hint {
         Some(hint) => {
-            text(
+            text_fit(
                 canvas,
                 row.label,
                 label_x,
                 cy - 4.0,
                 13.0,
-                false,
                 theme.text_primary,
+                (row.value_right - label_x - 6.0).max(24.0),
             );
-            text(
+            // 英文说明更长，右侧有控件时按控件左边界收尾，别让文字钻到控件底下。
+            let hint_right = if row.control.width() > 0.0 {
+                row.control.left() - 8.0
+            } else {
+                row.value_right
+            };
+            text_fit(
                 canvas,
                 hint,
                 row.row.left() + 18.0,
                 cy + 14.0,
                 10.5,
-                false,
                 theme.text_secondary,
+                (hint_right - row.row.left() - 18.0).max(40.0),
             );
         }
-        None => text(
+        None => text_fit(
             canvas,
             row.label,
             label_x,
             cy + 4.5,
             13.0,
-            false,
             theme.text_primary,
+            (row.value_right - label_x - 6.0).max(24.0),
         ),
     }
 
@@ -1144,6 +1212,8 @@ fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
         PrefsItem::RecordSystemAudio => settings.record_system_audio,
         PrefsItem::Sound => settings.sound,
         PrefsItem::Shadow => settings.shadow,
+        PrefsItem::Material => settings.material,
+        PrefsItem::AutoCollect => settings.auto_collect,
         PrefsItem::AutoSave => settings.auto_save,
         _ => false,
     }
@@ -1153,6 +1223,7 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
     let pick = |found: Option<usize>| found.unwrap_or(0);
     match item {
         PrefsItem::Theme(_) => pick(ThemeMode::ALL.iter().position(|t| *t == settings.theme)),
+        PrefsItem::Lang(_) => pick(Lang::ALL.iter().position(|l| *l == settings.lang)),
         PrefsItem::Format(_) => pick(SaveFormat::ALL.iter().position(|f| *f == settings.format)),
         PrefsItem::RecordFormat(_) => pick(
             fraqon_config::RecordFormat::ALL
@@ -1191,7 +1262,15 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
 
 fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
     match item {
-        PrefsItem::Theme(_) => ThemeMode::ALL.iter().map(|t| t.label()).collect(),
+        PrefsItem::Theme(_) => ThemeMode::ALL
+            .iter()
+            .map(|mode| match mode {
+                ThemeMode::Auto => fraqon_i18n::t(fraqon_i18n::Key::SetThemeAuto),
+                ThemeMode::Light => fraqon_i18n::t(fraqon_i18n::Key::SetThemeLight),
+                ThemeMode::Dark => fraqon_i18n::t(fraqon_i18n::Key::SetThemeDark),
+            })
+            .collect(),
+        PrefsItem::Lang(_) => Lang::ALL.iter().map(|l| l.code()).collect(),
         PrefsItem::Format(_) => SaveFormat::ALL.iter().map(|f| f.label()).collect(),
         PrefsItem::RecordFormat(_) => fraqon_config::RecordFormat::ALL
             .iter()
@@ -1214,17 +1293,20 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
             })
             .collect(),
         PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
-        PrefsItem::ShadowColor(_) => ShadowColor::ALL.iter().map(|c| c.label()).collect(),
+        PrefsItem::ShadowColor(_) => ShadowColor::ALL
+            .iter()
+            .map(|c| fraqon_i18n::tr(c.label()))
+            .collect(),
         PrefsItem::Delay(_) => fraqon_config::CAPTURE_DELAYS
             .iter()
             .map(|d| {
                 // 文案是 String，这里借出去需要 'static，所以只在 0 与非 0 两档上
                 // 用预制常量，避免为 4 个档位搞一次泄漏。
                 match d {
-                    0 => "关闭",
-                    3 => "3 秒",
-                    5 => "5 秒",
-                    _ => "10 秒",
+                    0 => fraqon_i18n::tr("关闭"),
+                    3 => fraqon_i18n::tr("3 秒"),
+                    5 => fraqon_i18n::tr("5 秒"),
+                    _ => fraqon_i18n::tr("10 秒"),
                 }
             })
             .collect(),
@@ -1457,6 +1539,33 @@ fn draw_key_chip(
     let baseline = rect.top() + (rect.height() + ascent) / 2.0 - 1.0;
     let paint = text_paint(theme.text_primary);
     canvas.draw_str(&shown, (rect.right() - rect.width() / 2.0 - w / 2.0, baseline), &font, &paint);
+}
+
+/// 按可用宽度收尾加省略号。英文标签比中文长得多，不这么做会被键帽压掉半截。
+fn text_fit(
+    canvas: &Canvas,
+    value: &str,
+    x: f32,
+    baseline: f32,
+    size: f32,
+    color: Color,
+    max_width: f32,
+) {
+    let font = ui_font(size, false);
+    let paint = text_paint(color);
+    let mut label = value.to_owned();
+    if font.measure_str(&label, Some(&paint)).0 > max_width {
+        let mut cut = label.chars().count();
+        while cut > 1 {
+            cut -= 1;
+            let candidate: String = label.chars().take(cut).collect::<String>() + "…";
+            if font.measure_str(&candidate, Some(&paint)).0 <= max_width {
+                label = candidate;
+                break;
+            }
+        }
+    }
+    canvas.draw_str(&label, (x, baseline), &font, &paint);
 }
 
 fn text(canvas: &Canvas, value: &str, x: f32, baseline: f32, size: f32, bold: bool, color: Color) {

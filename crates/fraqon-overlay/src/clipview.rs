@@ -5,6 +5,7 @@
 use skia_safe::{Canvas, ImageInfo, Paint, Rect, RRect};
 
 use fraqon_ui::{Color, Theme};
+use fraqon_i18n::{self as i18n, t, Key};
 
 use crate::annotate::ui_font;
 
@@ -16,11 +17,19 @@ const HEADER: f32 = 48.0;
 const ROW_H: f32 = 36.0;
 const ROW_GAP: f32 = 2.0;
 
+/// 条目类型，决定左侧那个小标记。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Image,
+    Link,
+}
+
 #[derive(Debug)]
 pub struct Row {
     pub text: String,
     pub when: String,
-    pub image: bool,
+    pub kind: Kind,
     /// 图片行的缩略图；没有就画「图」字徽章。
     pub thumb: Option<skia_safe::Image>,
 }
@@ -102,6 +111,8 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         return;
     };
     let canvas = surface.canvas();
+    // 缓冲复用且面板可能半透明：先清成透明，否则上一帧的像素会透上来。
+    canvas.clear(skia_safe::Color::TRANSPARENT);
     canvas.scale((scene.scale, scene.scale));
     let lw = width as f32 / scene.scale;
     let lh = height as f32 / scene.scale;
@@ -110,13 +121,20 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     let layout = layout(lw, lh, scene.rows.len(), scene.scroll);
 
     // 头部：标题 + 条数 + 清空按钮。
-    text_at(canvas, "剪贴板历史", PAD, 30.0, 15.0, scene.theme.text_primary);
-    let count = format!("{} 条", scene.rows.len());
+    text_at(
+        canvas,
+        t(Key::ClipTitle),
+        PAD,
+        30.0,
+        15.0,
+        scene.theme.text_primary,
+    );
+    let count = i18n::count(scene.rows.len());
     let cw = ui_font(12.0, false).measure_str(&count, None).0;
     text_at(
         canvas,
         &count,
-        PAD + ui_font(15.0, false).measure_str("剪贴板历史", None).0 + 10.0,
+        PAD + ui_font(15.0, false).measure_str(t(Key::ClipTitle), None).0 + 10.0,
         30.0,
         12.0,
         scene.theme.text_secondary,
@@ -134,10 +152,10 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         scene.theme.border,
         1.0,
     );
-    let tw = ui_font(12.0, false).measure_str("清空", None).0;
+    let tw = ui_font(12.0, false).measure_str(t(Key::ClipClear), None).0;
     text_at(
         canvas,
-        "清空",
+        t(Key::ClipClear),
         layout.clear.left() + (layout.clear.width() - tw) / 2.0,
         layout.clear.top() + layout.clear.height() / 2.0 + 4.5,
         12.0,
@@ -145,7 +163,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     );
 
     if scene.rows.is_empty() {
-        let hint = "还没有记录 · 复制的文字和图片会出现在这里";
+        let hint = t(Key::ClipEmpty);
         let tw = ui_font(12.5, false).measure_str(hint, None).0;
         text_at(
             canvas,
@@ -197,8 +215,11 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             }
         } else {
             // 文字行：一个 T 就够了，别再加底色方块。
-            let glyph = if row.image { "图" } else { "T" };
-            let size = if row.image { 12.0 } else { 14.0 };
+            let (glyph, size) = match row.kind {
+                Kind::Image => ("图", 12.0),
+                Kind::Link => ("链", 12.0),
+                Kind::Text => ("T", 14.0),
+            };
             let tw = ui_font(size, false).measure_str(glyph, None).0;
             text_at(
                 canvas,

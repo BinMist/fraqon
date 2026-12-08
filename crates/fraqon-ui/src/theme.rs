@@ -130,6 +130,17 @@ impl Theme {
     pub const fn by_dark_mode(dark: bool) -> Theme {
         if dark { Theme::DARK } else { Theme::LIGHT }
     }
+
+    /// 毛玻璃版：底层、卡片、凸起层都变半透明，让系统的模糊透上来。
+    /// 文字与强调色保持不透明——透过去的桌面不该影响可读性。
+    pub const fn translucent(self, alpha: u8) -> Theme {
+        Theme {
+            background: self.background.with_alpha(alpha),
+            surface: self.surface.with_alpha(alpha.saturating_sub(20)),
+            surface_raised: self.surface_raised.with_alpha(alpha),
+            ..self
+        }
+    }
 }
 
 #[cfg(test)]

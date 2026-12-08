@@ -21,6 +21,7 @@ const MAX_IMAGE: usize = 20 * 1024 * 1024;
 pub(crate) enum Kind {
     Text,
     Image,
+    Link,
 }
 
 #[derive(Clone, Debug)]
@@ -65,10 +66,20 @@ impl Entry {
         match self.kind {
             Kind::Image => {
                 let kb = self.bytes.len() / 1024;
-                if kb >= 1024 {
-                    format!("图片 · {:.1} MB", kb as f64 / 1024.0)
+                fraqon_i18n::image_size(kb)
+            }
+            Kind::Link => {
+                // 链接行去掉协议头，只留辨认用的主体（域名 + 路径）。
+                let body = self
+                    .text
+                    .trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://");
+                let one_line: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+                if one_line.chars().count() > 80 {
+                    format!("{}…", one_line.chars().take(80).collect::<String>())
                 } else {
-                    format!("图片 · {kb} KB")
+                    one_line
                 }
             }
             Kind::Text => {
@@ -178,6 +189,73 @@ impl History {
         Some(0)
     }
 
+    /// 把磁盘上的一张图收进历史（系统截图目录的自动收录用它）。
+    // `encode_to_data` 的新版要 GPU context；这里的图永远是 CPU 解码出来的，
+    // 传 None context 反而更直白，压制这条迁移提示。
+    #[allow(deprecated)]
+    /// 返回 `true` 表示真的加了一条；重复、过大、解不开的都算没加。
+    pub(crate) fn import_image(&mut self, path: &std::path::Path, label: String) -> bool {
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE {
+            return false;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let (bytes, png) = match ext.as_str() {
+            "png" => (bytes, true),
+            "tif" | "tiff" => (bytes, false),
+            // 其它格式（jpg / heic）统一转成 PNG，写回剪贴板时才不会认错类型。
+            _ => {
+                let Some(image) = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&bytes))
+                else {
+                    return false;
+                };
+                let Some(data) =
+                    image.encode_to_data(skia_safe::EncodedImageFormat::PNG)
+                else {
+                    return false;
+                };
+                (data.as_bytes().to_vec(), true)
+            }
+        };
+        // 同一张图（同名文件、内容一致）已经在列表里就只提到最前。
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|old| old.kind == Kind::Image && old.bytes == bytes)
+        {
+            let mut old = self.entries.remove(index);
+            old.at = now();
+            self.entries.insert(0, old);
+            self.save();
+            return true;
+        }
+        let thumb = thumbnail(&bytes);
+        self.entries.insert(
+            0,
+            Entry {
+                kind: Kind::Image,
+                text: label,
+                thumb,
+                bytes,
+                png,
+                at: now(),
+            },
+        );
+        while self.entries.len() > LIMIT {
+            if let Some(dropped) = self.entries.pop() {
+                self.remove_file_of(&dropped);
+            }
+        }
+        self.save();
+        true
+    }
+
     pub(crate) fn clear(&mut self) {
         let entries = std::mem::take(&mut self.entries);
         for entry in &entries {
@@ -201,7 +279,7 @@ impl History {
             return Err("没有这一条".into());
         };
         match entry.kind {
-            Kind::Text => crate::output::write_text(&entry.text)?,
+            Kind::Text | Kind::Link => crate::output::write_text(&entry.text)?,
             Kind::Image => crate::output::write_image(&entry.bytes, entry.png)?,
         }
         self.last_change = change_count();
@@ -315,7 +393,11 @@ fn read_clipboard() -> Option<Entry> {
         return None;
     }
     Some(Entry {
-        kind: Kind::Text,
+        kind: if is_link(trimmed) {
+            Kind::Link
+        } else {
+            Kind::Text
+        },
         // 太长的文本（整篇代码 / 日志）只留前 8000 字符，落盘和列表都不至于失控。
         text: text.chars().take(8000).collect(),
         thumb: None,
@@ -323,6 +405,23 @@ fn read_clipboard() -> Option<Entry> {
         png: false,
         at: now(),
     })
+}
+
+/// 一眼能认出的网址：scheme + 一个带点的域名，或者 `mailto:`。
+/// 只做粗筛——误判成链接也只是换了个图标，文字照样能复制。
+fn is_link(text: &str) -> bool {
+    if text.chars().any(char::is_whitespace) || text.len() > 2048 {
+        return false;
+    }
+    let rest = if let Some(rest) = text.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("http://") {
+        rest
+    } else {
+        return text.starts_with("mailto:");
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host.contains('.') && !host.starts_with('.')
 }
 
 fn now() -> i64 {
@@ -334,10 +433,10 @@ pub(crate) fn when(at: i64) -> String {
     let now = chrono::Local::now().timestamp();
     let diff = (now - at).max(0);
     match diff {
-        0..=59 => "刚刚".into(),
-        60..=3599 => format!("{} 分钟前", diff / 60),
-        3600..=86399 => format!("{} 小时前", diff / 3600),
-        86400..=172_799 => "昨天".into(),
+        0..=59 => fraqon_i18n::t(fraqon_i18n::Key::ClipJustNow).into(),
+        60..=3599 => fraqon_i18n::minutes_ago(diff / 60),
+        3600..=86399 => fraqon_i18n::hours_ago(diff / 3600),
+        86400..=172_799 => fraqon_i18n::t(fraqon_i18n::Key::ClipYesterday).into(),
         _ => chrono::TimeZone::timestamp_opt(&chrono::Local, at, 0)
             .single()
             .map(|t| t.format("%m-%d").to_string())

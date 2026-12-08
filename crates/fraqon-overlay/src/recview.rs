@@ -40,7 +40,8 @@ pub struct Layout {
 }
 
 pub fn labels() -> [&'static str; 3] {
-    ["原画", "均衡", "最小"]
+    use fraqon_i18n::{t, Key};
+    [t(Key::RecHigh), t(Key::RecMedium), t(Key::RecLow)]
 }
 
 pub fn layout(width: f32, height: f32) -> Layout {
@@ -223,7 +224,14 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
 
     // 工具栏：「压缩」标签 + 三档分段。
     let cy = layout.toolbar.top() + 22.0;
-    text_at(canvas, "压缩", PAD, cy + 4.5, 12.5, scene.theme.text_secondary);
+    text_at(
+        canvas,
+        fraqon_i18n::t(fraqon_i18n::Key::RecCompress),
+        PAD,
+        cy + 4.5,
+        12.5,
+        scene.theme.text_secondary,
+    );
     let segs = layout.qualities;
     fill_round(
         canvas,
@@ -268,10 +276,11 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         },
         1.0,
     );
-    let tw = ui_font(12.5, false).measure_str("跳过", None).0;
+    let skip_label = fraqon_i18n::t(fraqon_i18n::Key::RecSkip);
+    let tw = ui_font(12.5, false).measure_str(skip_label, None).0;
     text_at(
         canvas,
-        "跳过",
+        skip_label,
         layout.skip.left() + (layout.skip.width() - tw) / 2.0,
         layout.skip.top() + layout.skip.height() / 2.0 + 4.5,
         12.5,
@@ -288,17 +297,18 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             scene.theme.accent
         },
     );
-    let tw = ui_font(12.5, false).measure_str("保存", None).0;
+    let save_label = fraqon_i18n::t(fraqon_i18n::Key::RecSave);
+    let tw = ui_font(12.5, false).measure_str(save_label, None).0;
     text_at(
         canvas,
-        "保存",
+        save_label,
         layout.save.left() + (layout.save.width() - tw) / 2.0,
         layout.save.top() + layout.save.height() / 2.0 + 4.5,
         12.5,
         scene.theme.on_accent,
     );
 
-    let hint = "拖拽画面选裁剪范围 · 回车保存 · Esc 跳过";
+    let hint = fraqon_i18n::t(fraqon_i18n::Key::RecHint);
     let tw = ui_font(11.0, false).measure_str(hint, None).0;
     text_at(
         canvas,

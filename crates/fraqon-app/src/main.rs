@@ -21,6 +21,8 @@ mod present;
 mod snap;
 mod tray;
 #[cfg(target_os = "macos")]
+mod vibrancy;
+#[cfg(target_os = "macos")]
 use macos::AppEvent;
 
 #[cfg(target_os = "macos")]

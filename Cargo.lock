@@ -668,6 +668,7 @@ dependencies = [
  "fraqon-capture-mac",
  "fraqon-config",
  "fraqon-core",
+ "fraqon-i18n",
  "fraqon-overlay",
  "fraqon-pin",
  "fraqon-platform",
@@ -730,6 +731,13 @@ name = "fraqon-core"
 version = "0.1.0"
 
 [[package]]
+name = "fraqon-i18n"
+version = "0.1.0"
+dependencies = [
+ "fraqon-config",
+]
+
+[[package]]
 name = "fraqon-ime-probe"
 version = "0.1.0"
 dependencies = [
@@ -746,6 +754,7 @@ dependencies = [
  "fraqon-capture",
  "fraqon-config",
  "fraqon-core",
+ "fraqon-i18n",
  "fraqon-ui",
  "skia-safe",
 ]

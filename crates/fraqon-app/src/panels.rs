@@ -101,7 +101,8 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub(crate) fn new_library(event_loop: &ActiveEventLoop, items: Vec<(&Frame, String)>) -> Option<Self> {
-        let mut panel = Self::new(event_loop, "Fraqon 贴图库", LIBRARY_W, LIBRARY_H, Kind::Library)?;
+        let title = format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::PinLibTitle));
+        let mut panel = Self::new(event_loop, &title, LIBRARY_W, LIBRARY_H, Kind::Library)?;
         panel.set_items(items);
         Some(panel)
     }
@@ -114,7 +115,7 @@ impl Panel {
     pub(crate) fn new_clipboard(event_loop: &ActiveEventLoop, rows: Vec<clipview::Row>) -> Option<Self> {
         let mut panel = Self::new(
             event_loop,
-            "Fraqon 剪贴板历史",
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ClipTitle)),
             f64::from(clipview::PANEL_W),
             f64::from(clipview::PANEL_H),
             Kind::Clipboard,
@@ -134,7 +135,7 @@ impl Panel {
         let image = Image::from_encoded(data)?;
         let mut panel = Self::new(
             event_loop,
-            "Fraqon 录屏后处理",
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::RecTitle)),
             f64::from(recview::PANEL_W),
             f64::from(recview::PANEL_H),
             Kind::Record,
@@ -165,10 +166,14 @@ impl Panel {
                         .with_inner_size(LogicalSize::new(w, h))
                         .with_resizable(false)
                         .with_window_level(WindowLevel::Normal)
+                        // 透明窗口 + 下面挂的材质层：毛玻璃靠这条链才透得出来。
+                        .with_transparent(true)
                         .with_visible(false),
                 )
                 .ok()?,
         );
+        // 窗口底子清成透明；不开材质时 Skia 铺满整窗，视觉上和原来一样。
+        crate::vibrancy::clear_background(&window);
         let scale = window.scale_factor();
         let size = window.inner_size();
         let presenter = Presenter::new(&window, size.width, size.height, scale)?;

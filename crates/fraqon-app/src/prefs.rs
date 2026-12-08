@@ -42,7 +42,7 @@ impl PrefsWindow {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("Fraqon 偏好设置")
+                        .with_title(format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::WinPrefs)).as_str())
                         .with_inner_size(LogicalSize::new(
                             f64::from(prefs::WINDOW_W),
                             f64::from(prefs::WINDOW_H),

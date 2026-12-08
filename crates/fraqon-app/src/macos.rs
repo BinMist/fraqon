@@ -300,6 +300,12 @@ struct App {
     history: crate::history::History,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
+    /// 下一次扫截图目录的时间。
+    collect_next: Instant,
+    /// 已经见过的截图文件（含启动前的基线），只收之后新出现的。
+    collect_seen: std::collections::HashSet<std::path::PathBuf>,
+    /// 自动收录的起算时间：比它旧的截图不算“新出现”，不会一开应用就灌一屏。
+    collect_since: std::time::SystemTime,
 }
 
 impl App {
@@ -357,6 +363,9 @@ impl App {
             pending_edit: None,
             history: crate::history::History::load(),
             clip_next: Instant::now(),
+            collect_next: Instant::now(),
+            collect_seen: std::collections::HashSet::new(),
+            collect_since: std::time::SystemTime::now(),
         }
     }
 
@@ -364,6 +373,7 @@ impl App {
     fn setup(&mut self) {
         // 0. 偏好：先读盘，热键与主题都按它来。
         self.settings = fraqon_config::load().sanitized();
+        fraqon_i18n::set_lang(self.settings.lang);
         self.system_dark = system_is_dark();
         tracing::info!(
             "偏好已加载：主题={:?} 热键={} 吸附={} 放大镜={} 复制={} 自动保存={} 格式={}",
@@ -375,6 +385,8 @@ impl App {
             self.settings.auto_save,
             self.settings.format.label(),
         );
+
+        self.sync_collector();
 
         // 1. 权限。没授权就直接弹系统对话框——比等抓帧失败再报错体验好。
         let permission = MacSystem::new();
@@ -1732,7 +1744,7 @@ impl App {
             tracing::error!("录屏后处理窗建不出来");
             return;
         };
-        self.panel = Some(panel);
+        self.show_panel(panel);
         tracing::info!("录屏后处理：{}（{}×{}）", path.display(), w, h);
     }
 
@@ -1838,7 +1850,7 @@ impl App {
             tracing::error!("贴图库窗口建不出来");
             return;
         };
-        self.panel = Some(panel);
+        self.show_panel(panel);
         tracing::info!("贴图库：{} 张贴图", self.pins.len());
     }
 
@@ -1854,7 +1866,7 @@ impl App {
             tracing::error!("剪贴板历史窗建不出来");
             return;
         };
-        self.panel = Some(panel);
+        self.show_panel(panel);
         tracing::info!("剪贴板历史：{} 条", self.history.entries.len());
     }
 
@@ -1865,7 +1877,11 @@ impl App {
             .map(|entry| fraqon_overlay::clipview::Row {
                 text: entry.preview(),
                 when: crate::history::when(entry.at),
-                image: entry.kind == crate::history::Kind::Image,
+                kind: match entry.kind {
+                    crate::history::Kind::Image => fraqon_overlay::clipview::Kind::Image,
+                    crate::history::Kind::Link => fraqon_overlay::clipview::Kind::Link,
+                    crate::history::Kind::Text => fraqon_overlay::clipview::Kind::Text,
+                },
                 thumb: entry.thumb.clone(),
             })
             .collect()
@@ -1884,7 +1900,7 @@ impl App {
 
     /// 面板窗口的拖放、滚动、点击、按键，最后按返回的动作落到 App 状态上。
     fn panel_event(&mut self, event: WindowEvent) {
-        let theme = self.theme();
+        let theme = self.panel_theme();
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         let Some(panel) = self.panel.as_mut() else {
             return;
@@ -2000,7 +2016,7 @@ impl App {
             tracing::error!("文字结果窗建不出来");
             return;
         };
-        self.panel = Some(panel);
+        self.show_panel(panel);
     }
 
     /// 贴图窗自己的事件：拖动、缩放、关闭、复制。
@@ -2551,6 +2567,10 @@ impl ApplicationHandler<AppEvent> for App {
                 self.refresh_clip_panel();
             }
         }
+        // 系统截图目录：1.5 秒扫一遍，捡新落盘的图。
+        if now >= self.collect_next {
+            self.collect_tick();
+        }
         // 延时截图到点了就开工；没到点就让事件循环睡到那一刻。
         if let Some((due, mode)) = self.pending
             && now >= due {
@@ -2561,10 +2581,10 @@ impl ApplicationHandler<AppEvent> for App {
             }
         // 空闲等待。主线程必须真正阻塞，macOS 主队列才能服务，
         // SCK 的完成回调才会来（轮询会把主队列饿死，实测直接超时）。
-        let deadline = match self.pending {
-            Some((due, _)) => due.min(self.clip_next),
-            None => self.clip_next,
-        };
+        let mut deadline = self.clip_next.min(self.collect_next);
+        if let Some((due, _)) = self.pending {
+            deadline = deadline.min(due);
+        }
         event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }
 
@@ -2628,6 +2648,17 @@ impl App {
         Theme::by_dark_mode(self.settings.theme.resolve(self.system_dark))
     }
 
+    /// 面板用的主题：开了材质就把底色换成半透明，让下面的模糊透出来。
+    fn panel_theme(&self) -> Theme {
+        let theme = self.theme();
+        if self.settings.material {
+            // 0.78 左右的底：浅色下不会糊成白墙，深色下还压得住桌面。
+            theme.translucent(200)
+        } else {
+            theme
+        }
+    }
+
     /// 把滑杆的新值写进设置。`Quality` 之外的两条都只影响导出。
     fn set_slider(&mut self, item: fraqon_overlay::PrefsItem, value: u8) {
         use fraqon_overlay::PrefsItem as I;
@@ -2645,6 +2676,108 @@ impl App {
     fn persist(&self) {
         if let Err(err) = fraqon_config::save(&self.settings) {
             tracing::warn!("保存偏好失败：{err}");
+        }
+    }
+
+    /// 自动收录看的目录：桌面 + 保存目录。
+    fn collector_dirs(&self) -> Vec<std::path::PathBuf> {
+        let home = std::env::var("HOME").unwrap_or_default();
+        vec![
+            std::path::PathBuf::from(&home).join("Desktop"),
+            self.settings.target_dir(),
+        ]
+    }
+
+    /// 重建基线：把当前目录里的文件全标记成“已见”，之后只收新的。
+    /// 开关从关到开、或保存目录变了，都要重来一遍。
+    fn sync_collector(&mut self) {
+        self.collect_seen.clear();
+        self.collect_since = std::time::SystemTime::now();
+        for dir in self.collector_dirs() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if is_image_path(&path) {
+                    self.collect_seen.insert(path);
+                }
+            }
+        }
+        tracing::info!(
+            "自动收录：{}（基线 {} 个文件）",
+            if self.settings.auto_collect { "开启" } else { "关闭" },
+            self.collect_seen.len()
+        );
+    }
+
+    /// 扫一次截图目录，把新出现的图收进剪贴板历史。
+    fn collect_tick(&mut self) {
+        if !self.settings.auto_collect {
+            return;
+        }
+        self.collect_next = Instant::now() + std::time::Duration::from_millis(1500);
+        let mut fresh = Vec::new();
+        for dir in self.collector_dirs() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !is_image_path(&path) {
+                    continue;
+                }
+                if !self.collect_seen.insert(path.clone()) {
+                    continue;
+                }
+                // 只有“应用起来之后写下的”才算新截图：省得开着应用扫一遍旧图。
+                let modified = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if modified >= self.collect_since {
+                    fresh.push((modified, path));
+                }
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        // 多张一起落盘时按时间排，最后落的那张在列表最上面。
+        fresh.sort_by_key(|(time, _)| *time);
+        let mut added = 0;
+        for (_, path) in fresh {
+            let label = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            if self.history.import_image(&path, label) {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            tracing::info!("自动收录：+{added} 张（共 {} 条）", self.history.entries.len());
+            self.refresh_clip_panel();
+        }
+    }
+
+    /// 面板上屏前的统一收尾：开了材质就先把模糊层挂上，再交给 Presenter 画。
+    fn show_panel(&mut self, panel: crate::panels::Panel) {
+        if self.settings.material {
+            crate::vibrancy::install(&panel.window);
+        }
+        self.panel = Some(panel);
+    }
+
+    /// 材质开关变了：给现存面板挂上 / 拆掉模糊层。
+    fn sync_material(&mut self) {
+        let Some(panel) = self.panel.as_ref() else {
+            return;
+        };
+        if self.settings.material {
+            crate::vibrancy::install(&panel.window);
+        } else {
+            crate::vibrancy::remove(&panel.window);
         }
     }
 
@@ -2688,7 +2821,7 @@ impl App {
             system.unregister_hotkeys();
             let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
         }
-        let theme = self.theme();
+        let theme = self.panel_theme();
         if let Some(prefs) = self.prefs.as_mut() {
             prefs.render(&self.settings, theme);
         }
@@ -2790,9 +2923,13 @@ impl App {
             tracing::error!("偏好窗口创建失败");
             return;
         };
+        // 偏好窗也用同一套材质：否则从面板切过来会一硬一透。
+        if self.settings.material {
+            crate::vibrancy::install(&prefs.window);
+        }
         let created = started.elapsed();
         let t_render = Instant::now();
-        prefs.render(&self.settings, self.theme());
+        prefs.render(&self.settings, self.panel_theme());
         tracing::info!("偏好窗：首次绘制 {:?}", t_render.elapsed());
         tracing::info!(
             "偏好设置已打开：建窗 {created:?}，首帧上屏 {:?}",
@@ -2929,7 +3066,7 @@ impl App {
                         }
                     }
                     // 录制态吃掉这次按键：改完就退出录制，Esc 只退出不关窗。
-                    prefs.render(&self.settings, self.theme());
+                    prefs.render(&self.settings, self.panel_theme());
                     self.prefs = Some(prefs);
                     return;
                 }
@@ -2955,7 +3092,7 @@ impl App {
             return;
         }
         if dirty {
-            prefs.render(&self.settings, self.theme());
+            prefs.render(&self.settings, self.panel_theme());
         }
         self.prefs = Some(prefs);
     }
@@ -2978,6 +3115,28 @@ impl App {
                     self.sync_theme();
                 }
             }
+            I::Lang(index) => {
+                if let Some(lang) = fraqon_config::Lang::ALL.get(index) {
+                    self.settings.lang = *lang;
+                    fraqon_i18n::set_lang(*lang);
+                    // 托盘菜单是 native 菜单，文案在下次弹出时才重建；面板立即可重绘。
+                    prefs.render(&self.settings, self.panel_theme());
+                    if let Some(panel) = self.panel.as_mut() {
+                        panel.redraw();
+                    }
+                }
+            }
+            I::Material => {
+                self.settings.material = !self.settings.material;
+                self.sync_material();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.redraw();
+                }
+            }
+            I::AutoCollect => {
+                self.settings.auto_collect = !self.settings.auto_collect;
+                self.sync_collector();
+            }
             I::HotkeySlot(index) => {
                 if let Some(slot) = HotkeySlot::ALL.get(index) {
                     // 键帽点击进入录制态，真正的改键发生在按键回调里。
@@ -2991,7 +3150,7 @@ impl App {
                         // 录制窗根本收不到这一下，想改回去都改不了。
                         self.suspend_hotkeys();
                     }
-                    prefs.render(&self.settings, self.theme());
+                    prefs.render(&self.settings, self.panel_theme());
                 }
                 return;
             }
@@ -3714,6 +3873,18 @@ fn release_free_memory() {
     unsafe {
         let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
+}
+
+/// 自动收录认的图片后缀。系统截图默认是 PNG，`screencapture -t` 也能出 TIFF/JPG。
+fn is_image_path(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "tif" | "tiff" | "jpg" | "jpeg"
+    )
 }
 
 #[cfg(test)]
