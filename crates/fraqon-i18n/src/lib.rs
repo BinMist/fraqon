@@ -122,6 +122,10 @@ keys! {
 
     // —— 窗口标题 ——
     WinPrefs       => ["偏好设置", "Preferences", "環境設定", "偏好設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
+    TrayShelf         => ["晾衣绳", "Clothesline", "物干しロープ", "晾衣繩", "빨래줄", "Corde à linge", "Wäscheleine", "Tendedero"],
+    ShelfTitle        => ["晾衣绳 · 最近截图", "Clothesline · Recent captures", "物干しロープ · 最近の撮影", "晾衣繩 · 最近截圖", "빨래줄 · 최근 캡처", "Corde à linge · Captures récentes", "Wäscheleine · Letzte Aufnahmen", "Tendedero · Capturas recientes"],
+    ShelfEmpty        => ["还没有截图 · 截一张就会挂上来", "No captures yet — take one and it hangs here", "まだ撮影がありません · 撮るとここに掛かります", "還沒有截圖 · 截一張就會掛上來", "아직 캡처가 없습니다 · 캡처하면 여기에 걸립니다", "Aucune capture — prenez-en une et elle s'affichera ici", "Noch keine Aufnahmen — eine Aufnahme erscheint hier", "Aún no hay capturas — toma una y aparecerá aquí"],
+    ShelfHint         => ["点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look", "Click to copy · ⌥ drag as file · Space for Quick Look", "クリックでコピー · ⌥ でファイルとしてドラッグ · スペースで Quick Look", "點一下寫回剪貼簿 · ⌥ 拖成檔案 · 空白鍵 Quick Look", "클릭하면 복사 · ⌥ 파일로 드래그 · Space로 Quick Look", "Clic pour copier · ⌥ glisser en fichier · Espace pour Quick Look", "Klick kopiert · ⌥ als Datei ziehen · Leertaste für Quick Look", "Clic para copiar · ⌥ arrastrar como archivo · Espacio para Quick Look"],
     PinLibHint        => ["⌥ 拖出到 Finder · 空格 Quick Look", "⌥ drag to Finder · Space for Quick Look", "⌥ で Finder へドラッグ · スペースで Quick Look", "⌥ 拖到 Finder · 空白鍵 Quick Look", "⌥ Finder로 드래그 · Space로 Quick Look", "⌥ glisser vers Finder · Espace pour Quick Look", "⌥ in Finder ziehen · Leertaste für Quick Look", "⌥ arrastrar a Finder · Espacio para Quick Look"],
     PinLibTitle       => ["贴图库", "Pin library", "ピンライブラリ", "貼圖庫", "고정 라이브러리", "Bibliothèque d'épingles", "Pin-Bibliothek", "Biblioteca de fijados"],
 

@@ -13,6 +13,7 @@ use fraqon_overlay::pinlib;
 use fraqon_overlay::recview;
 use fraqon_overlay::textview;
 use fraqon_ui::Theme;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Rect};
 use skia_safe::image::images;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -24,6 +25,9 @@ use winit::window::{Window, WindowLevel};
 use crate::present::Presenter;
 
 const LIBRARY_W: f64 = 660.0;
+/// 晾衣绳：贴着屏幕顶端的一条。
+const SHELF_W: f64 = 980.0;
+const SHELF_H: f64 = 156.0;
 const LIBRARY_H: f64 = 520.0;
 const TEXT_W: f64 = 540.0;
 const TEXT_H: f64 = 420.0;
@@ -37,6 +41,8 @@ pub(crate) enum Kind {
     Clipboard,
     /// 剪贴板隐私：选择要排除的应用。
     Exclude,
+    /// 晾衣绳：顶部滑下的最近截图条。
+    Shelf,
 }
 
 /// 录屏后处理面板的状态。图片只在这里留一份像素。
@@ -106,6 +112,8 @@ pub(crate) struct Panel {
     clip_query: String,
     /// 排除应用窗的行。
     exclude_rows: Vec<fraqon_overlay::applist::Row>,
+    /// 晾衣绳每张卡片对应的「历史下标 + PNG 字节」，拖拽和预览要用。
+    shelf_meta: Vec<(usize, Vec<u8>, bool)>,
     hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
 }
@@ -132,6 +140,29 @@ impl Panel {
             Kind::Clipboard,
         )?;
         panel.set_clip_rows(rows);
+        Some(panel)
+    }
+
+    /// 晾衣绳：`items` 是（历史下标、PNG 字节、说明）。
+    pub(crate) fn new_shelf(
+        event_loop: &ActiveEventLoop,
+        items: Vec<(Image, String, usize, Vec<u8>, bool)>,
+    ) -> Option<Self> {
+        let mut panel = Self::new_bare(
+            event_loop,
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ShelfTitle)),
+            SHELF_W,
+            SHELF_H,
+            Kind::Shelf,
+        )?;
+        // 缩略图已经是解码好的小图，直接用，不重新解原图。
+        panel.images = items.iter().map(|(image, ..)| image.clone()).collect();
+        panel.labels = items.iter().map(|(_, label, ..)| label.clone()).collect();
+        panel.shelf_meta = items
+            .into_iter()
+            .map(|(_, _, index, bytes, png)| (index, bytes, png))
+            .collect();
+        panel.slide_from_top();
         Some(panel)
     }
 
@@ -194,12 +225,36 @@ impl Panel {
         Some(panel)
     }
 
+    fn new_bare(
+        event_loop: &ActiveEventLoop,
+        title: &str,
+        w: f64,
+        h: f64,
+        kind: Kind,
+    ) -> Option<Self> {
+        let mut panel = Self::new_styled(event_loop, title, w, h, kind, false)?;
+        // 无边框窗不再居中：晾衣绳要贴着屏幕顶端滑下来。
+        panel.shelf_meta.clear();
+        Some(panel)
+    }
+
     fn new(
         event_loop: &ActiveEventLoop,
         title: &str,
         w: f64,
         h: f64,
         kind: Kind,
+    ) -> Option<Self> {
+        Self::new_styled(event_loop, title, w, h, kind, true)
+    }
+
+    fn new_styled(
+        event_loop: &ActiveEventLoop,
+        title: &str,
+        w: f64,
+        h: f64,
+        kind: Kind,
+        decorated: bool,
     ) -> Option<Self> {
         let window = Arc::new(
             event_loop
@@ -208,6 +263,7 @@ impl Panel {
                         .with_title(title)
                         .with_inner_size(LogicalSize::new(w, h))
                         .with_resizable(false)
+                        .with_decorations(decorated)
                         .with_window_level(WindowLevel::Normal)
                         // 透明窗口 + 下面挂的材质层：毛玻璃靠这条链才透得出来。
                         .with_transparent(true)
@@ -227,7 +283,11 @@ impl Panel {
         focus(&window);
         // winit 默认把面板丢在屏幕右下角，录屏后处理窗会有一半跑出屏幕。
         // 显示之后再摆位置：先摆会被 AppKit 的首次布局改回去。
-        center_on_cursor(event_loop, &window, w, h);
+        if decorated {
+            center_on_cursor(event_loop, &window, w, h);
+        } else {
+            place_top_center(&window, w, h);
+        }
         Some(Self {
             window,
             presenter,
@@ -246,9 +306,49 @@ impl Panel {
             clip_all: Vec::new(),
             clip_query: String::new(),
             exclude_rows: Vec::new(),
+            shelf_meta: Vec::new(),
             hover_record: None,
             modifiers: ModifiersState::empty(),
         })
+    }
+
+    /// 从屏幕顶端滑下来：先摆到屏幕上方看不见的位置，再动画到贴边。
+    fn slide_from_top(&self) {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSScreen;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let Ok(handle) = self.window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return;
+        };
+        // SAFETY: 句柄由 winit 提供、窗口在调用期间存活；调用都在主线程。
+        let view = unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
+        let Some(ns_window) = view.window() else {
+            return;
+        };
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(screen) = NSScreen::mainScreen(mtm) else {
+            return;
+        };
+        let frame = screen.frame();
+        let (w, h) = (SHELF_W, SHELF_H);
+        let x = frame.origin.x + (frame.size.width - w) / 2.0;
+        let y = frame.origin.y + frame.size.height - h - 10.0;
+        // 起点：整条贴在屏幕上方之外，只露出底边一点点，动画才看得见「滑下」。
+        let start = NSRect::new(NSPoint::new(x, y + h + 10.0), NSSize::new(w, h));
+        let target = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        ns_window.setFrame_display(start, false);
+        // animator 代理用默认 0.25s 的隐式动画，足够轻。
+        unsafe {
+            let animator: *mut objc2::runtime::AnyObject =
+                objc2::msg_send![&*ns_window, animator];
+            let _: () = objc2::msg_send![animator, setFrame: target display: true];
+        }
     }
 
     /// 重排缩略图（打开时、删掉一张之后）。
@@ -333,6 +433,34 @@ impl Panel {
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
                 let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll;
                 self.scroll = self.scroll.min(max);
+            }
+            Kind::Shelf => {
+                let items: Vec<fraqon_overlay::shelfview::Item> = self
+                    .images
+                    .iter()
+                    .zip(self.labels.iter())
+                    .map(|(image, label)| fraqon_overlay::shelfview::Item {
+                        image,
+                        label: label.clone(),
+                    })
+                    .collect();
+                let hint = fraqon_i18n::t(fraqon_i18n::Key::ShelfHint);
+                let scene = fraqon_overlay::shelfview::Scene {
+                    items: &items,
+                    hover: self.hover,
+                    theme,
+                    scale: self.scale as f32,
+                    hint,
+                };
+                let buffer = self.presenter.buffer_mut();
+                // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
+                let bytes = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        buffer.as_mut_ptr().cast::<u8>(),
+                        buffer.len() * 4,
+                    )
+                };
+                fraqon_overlay::shelfview::render(bytes, w as usize, h as usize, self.scale as f32, &scene);
             }
             Kind::Exclude => {
                 let scene = fraqon_overlay::applist::Scene {
@@ -600,6 +728,10 @@ impl Panel {
                 );
                 self.hover = fraqon_overlay::applist::hit(&layout, x, y);
             }
+            Kind::Shelf => {
+                let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
+                self.hover = fraqon_overlay::shelfview::hit(&layout, x, y);
+            }
             Kind::Clipboard => {
                 let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 self.hover = match clipview::hit(&layout, x, y) {
@@ -650,6 +782,23 @@ impl Panel {
                 );
                 match fraqon_overlay::applist::hit(&layout, x, y) {
                     Some(index) => Action::ToggleExclude(index),
+                    None => Action::None,
+                }
+            }
+            Kind::Shelf => {
+                let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
+                let Some(index) = fraqon_overlay::shelfview::hit(&layout, x, y) else {
+                    self.selected = None;
+                    return Action::None;
+                };
+                self.selected = Some(index);
+                if self.modifiers.alt_key() {
+                    self.drag_shelf(index);
+                    return Action::None;
+                }
+                // 点一下就是「拿这张去用」：写回剪贴板并收起晾衣绳。
+                match self.shelf_meta.get(index) {
+                    Some((original, _, _)) => Action::CopyClip(*original),
                     None => Action::None,
                 }
             }
@@ -720,6 +869,15 @@ impl Panel {
             self.quick_look(index);
             return Action::None;
         }
+        if let (Key::Named(winit::keyboard::NamedKey::Space), Kind::Shelf, Some(index)) =
+            (key, &self.kind, self.selected.or(self.hover))
+        {
+            self.shelf_quick_look(index);
+            return Action::None;
+        }
+        if let (Key::Named(winit::keyboard::NamedKey::Escape), Kind::Shelf) = (key, &self.kind) {
+            return Action::Close;
+        }
         match key {
             Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
             Key::Named(winit::keyboard::NamedKey::Delete)
@@ -740,7 +898,7 @@ impl Panel {
                             .selected
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
-                        Kind::Record | Kind::Exclude => Action::None,
+                        Kind::Record | Kind::Exclude | Kind::Shelf => Action::None,
                         Kind::Clipboard => self
                             .selected
                             .or(self.hover)
@@ -760,11 +918,47 @@ impl Panel {
     pub(crate) fn body(&self) -> Option<&str> {
         match &self.kind {
             Kind::Text { body } => Some(body),
-            Kind::Library | Kind::Record | Kind::Clipboard | Kind::Exclude => None,
+            Kind::Library
+            | Kind::Record
+            | Kind::Clipboard
+            | Kind::Exclude
+            | Kind::Shelf => None,
         }
     }
 
     /// 第 n 张贴图编码成 PNG 字节，拖拽和 Quick Look 共用。
+    /// 晾衣绳卡片拖出：字节本来就已经是 PNG，直接落盘。
+    fn drag_shelf(&self, index: usize) {
+        let Some(path) = self.shelf_png(index) else {
+            return;
+        };
+        if crate::drag::begin_file_from_window(&self.window, &path) {
+            tracing::debug!("晾衣绳拖出：{}", path.display());
+        }
+    }
+
+    /// 拖出/预览要的临时 PNG：剪贴板里如果是 TIFF，就把缩略图转成 PNG 再落盘。
+    fn shelf_png(&self, index: usize) -> Option<std::path::PathBuf> {
+        let (_, bytes, png) = self.shelf_meta.get(index)?;
+        if *png {
+            return write_temp_png(bytes, index);
+        }
+        let image = self.images.get(index)?;
+        #[allow(deprecated)]
+        let encoded = image.encode_to_data(skia_safe::EncodedImageFormat::PNG)?;
+        write_temp_png(encoded.as_bytes(), index)
+    }
+
+    fn shelf_quick_look(&self, index: usize) {
+        let Some(path) = self.shelf_png(index) else {
+            return;
+        };
+        let _ = std::process::Command::new("/usr/bin/qlmanage")
+            .arg("-p")
+            .arg(&path)
+            .spawn();
+    }
+
     #[allow(deprecated)]
     fn png_of_library(&self, index: usize) -> Option<Vec<u8>> {
         let image = self.images.get(index)?;
@@ -869,6 +1063,35 @@ fn drag_rect(a: (f32, f32), b: (f32, f32), video: (f32, f32)) -> Rect {
 }
 
 /// 把窗口摆到光标所在显示器的正中间（winit 默认位置不可控）。
+/// 无边框条只摆到「屏幕顶端居中」；滑下动画由 `slide_from_top` 接着做。
+fn place_top_center(window: &winit::window::Window, w: f64, h: f64) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: 句柄由 winit 提供、窗口存活；主线程调用。
+    let view = unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(screen) = NSScreen::mainScreen(mtm) else {
+        return;
+    };
+    let frame = screen.frame();
+    let x = frame.origin.x + (frame.size.width - w) / 2.0;
+    let y = frame.origin.y + frame.size.height - h - 10.0;
+    ns_window.setFrame_display(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)), false);
+}
+
 fn center_on_cursor(event_loop: &ActiveEventLoop, window: &Window, w: f64, h: f64) {
     let cursor = crate::output::cursor_position();
     let monitors = event_loop.available_monitors().collect::<Vec<_>>();

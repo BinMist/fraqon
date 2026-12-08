@@ -22,6 +22,7 @@ pub mod pinlib;
 pub mod prefs;
 pub mod recview;
 pub mod renderer;
+pub mod shelfview;
 pub mod shell;
 pub mod textview;
 pub mod traymenu;

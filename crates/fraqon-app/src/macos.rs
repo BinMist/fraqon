@@ -69,6 +69,7 @@ pub(crate) enum MenuAction {
     Audio,
     /// ⌥F：把贴图库（所有贴图）提到前面。
     PinLib,
+    Shelf,
     /// ⌥⇧V：打开剪贴板历史。
     Clipboard,
     Reveal,
@@ -430,6 +431,7 @@ impl App {
                     15 => AppEvent::Menu(MenuAction::Audio),
                     16 => AppEvent::Menu(MenuAction::PinLib),
                     17 => AppEvent::Menu(MenuAction::Clipboard),
+                    18 => AppEvent::Menu(MenuAction::Shelf),
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
@@ -1866,6 +1868,43 @@ impl App {
         tracing::info!("贴图库：{} 张贴图", self.pins.len());
     }
 
+    /// 晾衣绳：把最近几张截图挂到屏幕顶端那一条上。
+    fn shelf(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(panel) = self.panel.as_ref() {
+            panel.window.focus_window();
+            panel.redraw();
+            return;
+        }
+        const SHOWN: usize = 8;
+        let items: Vec<(skia_safe::Image, String, usize, Vec<u8>, bool)> = self
+            .history
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.kind == crate::history::Kind::Image)
+            .filter_map(|(index, entry)| {
+                let thumb = entry.thumb.clone()?;
+                let label = format!(
+                    "{} · {}",
+                    crate::history::when(entry.at),
+                    entry.preview()
+                );
+                Some((thumb, label, index, entry.bytes.clone(), entry.png))
+            })
+            .take(SHOWN)
+            .collect();
+        if items.is_empty() {
+            tracing::info!("晾衣绳：还没有截图");
+        }
+        crate::prefs::set_activation_policy(true);
+        let Some(panel) = crate::panels::Panel::new_shelf(event_loop, items) else {
+            tracing::error!("晾衣绳建不出来");
+            return;
+        };
+        self.show_panel(panel);
+        tracing::info!("晾衣绳：最近 {} 张", self.history.entries.len());
+    }
+
     /// 剪贴板历史窗。同一时刻只留一个面板。
     fn clipboard_panel(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(panel) = self.panel.as_ref() {
@@ -2611,6 +2650,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
             AppEvent::Menu(MenuAction::Clipboard) => self.clipboard_panel(event_loop),
+            AppEvent::Menu(MenuAction::Shelf) => self.shelf(event_loop),
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::TextResult { title, body } => self.open_text_panel(event_loop, title, body),
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
@@ -3587,6 +3627,7 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "audio" => MenuAction::Audio,
         "pinlib" => MenuAction::PinLib,
         "clipboard" => MenuAction::Clipboard,
+        "shelf" => MenuAction::Shelf,
         "reveal" => MenuAction::Reveal,
         "prefs" => MenuAction::Preferences,
         "quit" => MenuAction::Quit,
