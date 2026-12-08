@@ -175,11 +175,11 @@ impl Panel {
         // 贴图窗是 AlwaysOnTop（3），普通窗口会被压在下面，点不到也看不见，
         // 所以面板抬到状态栏那一档——比贴图高，又还在下拉菜单之下。
         raise_level(&window);
-        // winit 默认把面板丢在屏幕右下角，录屏后处理窗会有一半跑出屏幕。
-        // 统一居中到光标所在那块屏上。
-        center_on_cursor(event_loop, &window, w, h);
         window.set_visible(true);
         focus(&window);
+        // winit 默认把面板丢在屏幕右下角，录屏后处理窗会有一半跑出屏幕。
+        // 显示之后再摆位置：先摆会被 AppKit 的首次布局改回去。
+        center_on_cursor(event_loop, &window, w, h);
         Some(Self {
             window,
             presenter,
@@ -379,6 +379,14 @@ impl Panel {
             } => {
                 let (x, y) = self.logical(self.cursor);
                 let layout = recview::layout(self.lw(), self.lh());
+                tracing::debug!(
+                    "录屏面板点击：cursor={:?} logical=({x:.1},{y:.1}) 面板={:.0}x{:.0} scale={} hit={:?}",
+                    self.cursor,
+                    self.lw(),
+                    self.lh(),
+                    self.scale,
+                    recview::hit(&layout, x, y)
+                );
                 match recview::hit(&layout, x, y) {
                     Some(recview::Hit::Quality(index)) => {
                         if let Some(record) = self.record.as_mut() {

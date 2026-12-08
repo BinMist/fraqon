@@ -1756,6 +1756,7 @@ impl App {
             _ => "medium",
         };
         let args = [
+            "edit".to_string(),
             path.to_string_lossy().into_owned(),
             out.to_string_lossy().into_owned(),
             "--x".into(),
@@ -1888,8 +1889,19 @@ impl App {
             return;
         };
         let action = panel.event(&event);
+        // 输入事件只改了状态，不主动请求重绘的话画面会停在旧帧——
+        // 「点档位/拖裁剪框没反应」就是这么来的。
+        let dirty = matches!(
+            event,
+            WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorLeft { .. }
+        );
         if redraw {
             panel.render(theme);
+        } else if dirty {
+            panel.window.request_redraw();
         }
         match action {
             crate::panels::Action::None => {}
