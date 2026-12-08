@@ -1152,6 +1152,14 @@ fn place_top_full(window: &winit::window::Window, h: f64) {
         ),
         false,
     );
+    // 摆好之后再确一次透明：AppKit 在首次布局时会把窗口底色补回来。
+    ns_window.setOpaque(false);
+    ns_window.setBackgroundColor(None);
+    view.setWantsLayer(true);
+    if let Some(layer) = view.layer() {
+        layer.setOpaque(false);
+        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor().CGColor()));
+    }
 }
 
 #[allow(dead_code)]
