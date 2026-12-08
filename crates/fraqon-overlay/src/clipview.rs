@@ -13,7 +13,7 @@ pub const PANEL_H: f32 = 520.0;
 
 const PAD: f32 = 16.0;
 const HEADER: f32 = 48.0;
-const ROW_H: f32 = 44.0;
+const ROW_H: f32 = 36.0;
 const ROW_GAP: f32 = 2.0;
 
 #[derive(Debug)]
@@ -167,26 +167,24 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             fill_round(canvas, *rect, 8.0, scene.theme.surface);
         }
 
-        // 左侧 34×34 槽位：图片给缩略图（居中裁方形，永远铺满），文字给「文」字徽章。
-        let slot = 34.0;
+        // 左侧 28×28 槽位：图片铺缩略图；文字只给一个小 T，不占方块。
+        let slot = 28.0;
         let box_ = Rect::from_xywh(
             rect.left() + 6.0,
             rect.top() + (ROW_H - slot) * 0.5,
             slot,
             slot,
         );
-        fill_round(canvas, box_, 7.0, scene.theme.surface_raised);
-        // 浅色截图在白底上没边界，补一圈很淡的描边。
-        stroke_round(canvas, box_, 7.0, scene.theme.border, 0.75);
         if let Some(thumb) = &row.thumb {
+            fill_round(canvas, box_, 6.0, scene.theme.surface_raised);
+            stroke_round(canvas, box_, 6.0, scene.theme.border, 0.75);
             let iw = thumb.width() as f32;
             let ih = thumb.height() as f32;
             if iw > 0.0 && ih > 0.0 {
-                // 取中心正方形再缩放，避免长图缩成一条细线。
                 let side = iw.min(ih);
                 let src = Rect::from_xywh((iw - side) * 0.5, (ih - side) * 0.5, side, side);
                 canvas.save();
-                canvas.clip_rrect(rrect(box_, 7.0), skia_safe::ClipOp::Intersect, true);
+                canvas.clip_rrect(rrect(box_, 6.0), skia_safe::ClipOp::Intersect, true);
                 let mut paint = Paint::default();
                 paint.set_anti_alias(true);
                 canvas.draw_image_rect(
@@ -198,21 +196,23 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
                 canvas.restore();
             }
         } else {
-            let glyph = if row.image { "图" } else { "文" };
-            let tw = ui_font(11.5, false).measure_str(glyph, None).0;
+            // 文字行：一个 T 就够了，别再加底色方块。
+            let glyph = if row.image { "图" } else { "T" };
+            let size = if row.image { 12.0 } else { 14.0 };
+            let tw = ui_font(size, false).measure_str(glyph, None).0;
             text_at(
                 canvas,
                 glyph,
                 box_.left() + (box_.width() - tw) / 2.0,
-                box_.top() + box_.height() / 2.0 + 4.0,
-                11.5,
+                box_.top() + box_.height() / 2.0 + size * 0.36,
+                size,
                 scene.theme.text_secondary,
             );
         }
 
         let ww = ui_font(11.5, false).measure_str(&row.when, None).0;
         // 正文让出右侧时间的位置，超了就用省略号收尾，别把时间压掉。
-        let text_left = rect.left() + 52.0;
+        let text_left = rect.left() + 44.0;
         let room = (rect.right() - 8.0 - ww - 10.0 - text_left).max(24.0);
         let font = ui_font(13.0, false);
         let mut label = row.text.clone();
