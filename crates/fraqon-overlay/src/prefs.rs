@@ -230,6 +230,9 @@ pub struct PluginInfo {
     pub name: String,
     pub version: String,
     pub enabled: bool,
+    pub description: String,
+    /// 清单里声明的命令条数，插件页副标题用。
+    pub commands: usize,
 }
 
 /// 一行（标签在左、控件在右）。
@@ -251,6 +254,8 @@ pub struct Row {
     pub value_right: f32,
     /// 同行右边第二个小控件（插件行的「卸载」），命中直接返回这里的 item。
     pub extra: Option<(Rect, PrefsItem)>,
+    /// 行底下那行小字（插件页放描述和命令条数），和 `hint` 二选一。
+    pub note: Option<String>,
 }
 
 /// 一次布局的全部几何。
@@ -792,6 +797,7 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
         control,
         value_right,
         extra: None,
+        note: None,
     }
 }
 
@@ -869,7 +875,7 @@ pub fn layout_with_plugins(tab: PrefsTab, plugins: &[PluginInfo]) -> Layout {
         }
         if tab == PrefsTab::Plugins {
             for (index, plugin) in plugins.iter().enumerate() {
-                let h = 40.0;
+                let h = 48.0;
                 let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
                 let mut built = build_row(
                     RowSpec {
@@ -887,6 +893,12 @@ pub fn layout_with_plugins(tab: PrefsTab, plugins: &[PluginInfo]) -> Layout {
                 } else {
                     format!("{}  ·  v{}", plugin.name, plugin.version)
                 };
+                built.hint = Some("");
+                built.note = Some(if plugin.description.trim().is_empty() {
+                    format!("{} 条命令", plugin.commands)
+                } else {
+                    format!("{} · {} 条命令", plugin.description, plugin.commands)
+                });
                 // 开关左边留一个「卸载」小按钮，第一次点要再确认一次。
                 let erase_w = 52.0;
                 let rect = Rect::from_xywh(
@@ -1264,6 +1276,18 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             Rect::from_xywh(row.row.left() + 16.0, cy - 9.0, 18.0, 18.0),
             theme.text_primary,
             theme,
+        );
+    }
+    if let Some(note) = &row.note {
+        let hint_right = row.extra.map_or(row.value_right, |(rect, _)| rect.left() - 8.0);
+        text_fit(
+            canvas,
+            note,
+            row.row.left() + 18.0,
+            cy + 15.0,
+            10.5,
+            theme.text_secondary,
+            (hint_right - row.row.left() - 18.0).max(40.0),
         );
     }
     match row.hint {

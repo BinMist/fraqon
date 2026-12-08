@@ -4110,6 +4110,8 @@ impl App {
                 id: plugin.manifest.id.clone(),
                 name: plugin.manifest.name.clone(),
                 version: plugin.manifest.version.clone(),
+                description: plugin.manifest.description.clone(),
+                commands: plugin.manifest.commands.len(),
                 enabled: !self
                     .settings
                     .disabled_plugins
