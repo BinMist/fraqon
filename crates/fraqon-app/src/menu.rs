@@ -107,14 +107,19 @@ impl MenuWindow {
     /// 拿它换算会把面板甩到屏外。
     pub(crate) fn place(&self, anchor: tray_icon::Rect) {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
-        let right = anchor.position.x + anchor.size.width as f64;
+        // 面板右手边贴住图标的左边，整体往左展开——和参考图一样，
+        // 菜单不会往图标右边顶出去（右边本来就没地方）。
+        let left = anchor.position.x;
         let top = anchor.position.y + anchor.size.height as f64 + 8.0;
-        let mut x = right - w;
+        let mut x = left - w;
         let mut y = top;
         if let Some(monitor) = self.window.current_monitor() {
             let pos = monitor.position();
             let size = monitor.size();
-            x = x.max(f64::from(pos.x) + 8.0);
+            x = x.clamp(
+                f64::from(pos.x) + 8.0,
+                (f64::from(pos.x) + f64::from(size.width) - w - 8.0).max(f64::from(pos.x) + 8.0),
+            );
             let max_y = f64::from(pos.y) + f64::from(size.height) - 8.0;
             if y + h > max_y {
                 // 菜单比屏还高：贴着屏底，宁可上面被裁也不出屏。
