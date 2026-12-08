@@ -156,7 +156,13 @@ impl MenuWindow {
                     ns.orderFrontRegardless();
                     ns.makeKeyAndOrderFront(None);
                 }
-                NSApplication::sharedApplication(mtm).activate();
+                let app = NSApplication::sharedApplication(mtm);
+                app.activate();
+                // `activate()` 在 macOS 14+ 是「合作式」激活，可能被系统延后；
+                // 面板这时不是 key，第一下点击就会被当成激活点击吞掉。
+                // 用强制激活兜底，保证面板一出现就能接收点击。
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
             }
         }
     }
