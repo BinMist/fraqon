@@ -26,7 +26,10 @@ fn main() {
     };
 
     for dark in [false, true] {
-        let theme = Theme::by_dark_mode(dark);
+        let mut theme = Theme::by_dark_mode(dark);
+        if std::env::var("FRAQON_PROBE_MATERIAL").is_ok() {
+            theme = theme.translucent(200);
+        }
         for tab in PrefsTab::ALL {
             let scale = 2.0;
             let w = (WINDOW_W * scale) as u32;

@@ -1445,18 +1445,19 @@ fn draw_select_popup(canvas: &Canvas, layout: &Layout, open: PrefsItem, scene: &
     // 阴影做一点点，浮起感靠层次而不是描边。
     let mut shadow = Paint::default();
     shadow.set_anti_alias(true);
-    shadow.set_color(skia_safe::Color::from_argb(38, 0, 0, 0));
+    shadow.set_color(skia_safe::Color::from_argb(56, 0, 0, 0));
     canvas.draw_round_rect(
         Rect::from_xywh(rect.left() + 1.0, rect.top() + 3.0, rect.width(), rect.height()),
         9.0,
         9.0,
         &shadow,
     );
-    fill_rect(canvas, rect, scene.theme.surface, 8.0);
+    // 列表必须不透明：窗口开着材质时 surface 是半透明的，底下的行会透上来叠字。
+    fill_rect(canvas, rect, scene.theme.surface.with_alpha(255), 8.0);
     hairline_rect(
         canvas,
         rect,
-        scene.theme.border.with_alpha(140),
+        scene.theme.border.with_alpha(200),
         8.0,
     );
     let selected = segment_value(row.item, scene.settings).min(count.saturating_sub(1));
