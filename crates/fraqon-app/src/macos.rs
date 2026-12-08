@@ -1866,6 +1866,7 @@ impl App {
                 text: entry.preview(),
                 when: crate::history::when(entry.at),
                 image: entry.kind == crate::history::Kind::Image,
+                thumb: entry.thumb.clone(),
             })
             .collect()
     }

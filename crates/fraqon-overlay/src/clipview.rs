@@ -13,14 +13,16 @@ pub const PANEL_H: f32 = 520.0;
 
 const PAD: f32 = 16.0;
 const HEADER: f32 = 48.0;
-const ROW_H: f32 = 56.0;
+const ROW_H: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Row {
     pub text: String,
     pub when: String,
     pub image: bool,
+    /// 图片行的缩略图；没有就画「图」字徽章。
+    pub thumb: Option<skia_safe::Image>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,43 +167,79 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             fill_round(canvas, *rect, 8.0, scene.theme.surface);
         }
 
-        // 类型徽章：文字用「文」、图片用「图」，方底圆角。
-        let badge = Rect::from_xywh(rect.left() + 8.0, rect.top() + 16.0, 24.0, 24.0);
-        fill_round(
-            canvas,
-            badge,
-            5.0,
-            if row.image {
-                scene.theme.surface_raised
-            } else {
-                scene.theme.surface
-            },
+        // 左侧 34×34 槽位：图片给缩略图（居中裁方形，永远铺满），文字给「文」字徽章。
+        let slot = 34.0;
+        let box_ = Rect::from_xywh(
+            rect.left() + 6.0,
+            rect.top() + (ROW_H - slot) * 0.5,
+            slot,
+            slot,
         );
-        let glyph = if row.image { "图" } else { "文" };
-        let tw = ui_font(11.5, false).measure_str(glyph, None).0;
-        text_at(
-            canvas,
-            glyph,
-            badge.left() + (badge.width() - tw) / 2.0,
-            badge.top() + 16.0,
-            11.5,
-            scene.theme.text_secondary,
-        );
+        fill_round(canvas, box_, 7.0, scene.theme.surface_raised);
+        // 浅色截图在白底上没边界，补一圈很淡的描边。
+        stroke_round(canvas, box_, 7.0, scene.theme.border, 0.75);
+        if let Some(thumb) = &row.thumb {
+            let iw = thumb.width() as f32;
+            let ih = thumb.height() as f32;
+            if iw > 0.0 && ih > 0.0 {
+                // 取中心正方形再缩放，避免长图缩成一条细线。
+                let side = iw.min(ih);
+                let src = Rect::from_xywh((iw - side) * 0.5, (ih - side) * 0.5, side, side);
+                canvas.save();
+                canvas.clip_rrect(rrect(box_, 7.0), skia_safe::ClipOp::Intersect, true);
+                let mut paint = Paint::default();
+                paint.set_anti_alias(true);
+                canvas.draw_image_rect(
+                    thumb,
+                    Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
+                    box_,
+                    &paint,
+                );
+                canvas.restore();
+            }
+        } else {
+            let glyph = if row.image { "图" } else { "文" };
+            let tw = ui_font(11.5, false).measure_str(glyph, None).0;
+            text_at(
+                canvas,
+                glyph,
+                box_.left() + (box_.width() - tw) / 2.0,
+                box_.top() + box_.height() / 2.0 + 4.0,
+                11.5,
+                scene.theme.text_secondary,
+            );
+        }
 
+        let ww = ui_font(11.5, false).measure_str(&row.when, None).0;
+        // 正文让出右侧时间的位置，超了就用省略号收尾，别把时间压掉。
+        let text_left = rect.left() + 52.0;
+        let room = (rect.right() - 8.0 - ww - 10.0 - text_left).max(24.0);
+        let font = ui_font(13.0, false);
+        let mut label = row.text.clone();
+        if font.measure_str(&label, None).0 > room {
+            let mut cut = label.chars().count();
+            while cut > 1 {
+                cut -= 1;
+                let candidate: String = label.chars().take(cut).collect::<String>() + "…";
+                if font.measure_str(&candidate, None).0 <= room {
+                    label = candidate;
+                    break;
+                }
+            }
+        }
         text_at(
             canvas,
-            &row.text,
-            rect.left() + 42.0,
-            rect.top() + 33.0,
+            &label,
+            text_left,
+            rect.top() + ROW_H * 0.5 + 4.5,
             13.0,
             scene.theme.text_primary,
         );
-        let ww = ui_font(11.5, false).measure_str(&row.when, None).0;
         text_at(
             canvas,
             &row.when,
             rect.right() - 8.0 - ww,
-            rect.top() + 33.0,
+            rect.top() + ROW_H * 0.5 + 4.5,
             11.5,
             scene.theme.text_secondary,
         );

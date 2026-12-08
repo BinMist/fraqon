@@ -34,6 +34,29 @@ pub(crate) struct Entry {
     pub(crate) png: bool,
     /// Unix 秒。
     pub(crate) at: i64,
+    /// 图片缩略图（最多 128px），只用于列表显示；没有就退回文字徽章。
+    pub(crate) thumb: Option<skia_safe::Image>,
+}
+
+/// 把图片字节解成一张不超过 `MAX_THUMB` 的缩略图。
+fn thumbnail(bytes: &[u8]) -> Option<skia_safe::Image> {
+    const MAX_THUMB: f32 = 128.0;
+    let image = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(bytes))?;
+    let (w, h) = (image.width() as f32, image.height() as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let scale = (MAX_THUMB / w).min(MAX_THUMB / h).min(1.0);
+    let tw = (w * scale).round().max(1.0);
+    let th = (h * scale).round().max(1.0);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((tw as i32, th as i32))?;
+    surface.canvas().draw_image_rect(
+        &image,
+        None,
+        skia_safe::Rect::from_wh(tw, th),
+        &skia_safe::Paint::default(),
+    );
+    Some(surface.image_snapshot())
 }
 
 impl Entry {
@@ -107,9 +130,15 @@ impl History {
             } else {
                 Vec::new()
             };
+            let thumb = if item.kind == Kind::Image && !bytes.is_empty() {
+                thumbnail(&bytes)
+            } else {
+                None
+            };
             history.entries.push(Entry {
                 kind: item.kind,
                 text: item.text,
+                thumb,
                 bytes,
                 png: item.png,
                 at: item.at,
@@ -265,9 +294,11 @@ fn read_clipboard() -> Option<Entry> {
     };
     if let Some(bytes) = image
         && !bytes.is_empty() {
+            let thumb = thumbnail(&bytes);
             return Some(Entry {
                 kind: Kind::Image,
                 text: String::new(),
+                thumb,
                 bytes,
                 png,
                 at: now(),
@@ -287,6 +318,7 @@ fn read_clipboard() -> Option<Entry> {
         kind: Kind::Text,
         // 太长的文本（整篇代码 / 日志）只留前 8000 字符，落盘和列表都不至于失控。
         text: text.chars().take(8000).collect(),
+        thumb: None,
         bytes: Vec::new(),
         png: false,
         at: now(),
