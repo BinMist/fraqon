@@ -35,6 +35,8 @@ pub(crate) enum Kind {
     Record,
     /// 剪贴板历史列表。
     Clipboard,
+    /// 剪贴板隐私：选择要排除的应用。
+    Exclude,
 }
 
 /// 录屏后处理面板的状态。图片只在这里留一份像素。
@@ -76,6 +78,8 @@ pub(crate) enum Action {
     CopyClip(usize),
     DeleteClip(usize),
     ClearClips,
+    /// 切换排除列表里的第 n 个应用。
+    ToggleExclude(usize),
 }
 
 pub(crate) struct Panel {
@@ -94,7 +98,14 @@ pub(crate) struct Panel {
     /// 键盘选中（点过或用方向键移过）的那张。
     pub(crate) selected: Option<usize>,
     pub(crate) record: Option<RecordUi>,
+    /// 全量行（按历史顺序），搜索只在它上面过滤。
+    clip_all: Vec<clipview::Row>,
+    /// 过滤后真正显示的行；下标是「可见位置」，写回时用它身上的 `index`。
     clip_rows: Vec<clipview::Row>,
+    /// 面板里的搜索词。
+    clip_query: String,
+    /// 排除应用窗的行。
+    exclude_rows: Vec<fraqon_overlay::applist::Row>,
     hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
 }
@@ -120,8 +131,40 @@ impl Panel {
             f64::from(clipview::PANEL_H),
             Kind::Clipboard,
         )?;
-        panel.clip_rows = rows;
+        panel.set_clip_rows(rows);
         Some(panel)
+    }
+
+    /// 排除应用窗。
+    pub(crate) fn new_exclude(
+        event_loop: &ActiveEventLoop,
+        rows: Vec<fraqon_overlay::applist::Row>,
+    ) -> Option<Self> {
+        let mut panel = Self::new(
+            event_loop,
+            &format!(
+                "Fraqon · {}",
+                fraqon_i18n::t(fraqon_i18n::Key::ClipExcludeTitle)
+            ),
+            f64::from(fraqon_overlay::applist::PANEL_W),
+            f64::from(fraqon_overlay::applist::PANEL_H),
+            Kind::Exclude,
+        )?;
+        panel.exclude_rows = rows;
+        Some(panel)
+    }
+
+    /// 换掉排除应用窗的行（切换之后重画）。
+    pub(crate) fn set_exclude_rows(&mut self, rows: Vec<fraqon_overlay::applist::Row>) {
+        if matches!(self.kind, Kind::Exclude) {
+            self.exclude_rows = rows;
+            self.redraw();
+        }
+    }
+
+    /// 排除窗里第 n 行（点它时用来取 bundle id）。
+    pub(crate) fn exclude_row(&self, index: usize) -> Option<&fraqon_overlay::applist::Row> {
+        self.exclude_rows.get(index)
     }
 
     /// 录屏后处理窗。`png` 是已经抽好的预览帧，解码失败就不开窗（宁可回到原文件）。
@@ -200,6 +243,9 @@ impl Panel {
             selected: None,
             record: None,
             clip_rows: Vec::new(),
+            clip_all: Vec::new(),
+            clip_query: String::new(),
+            exclude_rows: Vec::new(),
             hover_record: None,
             modifiers: ModifiersState::empty(),
         })
@@ -280,9 +326,28 @@ impl Panel {
                     scroll: self.scroll,
                     theme,
                     scale: self.scale as f32,
+                    query: &self.clip_query,
                 };
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
                 let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll;
+                self.scroll = self.scroll.min(max);
+            }
+            Kind::Exclude => {
+                let scene = fraqon_overlay::applist::Scene {
+                    rows: &self.exclude_rows,
+                    hover: self.hover,
+                    scroll: self.scroll,
+                    theme,
+                    scale: self.scale as f32,
+                };
+                fraqon_overlay::applist::render(self.presenter.buffer_mut(), w, h, &scene);
+                let max = fraqon_overlay::applist::layout(
+                    self.lw(),
+                    self.lh(),
+                    self.exclude_rows.len(),
+                    self.scroll,
+                )
+                .max_scroll;
                 self.scroll = self.scroll.min(max);
             }
             Kind::Record => {
@@ -347,6 +412,15 @@ impl Panel {
                     return Action::None;
                 }
                 return self.key(&event.logical_key);
+            }
+            // 中文输入法上屏走 Ime，不会变成 KeyboardInput：这里收下来当搜索词。
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_clipboard() => {
+                if !text.is_empty() {
+                    self.clip_query.push_str(text);
+                    self.apply_clip_filter();
+                    self.redraw();
+                }
+                return Action::None;
             }
             WindowEvent::RedrawRequested => {}
             _ => {}
@@ -463,13 +537,35 @@ impl Panel {
         if !self.is_clipboard() {
             return;
         }
-        self.clip_rows = rows;
+        self.clip_all = rows;
+        self.apply_clip_filter();
+    }
+
+    /// 按当前搜索词重算可见行。搜索只在文字和来源名上做，够用也不误导人。
+    fn apply_clip_filter(&mut self) {
+        let needle = self.clip_query.to_lowercase();
+        self.clip_rows = if needle.is_empty() {
+            self.clip_all.clone()
+        } else {
+            self.clip_all
+                .iter()
+                .filter(|row| {
+                    row.text.to_lowercase().contains(&needle)
+                        || row.source.to_lowercase().contains(&needle)
+                })
+                .cloned()
+                .collect()
+        };
         self.selected = None;
         self.hover = None;
-        self.scroll = self.scroll.min(
-            clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll,
-        );
+        self.scroll = 0.0;
     }
+
+    /// 可见位置 → 历史里的原下标。
+    fn clip_index(&self, visible: usize) -> Option<usize> {
+        self.clip_rows.get(visible).map(|row| row.index)
+    }
+
 
     pub(crate) fn record_path(&self) -> Option<&std::path::Path> {
         self.record.as_ref().map(|r| r.path.as_path())
@@ -493,6 +589,15 @@ impl Panel {
                 self.hover_button = textview::hit(&layout, x, y);
             }
             Kind::Record => {}
+            Kind::Exclude => {
+                let layout = fraqon_overlay::applist::layout(
+                    self.lw(),
+                    self.lh(),
+                    self.exclude_rows.len(),
+                    self.scroll,
+                );
+                self.hover = fraqon_overlay::applist::hit(&layout, x, y);
+            }
             Kind::Clipboard => {
                 let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 self.hover = match clipview::hit(&layout, x, y) {
@@ -529,14 +634,30 @@ impl Panel {
             }
             // 录屏后处理窗的点击走 `record_event`，这里只是补齐 match。
             Kind::Record => Action::None,
+            Kind::Exclude => {
+                let layout = fraqon_overlay::applist::layout(
+                    self.lw(),
+                    self.lh(),
+                    self.exclude_rows.len(),
+                    self.scroll,
+                );
+                match fraqon_overlay::applist::hit(&layout, x, y) {
+                    Some(index) => Action::ToggleExclude(index),
+                    None => Action::None,
+                }
+            }
             Kind::Clipboard => {
                 let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 match clipview::hit(&layout, x, y) {
                     Some(clipview::Hit::Clear) => Action::ClearClips,
+                    Some(clipview::Hit::Search) => Action::None,
                     Some(clipview::Hit::Row(index)) => {
+                        let Some(original) = self.clip_index(index) else {
+                            return Action::None;
+                        };
                         self.selected = Some(index);
                         // 点一条就是为了把它粘出去：写回剪贴板，然后收起面板。
-                        Action::CopyClip(index)
+                        Action::CopyClip(original)
                     }
                     None => {
                         self.selected = None;
@@ -548,6 +669,43 @@ impl Panel {
     }
 
     fn key(&mut self, key: &Key) -> Action {
+        if self.is_clipboard() {
+            match key {
+                Key::Named(winit::keyboard::NamedKey::Escape) => {
+                    if self.clip_query.is_empty() {
+                        return Action::Close;
+                    }
+                    self.clip_query.clear();
+                    self.apply_clip_filter();
+                    self.redraw();
+                    return Action::None;
+                }
+                Key::Named(winit::keyboard::NamedKey::Backspace) => {
+                    if self.clip_query.pop().is_some() {
+                        self.apply_clip_filter();
+                        self.redraw();
+                        return Action::None;
+                    }
+                    if let Some(index) = self.selected.or(self.hover).and_then(|v| self.clip_index(v)) {
+                        return Action::DeleteClip(index);
+                    }
+                    return Action::None;
+                }
+                Key::Named(winit::keyboard::NamedKey::Delete) => {
+                    if let Some(index) = self.selected.or(self.hover).and_then(|v| self.clip_index(v)) {
+                        return Action::DeleteClip(index);
+                    }
+                    return Action::None;
+                }
+                Key::Character(text) if !self.modifiers.super_key() && !self.modifiers.control_key() => {
+                    self.clip_query.push_str(text);
+                    self.apply_clip_filter();
+                    self.redraw();
+                    return Action::None;
+                }
+                _ => {}
+            }
+        }
         match key {
             Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
             Key::Named(winit::keyboard::NamedKey::Delete)
@@ -568,10 +726,11 @@ impl Panel {
                             .selected
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
-                        Kind::Record => Action::None,
+                        Kind::Record | Kind::Exclude => Action::None,
                         Kind::Clipboard => self
                             .selected
                             .or(self.hover)
+                            .and_then(|v| self.clip_index(v))
                             .map_or(Action::None, Action::CopyClip),
                     };
                 }
@@ -587,7 +746,7 @@ impl Panel {
     pub(crate) fn body(&self) -> Option<&str> {
         match &self.kind {
             Kind::Text { body } => Some(body),
-            Kind::Library | Kind::Record | Kind::Clipboard => None,
+            Kind::Library | Kind::Record | Kind::Clipboard | Kind::Exclude => None,
         }
     }
 

@@ -1148,3 +1148,23 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 离屏探针加 `FRAQON_PROBE_LANG`（zh/en/ja/ko/fr/de/es/tw），文件名改成 `tab<索引>-<语言>-<light|dark>`，一页七种语言 × 明暗都能一把跑完。
 - 真机把 `settings.json` 的 `lang` 临时改成 `ko` 复验字体：整页韩文正常，切回中文无残留。
 - `cargo test --workspace` 全绿，clippy 无告警。
+
+## 38. 剪贴板搜索 + 隐私排除
+
+### 38.1 面板内搜索
+- `clipview` 头部加搜索框（放大镜 + 占位词「搜索」，右侧「清空」按钮不动），`Row` 增 `index`（历史原下标）与 `source`（来源应用名），行右侧改成「来源 · 时间」。
+- 面板缓存两份行：`clip_all` 全量、`clip_rows` 按 `clip_query` 过滤后的可见行。过滤只匹配正文与来源名，大小写不敏感。
+- 点击 / ⌘C / 删除都先把「可见位置」经 `Row.index` 换回历史原下标，过滤后照旧能写回、能删。
+- 键盘：普通字符入 query；⌫ 在 query 非空时删一个字（为空才删条目）；Esc 先清 query、再按一次才关窗；中文输入法经 `WindowEvent::Ime::Commit` 追加（面板窗口原先只把 Ime 喂给覆盖层）。
+
+### 38.2 隐私排除
+- `Settings` 增 `clip_text` / `clip_image` / `clip_exclude: Vec<ExcludedApp>`（`ExcludedApp { bundle, name }`），旧配置缺键走默认。
+- `History::poll(settings)` 在入口做三重过滤：文字类型关掉、图片类型关掉、前台应用在排除名单里，三者任一命中直接丢弃，连列表都不进。
+- 来源应用由 `NSWorkspace.frontmostApplication()` 取 bundle id + 显示名，随条目一起落盘（旧记录没有 `bundle` 字段就还原成「无来源」）；去重命中时继承新来源。
+- 偏好设置新增「剪贴板」页签（记录文字 / 记录图片 两个开关 + 排除应用「选择…」），插在「贴图」与「关于」之间；关于页因此变成第 8 个页签。
+- 排除应用选择窗是新面板（`fraqon-overlay/applist.rs`）：列 `NSWorkspace.runningApplications` 里 `Regular` 策略的应用，按名字排序，点一下切换勾选，改动立即落盘并重画。
+
+### 38.3 验证
+- 新增离屏探针 `cargo run --release -p fraqon-app --example clip_probe`，出 `clip-probe-search-empty.png` / `clip-probe-fraqon.png` / `clip-probe-exclude.png` 三张。
+- 真机 `FRAQON_AUTOPREFS=6` 启动截图确认「剪贴板」页签在真实窗口里排版正常。
+- `cargo test --workspace` 全绿，clippy 零告警。

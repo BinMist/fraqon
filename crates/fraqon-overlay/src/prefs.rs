@@ -50,17 +50,19 @@ pub enum PrefsTab {
     Output,
     Annotate,
     Pin,
+    Clipboard,
     About,
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 7] = [
+    pub const ALL: [PrefsTab; 8] = [
         PrefsTab::General,
         PrefsTab::Capture,
         PrefsTab::Effects,
         PrefsTab::Output,
         PrefsTab::Annotate,
         PrefsTab::Pin,
+        PrefsTab::Clipboard,
         PrefsTab::About,
     ];
 
@@ -73,6 +75,7 @@ impl PrefsTab {
             PrefsTab::Output => t(Key::TabOutput),
             PrefsTab::Annotate => t(Key::TabAnnotate),
             PrefsTab::Pin => t(Key::TabPin),
+            PrefsTab::Clipboard => t(Key::TabClipboard),
             PrefsTab::About => t(Key::TabAbout),
         }
     }
@@ -86,6 +89,7 @@ impl PrefsTab {
             PrefsTab::Output => t(Key::TitleOutput),
             PrefsTab::Annotate => t(Key::TitleAnnotate),
             PrefsTab::Pin => t(Key::TitlePin),
+            PrefsTab::Clipboard => t(Key::TitleClipboard),
             PrefsTab::About => t(Key::TitleAbout),
         }
     }
@@ -99,6 +103,7 @@ impl PrefsTab {
             PrefsTab::Output => t(Key::HintOutput),
             PrefsTab::Annotate => t(Key::HintAnnotate),
             PrefsTab::Pin => t(Key::HintPin),
+            PrefsTab::Clipboard => t(Key::HintClipboard),
             PrefsTab::About => t(Key::HintAbout),
         }
     }
@@ -161,6 +166,12 @@ pub enum PrefsItem {
     ResetPin,
     LinkSnipLite,
     LinkTendedero,
+    /// 记录复制的文字。
+    ClipText,
+    /// 记录复制的图片。
+    ClipImage,
+    /// 打开「排除的应用」选择窗。
+    ClipExclude,
 }
 
 /// 行里控件的类型。
@@ -501,6 +512,26 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Action,
             },
         ],
+        PrefsTab::Clipboard => vec![
+            RowSpec {
+                item: PrefsItem::ClipText,
+                label: fraqon_i18n::t(fraqon_i18n::Key::SetClipText),
+                hint: Some(fraqon_i18n::tr("关掉后复制的文字不进历史")),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::ClipImage,
+                label: fraqon_i18n::t(fraqon_i18n::Key::SetClipImage),
+                hint: Some(fraqon_i18n::tr("关掉后复制的图片不进历史")),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::ClipExclude,
+                label: fraqon_i18n::t(fraqon_i18n::Key::SetClipExclude),
+                hint: Some(fraqon_i18n::tr("名单里的应用，复制的内容一律不进历史")),
+                kind: Action,
+            },
+        ],
         PrefsTab::About => vec![
             RowSpec {
                 item: PrefsItem::LinkSnipLite,
@@ -624,6 +655,8 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
             // 「恢复默认」在法语/德语下比中文长，按钮留 104 才不把字挤出去。
             let w = if matches!(spec.item, PrefsItem::ResetKeys | PrefsItem::ResetPin) {
                 122.0
+            } else if matches!(spec.item, PrefsItem::ClipExclude) {
+                104.0
             } else {
                 84.0
             };
@@ -1221,11 +1254,15 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             paint.set_stroke_width(1.0);
             paint.set_color(skia_color(if hovered { theme.accent } else { theme.border }));
             canvas.draw_round_rect(row.control, 6.0, 6.0, &paint);
+            let label = match row.item {
+                PrefsItem::ClipExclude => fraqon_i18n::t(fraqon_i18n::Key::ClipPickShort),
+                _ => fraqon_i18n::tr("恢复默认"),
+            };
             let font = ui_font(12.5, false);
-            let (w, _) = font.measure_str("恢复默认", None);
+            let (w, _) = font.measure_str(label, None);
             text(
                 canvas,
-                fraqon_i18n::tr("恢复默认"),
+                label,
                 row.control.right() - row.control.width() / 2.0 - w / 2.0,
                 cy + 4.5,
                 12.5,
@@ -1268,6 +1305,8 @@ fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
         PrefsItem::Shadow => settings.shadow,
         PrefsItem::Material => settings.material,
         PrefsItem::AutoCollect => settings.auto_collect,
+        PrefsItem::ClipText => settings.clip_text,
+        PrefsItem::ClipImage => settings.clip_image,
         PrefsItem::AutoSave => settings.auto_save,
         _ => false,
     }

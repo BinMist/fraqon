@@ -570,6 +570,22 @@ impl ShadowColor {
     }
 }
 
+/// 剪贴板隐私排除项。
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExcludedApp {
+    pub bundle: String,
+    pub name: String,
+}
+
+impl ExcludedApp {
+    pub fn new(bundle: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            bundle: bundle.into(),
+            name: name.into(),
+        }
+    }
+}
+
 /// 全部偏好。字段都带 `#[serde(default)]`，所以旧版本配置里缺的键会取默认值，
 /// 不会因为「多了一个字段」就整份读不出来。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -582,6 +598,12 @@ pub struct Settings {
     pub material: bool,
     /// 自动把系统截图目录里新出现的图片收进剪贴板历史。
     pub auto_collect: bool,
+    /// 记文字与链接。
+    pub clip_text: bool,
+    /// 记图片。
+    pub clip_image: bool,
+    /// 不记录这些应用复制出去的内容（隐私排除，存 bundle id）。
+    pub clip_exclude: Vec<ExcludedApp>,
     /// 全局快捷键（截图系列 + 贴图两条）。
     pub hotkeys: Hotkeys,
     /// 登录时自动启动：写一份 LaunchAgent，而不是调已弃用的 `LSSharedFileList`。
@@ -653,6 +675,9 @@ impl Default for Settings {
             lang: Lang::Zh,
             material: false,
             auto_collect: true,
+            clip_text: true,
+            clip_image: true,
+            clip_exclude: Vec::new(),
             hotkeys: Hotkeys::default(),
             launch_at_login: false,
             copy_after_capture: true,

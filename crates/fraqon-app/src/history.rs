@@ -37,6 +37,15 @@ pub(crate) struct Entry {
     pub(crate) at: i64,
     /// 图片缩略图（最多 128px），只用于列表显示；没有就退回文字徽章。
     pub(crate) thumb: Option<skia_safe::Image>,
+    /// 这条内容的来源应用（记不到就是 None）。
+    pub(crate) source: Option<Source>,
+}
+
+/// 复制动作发生时在前台的那个应用。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub(crate) bundle: String,
+    pub(crate) name: String,
 }
 
 /// 把图片字节解成一张不超过 `MAX_THUMB` 的缩略图。
@@ -108,6 +117,11 @@ struct Saved {
     file: String,
     #[serde(default)]
     png: bool,
+    /// 来源应用的 bundle id 与显示名；旧的记录没有这两项。
+    #[serde(default)]
+    bundle: String,
+    #[serde(default)]
+    app: String,
     at: i64,
 }
 
@@ -153,6 +167,14 @@ impl History {
                 bytes,
                 png: item.png,
                 at: item.at,
+                source: if item.bundle.is_empty() {
+                    None
+                } else {
+                    Some(Source {
+                        bundle: item.bundle,
+                        name: item.app,
+                    })
+                },
             });
         }
         tracing::info!("剪贴板历史：{} 条", history.entries.len());
@@ -160,13 +182,33 @@ impl History {
     }
 
     /// 轮询一次。返回新记下的那条（没有变化就是 `None`）。
-    pub(crate) fn poll(&mut self) -> Option<usize> {
+    ///
+    /// 被排除的应用、以及关掉的类型（文字/图片）在这里直接丢掉，
+    /// 连列表都不进，等同于「从没看见」。
+    pub(crate) fn poll(&mut self, settings: &fraqon_config::Settings) -> Option<usize> {
         let count = change_count();
         if count == self.last_change {
             return None;
         }
         self.last_change = count;
-        let entry = read_clipboard()?;
+        let mut entry = read_clipboard()?;
+        if !settings.clip_text && entry.kind != Kind::Image {
+            return None;
+        }
+        if !settings.clip_image && entry.kind == Kind::Image {
+            return None;
+        }
+        let source = frontmost_app();
+        if let Some(src) = &source
+            && settings
+                .clip_exclude
+                .iter()
+                .any(|excluded| excluded.bundle == src.bundle)
+        {
+            tracing::debug!("剪贴板：{} 在排除名单里，跳过", src.name);
+            return None;
+        }
+        entry.source = source;
         // 同内容已经在列表里：提到最前、刷新时间，不堆重复。
         if let Some(index) = self
             .entries
@@ -175,6 +217,9 @@ impl History {
         {
             let mut old = self.entries.remove(index);
             old.at = entry.at;
+            if entry.source.is_some() {
+                old.source = entry.source;
+            }
             self.entries.insert(0, old);
             self.save();
             return Some(0);
@@ -245,6 +290,7 @@ impl History {
                 bytes,
                 png,
                 at: now(),
+                source: None,
             },
         );
         while self.entries.len() > LIMIT {
@@ -321,6 +367,16 @@ impl History {
                 file,
                 png: entry.png,
                 at: entry.at,
+                bundle: entry
+                    .source
+                    .as_ref()
+                    .map(|s| s.bundle.clone())
+                    .unwrap_or_default(),
+                app: entry
+                    .source
+                    .as_ref()
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
             });
         }
         match serde_json::to_string_pretty(&saved) {
@@ -342,6 +398,23 @@ fn history_dir() -> PathBuf {
         .join("Application Support")
         .join("Fraqon")
         .join("clipboard")
+}
+
+/// 现在前台是哪个应用。剪贴板轮询在主线程上跑，直接问 NSWorkspace。
+fn frontmost_app() -> Option<Source> {
+    use objc2_app_kit::NSWorkspace;
+    let workspace = NSWorkspace::sharedWorkspace();
+    let app = workspace.frontmostApplication()?;
+    let bundle = app.bundleIdentifier()?.to_string();
+    // Fraqon 自己写回剪贴板的内容不记来源，免得把自己也列进排除名单。
+    if bundle == "app.fraqon.dev" {
+        return None;
+    }
+    let name = app
+        .localizedName()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| bundle.clone());
+    Some(Source { bundle, name })
 }
 
 fn change_count() -> isize {
@@ -380,6 +453,7 @@ fn read_clipboard() -> Option<Entry> {
                 bytes,
                 png,
                 at: now(),
+                source: None,
             });
         }
     let text = unsafe {
@@ -404,6 +478,7 @@ fn read_clipboard() -> Option<Entry> {
         bytes: Vec::new(),
         png: false,
         at: now(),
+        source: None,
     })
 }
 

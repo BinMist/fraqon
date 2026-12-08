@@ -14,6 +14,7 @@
 pub struct Overlay;
 
 pub mod annotate;
+pub mod applist;
 pub mod clipview;
 pub mod export;
 pub mod pin;

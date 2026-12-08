@@ -300,6 +300,8 @@ struct App {
     history: crate::history::History,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
+    /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
+    want_exclude_panel: bool,
     /// 关掉最后一个窗口后，隔一小会儿再退回 Accessory。
     /// 立刻退会和「马上要开的窗口」抢激活策略，导致首开窗口不出现。
     downgrade_at: Option<Instant>,
@@ -366,6 +368,7 @@ impl App {
             pending_edit: None,
             history: crate::history::History::load(),
             clip_next: Instant::now(),
+            want_exclude_panel: false,
             downgrade_at: None,
             collect_next: Instant::now(),
             collect_seen: std::collections::HashSet::new(),
@@ -1878,7 +1881,14 @@ impl App {
         self.history
             .entries
             .iter()
-            .map(|entry| fraqon_overlay::clipview::Row {
+            .enumerate()
+            .map(|(index, entry)| fraqon_overlay::clipview::Row {
+                index,
+                source: entry
+                    .source
+                    .as_ref()
+                    .map(|source| source.name.clone())
+                    .unwrap_or_default(),
                 text: entry.preview(),
                 when: crate::history::when(entry.at),
                 kind: match entry.kind {
@@ -1889,6 +1899,36 @@ impl App {
                 thumb: entry.thumb.clone(),
             })
             .collect()
+    }
+
+    /// 正在运行的常规应用（带 bundle id 的那些），按名字排序给排除窗用。
+    fn exclude_rows(&self) -> Vec<fraqon_overlay::applist::Row> {
+        let mut apps = running_apps();
+        apps.sort_by_key(|(name, _)| name.to_lowercase());
+        apps.into_iter()
+            .map(|(name, bundle)| {
+                let on = self
+                    .settings
+                    .clip_exclude
+                    .iter()
+                    .any(|excluded| excluded.bundle == bundle);
+                fraqon_overlay::applist::Row { name, bundle, on }
+            })
+            .collect()
+    }
+
+    /// 排除应用窗。
+    fn exclude_panel(&mut self, event_loop: &ActiveEventLoop) {
+        if self.panel.is_some() {
+            self.close_panel();
+        }
+        crate::prefs::set_activation_policy(true);
+        let rows = self.exclude_rows();
+        let Some(panel) = crate::panels::Panel::new_exclude(event_loop, rows) else {
+            tracing::error!("排除应用窗建不出来");
+            return;
+        };
+        self.show_panel(panel);
     }
 
     /// 面板开着时，新记下的条目要立刻反映到列表上。
@@ -1960,6 +2000,34 @@ impl App {
                 self.history.clear();
                 self.refresh_clip_panel();
                 tracing::info!("剪贴板历史已清空");
+            }
+            crate::panels::Action::ToggleExclude(index) => {
+                let Some(panel) = self.panel.as_ref() else {
+                    return;
+                };
+                let Some(row) = panel.exclude_row(index) else {
+                    return;
+                };
+                let bundle = row.bundle.clone();
+                if let Some(at) = self
+                    .settings
+                    .clip_exclude
+                    .iter()
+                    .position(|excluded| excluded.bundle == bundle)
+                {
+                    let removed = self.settings.clip_exclude.remove(at);
+                    tracing::info!("剪贴板：不再排除 {}", removed.name);
+                } else {
+                    self.settings
+                        .clip_exclude
+                        .push(fraqon_config::ExcludedApp::new(bundle, row.name.clone()));
+                    tracing::info!("剪贴板：排除 {}", row.name);
+                }
+                self.persist();
+                let rows = self.exclude_rows();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.set_exclude_rows(rows);
+                }
             }
             crate::panels::Action::RecordSkip => {
                 tracing::info!("跳过录屏后处理，保留原文件");
@@ -2572,10 +2640,14 @@ impl ApplicationHandler<AppEvent> for App {
                     crate::prefs::set_activation_policy(false);
                 }
             }
+        if self.want_exclude_panel {
+            self.want_exclude_panel = false;
+            self.exclude_panel(event_loop);
+        }
         // 剪贴板轮询：0.8 秒一次整数比较，比任何监听都便宜。
         if now >= self.clip_next {
             self.clip_next = now + std::time::Duration::from_millis(800);
-            if let Some(_index) = self.history.poll() {
+            if let Some(_index) = self.history.poll(&self.settings) {
                 tracing::info!("剪贴板记下一条（共 {} 条）", self.history.entries.len());
                 self.refresh_clip_panel();
             }
@@ -3201,6 +3273,12 @@ impl App {
                 self.settings.auto_collect = !self.settings.auto_collect;
                 self.sync_collector();
             }
+            I::ClipText => self.settings.clip_text = !self.settings.clip_text,
+            I::ClipImage => self.settings.clip_image = !self.settings.clip_image,
+            I::ClipExclude => {
+                // 建窗要 event_loop，这里只留个标记，下一轮 about_to_wait 里开。
+                self.want_exclude_panel = true;
+            }
             I::HotkeySlot(index) => {
                 if let Some(slot) = HotkeySlot::ALL.get(index) {
                     // 键帽点击进入录制态，真正的改键发生在按键回调里。
@@ -3366,6 +3444,32 @@ impl App {
             rect.bottom() as f32 * scale,
         )
     }
+}
+
+/// 当前正在运行的、有 bundle id 和无障碍名字的应用（`.app` 与系统后台进程都跳过）。
+fn running_apps() -> Vec<(String, String)> {
+    use objc2_app_kit::NSWorkspace;
+    let mut apps: Vec<(String, String)> = NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .filter_map(|app| {
+            if !app.activationPolicy().eq(&objc2_app_kit::NSApplicationActivationPolicy::Regular)
+            {
+                return None;
+            }
+            let bundle = app.bundleIdentifier()?.to_string();
+            if bundle == "app.fraqon.dev" {
+                return None;
+            }
+            let name = app
+                .localizedName()
+                .map(|name| name.to_string())
+                .unwrap_or_else(|| bundle.clone());
+            Some((name, bundle))
+        })
+        .collect();
+    apps.dedup();
+    apps
 }
 
 /// 和主程序放在一起的小工具（`fraqon-ocr` 等）。

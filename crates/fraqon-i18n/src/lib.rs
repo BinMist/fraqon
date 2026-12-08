@@ -78,6 +78,9 @@ keys! {
     ClipLink       => ["链接", "Link", "リンク", "連結", "링크", "Lien", "Link", "Enlace"],
     ClipJustNow       => ["刚刚", "just now", "たった今", "剛剛", "방금", "à l'instant", "gerade eben", "ahora mismo"],
     ClipYesterday       => ["昨天", "yesterday", "昨日", "昨天", "어제", "hier", "gestern", "ayer"],
+    ClipSearch          => ["搜索", "Search", "検索", "搜尋", "검색", "Rechercher", "Suchen", "Buscar"],
+    ClipNoMatch         => ["没有匹配的条目", "No matching entries", "一致する項目はありません", "沒有符合的項目", "일치하는 항목 없음", "Aucun résultat", "Keine Treffer", "Sin coincidencias"],
+    ClipExcludeApp      => ["排除这个应用", "Exclude this app", "このアプリを除外", "排除這個應用", "이 앱 제외", "Exclure cette app", "Diese App ausschließen", "Excluir esta app"],
 
     // —— 录屏后处理 ——
     RecTitle       => ["录屏后处理", "Recording editor", "録画の後処理", "錄影後處理", "녹화 후처리", "Édition de l'enregistrement", "Aufnahme bearbeiten", "Edición de la grabación"],
@@ -96,6 +99,16 @@ keys! {
     TabOutput       => ["输出", "Output", "出力", "輸出", "출력", "Sortie", "Ausgabe", "Salida"],
     TabAnnotate       => ["标注", "Annotate", "注釈", "標註", "주석", "Annotation", "Anmerkungen", "Anotación"],
     TabPin       => ["贴图", "Pins", "ピン", "貼圖", "고정", "Épingles", "Pins", "Fijados"],
+    TabClipboard => ["剪贴板", "Clipboard", "クリップボード", "剪貼簿", "클립보드", "Presse-papiers", "Zwischenablage", "Portapapeles"],
+    SetClipText  => ["记录复制的文字", "Record copied text", "コピーしたテキストを記録", "記錄複製的文字", "복사한 텍스트 기록", "Enregistrer le texte copié", "Kopierten Text speichern", "Registrar texto copiado"],
+    SetClipImage => ["记录复制的图片", "Record copied images", "コピーした画像を記録", "記錄複製的圖片", "복사한 이미지 기록", "Enregistrer les images copiées", "Kopierte Bilder speichern", "Registrar imágenes copiadas"],
+    SetClipExclude => ["排除的应用", "Excluded apps", "除外するアプリ", "排除的應用", "제외할 앱", "Apps exclues", "Ausgeschlossene Apps", "Apps excluidas"],
+    ClipExcludePick => ["选择要排除的应用…", "Choose apps to exclude…", "除外するアプリを選ぶ…", "選擇要排除的應用…", "제외할 앱 선택…", "Choisir les apps à exclure…", "Apps zum Ausschließen wählen…", "Elegir apps a excluir…"],
+    ClipExcludeEmpty => ["还没有排除任何应用", "No apps excluded yet", "除外するアプリはまだありません", "尚未排除任何應用", "제외한 앱 없음", "Aucune app exclue", "Noch keine Apps ausgeschlossen", "Ninguna app excluida"],
+    TitleClipboard => ["剪贴板历史", "Clipboard history", "クリップボード履歴", "剪貼簿記錄", "클립보드 기록", "Historique du presse-papiers", "Zwischenablage-Verlauf", "Historial del portapapeles"],
+    HintClipboard => ["记录复制过的文字与图片，快捷键呼出后可搜索、可回贴", "Keeps copied text and images; press the hotkey to search and paste", "コピーしたテキストと画像を保存。ホットキーで検索・貼り付け", "記錄複製過的文字與圖片，快捷鍵呼出後可搜尋、可回貼", "복사한 텍스트와 이미지를 기록하고 단축키로 검색·붙여넣기", "Garde le texte et les images copiés ; raccourci pour chercher et coller", "Speichert kopierten Text und Bilder; Hotkey zum Suchen und Einfügen", "Guarda texto e imágenes copiados; atajo para buscar y pegar"],
+    ClipPickShort => ["选择…", "Choose…", "選択…", "選擇…", "선택…", "Choisir…", "Wählen…", "Elegir…"],
+    ClipExcludeTitle => ["排除的应用", "Excluded apps", "除外するアプリ", "排除的應用", "제외할 앱", "Apps exclues", "Ausgeschlossene Apps", "Apps excluidas"],
     TabAbout       => ["关于", "About", "概要", "關於", "정보", "À propos", "Über", "Acerca de"],
 
     // —— 偏好设置：新增的三行 ——

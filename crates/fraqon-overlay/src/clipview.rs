@@ -25,19 +25,24 @@ pub enum Kind {
     Link,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Row {
     pub text: String,
     pub when: String,
     pub kind: Kind,
     /// 图片行的缩略图；没有就画「图」字徽章。
     pub thumb: Option<skia_safe::Image>,
+    /// 这条对应的历史下标。搜索过滤后列表会变短，写回时要用原下标。
+    pub index: usize,
+    /// 来源应用名，没有就是空串。
+    pub source: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     Row(usize),
     Clear,
+    Search,
 }
 
 #[derive(Debug)]
@@ -46,12 +51,15 @@ pub struct Layout {
     pub rows: Vec<(usize, Rect)>,
     pub max_scroll: f32,
     pub content: Rect,
+    /// 头部搜索框。
+    pub search: Rect,
 }
 
 pub fn layout(width: f32, height: f32, count: usize, scroll: f32) -> Layout {
     let content_top = HEADER + 8.0;
     let content = Rect::from_ltrb(PAD, content_top, width - PAD, height - 12.0);
     let clear = Rect::from_xywh(width - PAD - 64.0, 12.0, 64.0, 26.0);
+    let search = Rect::from_xywh(clear.left() - 8.0 - 196.0, 12.0, 196.0, 26.0);
     let row_w = content.width();
     let mut rows = Vec::with_capacity(count);
     for index in 0..count {
@@ -67,6 +75,7 @@ pub fn layout(width: f32, height: f32, count: usize, scroll: f32) -> Layout {
         rows,
         max_scroll: (content_h - content.height()).max(0.0),
         content,
+        search,
     }
 }
 
@@ -74,6 +83,9 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<Hit> {
     let inside = |r: Rect| x >= r.left() && x <= r.right() && y >= r.top() && y <= r.bottom();
     if inside(layout.clear) {
         return Some(Hit::Clear);
+    }
+    if inside(layout.search) {
+        return Some(Hit::Search);
     }
     layout
         .rows
@@ -89,6 +101,8 @@ pub struct Scene<'a> {
     pub scroll: f32,
     pub theme: Theme,
     pub scale: f32,
+    /// 当前搜索词，空串表示没在搜。
+    pub query: &'a str,
 }
 
 pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
@@ -145,6 +159,58 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     paint.set_color(skia_color(scene.theme.border));
     canvas.draw_line((PAD, HEADER), (lw - PAD, HEADER), &paint);
 
+    // 搜索框：左边放大镜，空着时显示占位词。
+    stroke_round(canvas, layout.search, 6.0, scene.theme.border, 1.0);
+    {
+        let cx = layout.search.left() + 12.0;
+        let cy = layout.search.top() + layout.search.height() / 2.0 - 1.0;
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_style(skia_safe::PaintStyle::Stroke);
+        paint.set_stroke_width(1.3);
+        paint.set_color(skia_color(scene.theme.text_secondary));
+        canvas.draw_circle((cx, cy), 4.4, &paint);
+        canvas.draw_line(
+            (cx + 3.2, cy + 3.2),
+            (cx + 6.4, cy + 6.4),
+            &paint,
+        );
+    }
+    let field_x = layout.search.left() + 25.0;
+    if scene.query.is_empty() {
+        text_at(
+            canvas,
+            t(Key::ClipSearch),
+            field_x,
+            layout.search.top() + layout.search.height() / 2.0 + 4.5,
+            12.0,
+            scene.theme.text_secondary,
+        );
+    } else {
+        let room = layout.search.width() - 34.0;
+        let font = ui_font(12.0, false);
+        let mut shown = scene.query.to_owned();
+        if font.measure_str(&shown, None).0 > room {
+            let mut cut = shown.chars().count();
+            while cut > 1 {
+                cut -= 1;
+                let candidate: String = shown.chars().take(cut).collect::<String>() + "…";
+                if font.measure_str(&candidate, None).0 <= room {
+                    shown = candidate;
+                    break;
+                }
+            }
+        }
+        text_at(
+            canvas,
+            &shown,
+            field_x,
+            layout.search.top() + layout.search.height() / 2.0 + 4.5,
+            12.0,
+            scene.theme.text_primary,
+        );
+    }
+
     stroke_round(
         canvas,
         layout.clear,
@@ -163,7 +229,11 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     );
 
     if scene.rows.is_empty() {
-        let hint = t(Key::ClipEmpty);
+        let hint = if scene.query.is_empty() {
+            t(Key::ClipEmpty)
+        } else {
+            t(Key::ClipNoMatch)
+        };
         let tw = ui_font(12.5, false).measure_str(hint, None).0;
         text_at(
             canvas,
@@ -232,9 +302,14 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         }
 
         let ww = ui_font(11.5, false).measure_str(&row.when, None).0;
-        // 正文让出右侧时间的位置，超了就用省略号收尾，别把时间压掉。
+        let source_w = if row.source.is_empty() {
+            0.0
+        } else {
+            ui_font(11.0, false).measure_str(&row.source, None).0 + 12.0
+        };
+        // 正文让出右侧「来源 · 时间」的位置，超了就用省略号收尾。
         let text_left = rect.left() + 44.0;
-        let room = (rect.right() - 8.0 - ww - 10.0 - text_left).max(24.0);
+        let room = (rect.right() - 8.0 - ww - source_w - 10.0 - text_left).max(24.0);
         let font = ui_font(13.0, false);
         let mut label = row.text.clone();
         if font.measure_str(&label, None).0 > room {
@@ -264,6 +339,25 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             11.5,
             scene.theme.text_secondary,
         );
+        if !row.source.is_empty() {
+            let sx = rect.right() - 8.0 - ww - source_w;
+            text_at(
+                canvas,
+                &row.source,
+                sx + 8.0,
+                rect.top() + ROW_H * 0.5 + 4.5,
+                11.0,
+                scene.theme.text_secondary,
+            );
+            text_at(
+                canvas,
+                "·",
+                sx + 1.0,
+                rect.top() + ROW_H * 0.5 + 4.5,
+                11.0,
+                scene.theme.text_secondary,
+            );
+        }
     }
 }
 
