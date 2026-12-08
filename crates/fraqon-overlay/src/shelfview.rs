@@ -187,14 +187,27 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     } else {
         0.0
     };
-    // 卡片像钟摆一样跟绳一起慢慢左右荡，每张相位错开一点。
+    // 阵风：低频起伏（0.27 / 0.11 两个周期叠加），让整条绳一会儿起一会儿落。
+    let gust = ((wind * 0.27).sin() * 0.6 + (wind * 0.11 + 1.7).sin() * 0.4).clamp(-1.0, 1.0);
+    let gusty = 1.0 + gust * 0.5;
+    // 每张卡各有自己的周期、相位和幅度：同一条绳上的纸片不会被同一阵风吹成一个整体。
     let sway = |index: usize| -> (f32, f32) {
         if scene.wind.is_none() {
             return (0.0, 0.0);
         }
-        let phase = wind * 0.9 + index as f32 * 0.42;
-        let swing = phase.sin() * 0.9 + (phase * 2.1).sin() * 0.25;
-        (drift * 0.35 + swing * 1.6, swing * 0.85)
+        let seed = index as f32;
+        // 周期 0.45~0.85 rad/s，越往右越不肯同步。
+        let freq = 0.45 + ((seed * 12.9898).sin().abs()) * 0.4;
+        let phase = (seed * 78.233).sin() * 2.4 + 1.9;
+        // 幅度 0.55~1.3，夹得松的纸片晃得大，夹得紧的几乎不动。
+        let amp = 0.55 + ((seed * 37.719).sin().abs()) * 0.75;
+        // 主摆 + 一个二倍频小摆动，轨迹才不像标准正弦。
+        let base = (wind * freq + phase).sin() * 0.8
+            + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
+        // 阵风对每张的推法轻重不同，整片草地式的错落感。
+        let extra = gust * 0.3 * (seed * 5.13 + 0.7).sin();
+        let swing = (base + extra) * amp * gusty;
+        (drift * 0.3 + swing * 2.0, swing * 1.05)
     };
     // 绳子：一条轻微下坠的线，带一点投影，像挂在天上。
     let rope: Vec<(f32, f32)> = (0..=48)
