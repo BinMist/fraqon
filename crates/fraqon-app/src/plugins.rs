@@ -92,6 +92,13 @@ pub(crate) fn scan() -> Vec<Plugin> {
     out
 }
 
+/// 按停用清单过滤：只留下启用的插件。
+pub(crate) fn enabled(all: Vec<Plugin>, disabled: &[String]) -> Vec<Plugin> {
+    all.into_iter()
+        .filter(|plugin| !disabled.iter().any(|id| id == &plugin.manifest.id))
+        .collect()
+}
+
 /// 起一个子进程跑插件的某条命令。返回 stdout（stderr 第二元）。
 pub(crate) fn run(plugin: &Plugin, command_id: &str) -> Result<(String, String), String> {
     let spec = plugin
@@ -140,6 +147,26 @@ mod tests {
         assert!(manifest.version.is_empty());
         assert_eq!(manifest.commands.len(), 1);
         assert!(manifest.commands[0].args.is_empty());
+    }
+
+    #[test]
+    fn disabled_plugins_are_filtered_out() {
+        let plugin = |id: &str| Plugin {
+            dir: PathBuf::from("/tmp"),
+            manifest: Manifest {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                version: String::new(),
+                description: String::new(),
+                exec: "run.sh".to_owned(),
+                commands: Vec::new(),
+            },
+        };
+        let all = vec![plugin("a"), plugin("b")];
+        let kept = enabled(all.clone(), &["b".to_owned()]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].manifest.id, "a");
+        assert_eq!(enabled(all, &[]).len(), 2);
     }
 
     #[test]

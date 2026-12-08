@@ -1344,3 +1344,13 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 联调钩子：`FRAQON_AUTOCONFIRM=1`（市场开出 900ms 后自动进确认窗）。
 - 验证：本地索引 + demo 包，确认窗截图 `/tmp/fq/confirm4.png`；`AUTOINSTALL=1 + AUTOCONFIRM=1` 走完确认后安装，日志「插件已安装：市场示例」，`plugins/marketdemo` 重新落地。
 - 未做：已安装条目的「升级/重装」文案区分、确认页展示插件命令清单。
+
+## §51 插件启用 / 停用
+
+- 配置：`Settings.disabled_plugins: Vec<String>`，只存 id，插件目录原样保留，随时可再启用。
+- 扫描：`plugins::enabled(all, disabled)` 过滤；`macos.rs` 保留 `all_plugins`（含停用）与 `plugins`（启用）两份，装完插件、启动、开市场后都统一走 `rescan_plugins()`。
+- 入口：命令面板尾部每个插件一条开关（「停用插件 · X」/「启用插件 · X」，来源标「插件」），执行后写配置 + 重扫 + 通知；停用只影响命令面板与执行，不影响已装文件。
+- 单测：`disabled_plugins_are_filtered_out`；app 侧 20 条通过。
+- 验证：`FRAQON_AUTOTOGGLE=marketdemo` → 日志「插件已停用」，面板 20 → 19 条、插件命令消失、条目变「启用插件 · 市场示例」，再翻一次恢复、`disabled_plugins` 回空。截图 `/tmp/fq/plugin-off.png`。
+- 钩子：`FRAQON_AUTOPALETTE=<ms>` 直开命令面板、`FRAQON_AUTOTOGGLE=<id>` 启动时翻一次开关（自检用）。
+- 未做：设置页里的插件列表（目前只走命令面板）、单插件热键。

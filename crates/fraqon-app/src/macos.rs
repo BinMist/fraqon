@@ -92,6 +92,8 @@ enum PaletteRun {
     Plugin(usize, String),
     /// 打开插件市场。
     Market,
+    /// 启用 / 停用某个插件：插件 id。
+    TogglePlugin(String),
 }
 
 #[derive(Clone, Debug)]
@@ -412,6 +414,8 @@ struct App {
     market: Vec<crate::market::Entry>,
     /// 确认窗正在等哪个条目的「安装」。
     pending_market: Option<usize>,
+    /// 磁盘上的全部插件（含停用的），命令面板据此给开关项。
+    all_plugins: Vec<crate::plugins::Plugin>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -489,6 +493,7 @@ impl App {
             plugins: Vec::new(),
             market: Vec::new(),
             pending_market: None,
+            all_plugins: Vec::new(),
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -671,6 +676,23 @@ impl App {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
                 let _ = proxy.send_event(AppEvent::OpenMarket);
+            });
+        }
+
+        // 自动化钩子：`FRAQON_AUTOTOGGLE=<插件 id>` 启动时翻一次插件开关（自检用）。
+        if let Ok(id) = std::env::var("FRAQON_AUTOTOGGLE") {
+            self.toggle_plugin(&id);
+        }
+
+        // 自动化钩子：`FRAQON_AUTOPALETTE=<毫秒>` 直接开命令面板（截图 / 联调用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTOPALETTE")
+            .ok()
+            .and_then(|text| text.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::Palette);
             });
         }
 
@@ -3085,7 +3107,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Ok(path) => {
                     tracing::info!("插件已安装：{name} -> {path}");
                     notify("Fraqon", &format!("已安装插件：{name}"));
-                    self.plugins = crate::plugins::scan();
+                    self.rescan_plugins();
                 }
                 Err(err) => {
                     tracing::error!("插件 {name} 安装失败：{err}");
@@ -3459,6 +3481,28 @@ impl App {
         self.pin_zoom_at = Some(std::time::Instant::now());
     }
 
+    /// 重扫插件目录，按停用清单分「全部」和「启用」两份。
+    fn rescan_plugins(&mut self) {
+        let all = crate::plugins::scan();
+        self.plugins = crate::plugins::enabled(all.clone(), &self.settings.disabled_plugins);
+        self.all_plugins = all;
+    }
+
+    /// 启停插件：只改配置和扫描结果，不动磁盘上的文件。
+    fn toggle_plugin(&mut self, id: &str) {
+        if self.settings.disabled_plugins.iter().any(|x| x == id) {
+            self.settings.disabled_plugins.retain(|x| x != id);
+            tracing::info!("插件已启用：{id}");
+        } else {
+            self.settings.disabled_plugins.push(id.to_owned());
+            tracing::info!("插件已停用：{id}");
+        }
+        if let Err(err) = fraqon_config::save(&self.settings) {
+            tracing::error!("插件开关写配置失败：{err}");
+        }
+        self.rescan_plugins();
+    }
+
     fn open_note(&mut self, event_loop: &ActiveEventLoop) {
         match crate::panels::Panel::new_note(event_loop, None) {
             Some(panel) => {
@@ -3476,7 +3520,7 @@ impl App {
     /// 命令面板：内置命令在前，插件命令在后；不放进顶栏，只留命令面板入口。
     fn open_palette(&mut self, event_loop: &ActiveEventLoop) {
         use MenuAction as M;
-        self.plugins = crate::plugins::scan();
+        self.rescan_plugins();
         let mut entries: Vec<PaletteEntry> = Vec::new();
         let mut push = |title: &str, run: PaletteRun, source: &'static str| {
             entries.push(PaletteEntry {
@@ -3512,6 +3556,21 @@ impl App {
                     run: PaletteRun::Plugin(index, command.id.clone()),
                 });
             }
+        }
+        let disabled = self.settings.disabled_plugins.clone();
+        for plugin in &self.all_plugins {
+            let id = plugin.manifest.id.clone();
+            let enabled = !disabled.iter().any(|x| x == &id);
+            let title = if enabled {
+                format!("停用插件 · {}", plugin.manifest.name)
+            } else {
+                format!("启用插件 · {}", plugin.manifest.name)
+            };
+            entries.push(PaletteEntry {
+                title,
+                source: "插件",
+                run: PaletteRun::TogglePlugin(id),
+            });
         }
         self.palette = entries;
         let rows: Vec<fraqon_overlay::clipview::Row> = self
@@ -3561,6 +3620,16 @@ impl App {
             }
             PaletteRun::Market => {
                 self.open_market(event_loop);
+            }
+            PaletteRun::TogglePlugin(id) => {
+                self.toggle_plugin(&id);
+                let state = if self.settings.disabled_plugins.iter().any(|x| x == &id) {
+                    "已停用"
+                } else {
+                    "已启用"
+                };
+                notify("Fraqon", &format!("插件{state}"));
+                tracing::info!("命令面板：插件开关 {id} -> {state}");
             }
             PaletteRun::Plugin(plugin, command) => {
                 let Some(plugin) = self.plugins.get(plugin).cloned() else {
@@ -3766,7 +3835,7 @@ impl App {
                 return;
             }
         };
-        self.plugins = crate::plugins::scan();
+        self.rescan_plugins();
         self.market = entries;
         let rows: Vec<fraqon_overlay::clipview::Row> = self
             .market

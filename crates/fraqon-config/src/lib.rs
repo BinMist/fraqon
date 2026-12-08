@@ -767,6 +767,8 @@ pub struct Settings {
     pub update_url: String,
     /// 首启权限引导已经展示过，别每次启动都弹。
     pub perm_hint_shown: bool,
+    /// 被停用的插件 id：还在磁盘上，但扫描时跳过、命令面板不列。
+    pub disabled_plugins: Vec<String>,
 }
 
 impl Default for Settings {
@@ -817,6 +819,7 @@ impl Default for Settings {
             market_url: "https://fraqon.app/plugins/index.json".to_owned(),
             update_url: "https://fraqon.app/updates.json".to_owned(),
             perm_hint_shown: false,
+            disabled_plugins: Vec::new(),
         }
     }
 }
