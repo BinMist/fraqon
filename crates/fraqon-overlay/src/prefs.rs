@@ -245,7 +245,7 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
 }
 
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
-    use RowKind::{Action, Button, KeyChip, Link, Path, Segment, Select, Slider, Toggle};
+    use RowKind::{Action, Button, KeyChip, Link, Path, Select, Slider, Toggle};
     match tab {
         PrefsTab::General => {
             let mut rows = vec![
@@ -253,7 +253,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                     item: PrefsItem::Theme(0),
                     label: fraqon_i18n::t(fraqon_i18n::Key::SetTheme),
                     hint: Some(fraqon_i18n::tr("跟随系统时随 macOS 明暗自动切换")),
-                    kind: Segment { count: 3 },
+                    kind: Select { count: 3 },
                 },
                 RowSpec {
                     item: PrefsItem::Lang(0),
@@ -335,31 +335,31 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::RecordFormat(0),
                 label: fraqon_i18n::tr("录屏格式"),
                 hint: Some(fraqon_i18n::tr("GIF 只留画面、体积小；MP4 带音轨")),
-                kind: Segment { count: 3 },
+                kind: Select { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::RecordFps(0),
                 label: fraqon_i18n::tr("录屏帧率"),
                 hint: Some(fraqon_i18n::tr("画面越流畅文件越大；GIF 固定 12 fps")),
-                kind: Segment { count: 3 },
+                kind: Select { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::RecordScale(0),
                 label: fraqon_i18n::tr("录屏尺寸"),
                 hint: Some(fraqon_i18n::tr("按选区物理像素缩放，缩一半体积约剩四分之一")),
-                kind: Segment { count: 3 },
+                kind: Select { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::Delay(0),
                 label: fraqon_i18n::tr("延时截图"),
                 hint: Some(fraqon_i18n::tr("按 F1 后等几秒再抓帧，方便展开菜单")),
-                kind: Segment { count: 4 },
+                kind: Select { count: 4 },
             },
             RowSpec {
                 item: PrefsItem::PresetSize(0),
                 label: fraqon_i18n::tr("预设区域尺寸"),
                 hint: Some(fraqon_i18n::tr("托盘「预设区域」用这块，统一 4:3")),
-                kind: Segment { count: 4 },
+                kind: Select { count: 4 },
             },
             RowSpec {
                 item: PrefsItem::Sound,
@@ -391,7 +391,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::ShadowColor(0),
                 label: fraqon_i18n::tr("阴影颜色"),
                 hint: Some(fraqon_i18n::tr("只是背景装饰，不必配得跟主题一致")),
-                kind: Segment { count: 3 },
+                kind: Select { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::Corner,
@@ -417,7 +417,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::Format(0),
                 label: fraqon_i18n::tr("图片格式"),
                 hint: None,
-                kind: Segment { count: 3 },
+                kind: Select { count: 3 },
             },
             RowSpec {
                 item: PrefsItem::Quality,
@@ -431,7 +431,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::Tool(0),
                 label: fraqon_i18n::tr("默认工具"),
                 hint: None,
-                kind: Segment { count: 3 },
+                kind: Select { count: 3 },
             }];
             for (index, button) in KEY_ROWS.iter().enumerate() {
                 rows.push(RowSpec {
@@ -809,7 +809,7 @@ fn inside(rect: Rect, x: f32, y: f32) -> bool {
     x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom()
 }
 
-fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
+pub fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
     match item {
         PrefsItem::Theme(_) => PrefsItem::Theme(index),
         PrefsItem::HotkeySlot(_) => PrefsItem::HotkeySlot(index),
@@ -1369,17 +1369,13 @@ fn draw_toggle(canvas: &Canvas, rect: Rect, on: bool, hovered: bool, theme: Them
 
 /// 下拉控件里显示的值文案。目前只有语言与主题用到。
 fn select_label(item: PrefsItem, index: usize) -> &'static str {
-    match item {
-        PrefsItem::Lang(_) => Lang::ALL
-            .get(index)
-            .map(|l| l.label())
-            .unwrap_or("简体中文"),
-        PrefsItem::Theme(_) => ThemeMode::ALL
-            .get(index)
-            .map(|t| t.label())
-            .unwrap_or("跟随系统"),
-        _ => "",
+    // 语言下拉显示语言自称（「日本語」「Français」），其它选项沿用分段控件那套文案。
+    if matches!(item, PrefsItem::Lang(_))
+        && let Some(lang) = Lang::ALL.get(index)
+    {
+        return lang.label();
     }
+    segment_labels(item).get(index).copied().unwrap_or("")
 }
 
 /// 一行下拉控件：当前值 + 右侧小箭头。
@@ -1505,6 +1501,14 @@ fn draw_select_popup(canvas: &Canvas, layout: &Layout, open: PrefsItem, scene: &
             );
         }
     }
+}
+
+/// 这一行是不是下拉控件。应用层据此决定「点一下是展开列表」而不是直接改值。
+pub fn is_select_row(layout: &Layout, item: PrefsItem) -> bool {
+    layout
+        .rows
+        .iter()
+        .any(|row| row.item == item && matches!(row.kind, RowKind::Select { .. }))
 }
 
 /// 展开列表里的命中：返回被点中的选项序号。
@@ -1890,8 +1894,9 @@ mod tests {
         let row = layout
             .rows
             .iter()
-            .find(|row| matches!(row.kind, RowKind::Select { .. }))
+            .find(|row| row.item == PrefsItem::Lang(0))
             .expect("通用页应当有语言下拉");
+        assert!(matches!(row.kind, RowKind::Select { count: 8 }));
         // 控件本身：点一下返回该行（应用层据此展开列表）。
         let cx = row.control.left() + row.control.width() / 2.0;
         let cy = row.control.top() + row.control.height() / 2.0;
@@ -1936,6 +1941,10 @@ mod tests {
             let layout = layout(tab);
             for row in &layout.rows {
                 if matches!(row.kind, RowKind::Segment { .. } | RowKind::Slider) {
+                    continue;
+                }
+                // 置灰的行（如关掉阴影后的阴影颜色）本来就不给命中。
+                if is_disabled(row.item, &settings) {
                     continue;
                 }
                 // 只读键帽（撤销/重做这些）本来就不接受点击。

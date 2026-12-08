@@ -2992,10 +2992,7 @@ impl App {
                     if let Some(index) =
                         fraqon_overlay::prefs::select_option_hit(&fraqon_overlay::prefs::layout(prefs.tab), open, x, y)
                     {
-                        let item = match open {
-                            fraqon_overlay::PrefsItem::Lang(_) => fraqon_overlay::PrefsItem::Lang(index),
-                            other => other,
-                        };
+                        let item = fraqon_overlay::prefs::with_index(open, index);
                         prefs.open_select = None;
                         self.apply_prefs_item(&mut prefs, item);
                     } else {
@@ -3007,8 +3004,11 @@ impl App {
                 }
                 if let Some(item) = prefs.hit(&self.settings, cursor) {
                     // 下拉控件只负责展开，不直接改组值。
-                    if matches!(item, fraqon_overlay::PrefsItem::Lang(_)) {
-                        tracing::debug!("偏好：语言下拉展开");
+                    if fraqon_overlay::prefs::is_select_row(
+                        &fraqon_overlay::prefs::layout(prefs.tab),
+                        item,
+                    ) {
+                        tracing::debug!("偏好：下拉展开 {item:?}");
                         prefs.open_select = Some(item);
                         prefs.capturing = None;
                         prefs.redraw();
