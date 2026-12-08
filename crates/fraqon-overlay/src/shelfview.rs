@@ -9,9 +9,9 @@ use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, RRec
 use crate::annotate::ui_font;
 
 /// 绳子的最高点（逻辑像素）。
-const ROPE_TOP: f32 = 52.0;
+const ROPE_TOP: f32 = 8.0;
 /// 绳子中段下垂量，越大越像晾衣绳。
-const SAG: f32 = 46.0;
+const SAG: f32 = 96.0;
 /// 相框外径（含白边）。
 const CARD_W: f32 = 150.0;
 const CARD_H: f32 = 108.0;
@@ -34,6 +34,8 @@ pub struct Scene<'a> {
     pub theme: Theme,
     pub scale: f32,
     pub hint: &'a str,
+    /// 悬停时为 `Some(秒数)`：绳子按这个相位轻轻摆动，像有风。
+    pub wind: Option<f32>,
 }
 
 /// 一张卡片落成的几何：中心、尺寸、倾角（度）和相框矩形。
@@ -55,13 +57,13 @@ pub struct Layout {
 /// 绳子的纵坐标：一条二次曲线的近似采样。
 pub fn rope_y(lw: f32, x: f32) -> f32 {
     let t = (x / lw.max(1.0)).clamp(0.0, 1.0);
-    // 控制点在中点下方 SAG 处，曲线中点实际下垂约一半。
-    ROPE_TOP + 2.0 * SAG * t * (1.0 - t) * 0.5
+    // 抛物线 y = 4·SAG·t·(1-t)：两端贴屏幕右上 / 左上，正中下垂 SAG。
+    ROPE_TOP + 4.0 * SAG * t * (1.0 - t)
 }
 
 /// 每张卡片的倾角：固定节奏、不随机，重排后也稳定。
 fn tilt(index: usize) -> f32 {
-    const ANGLES: [f32; 6] = [-2.6, 1.8, -1.2, 2.8, -2.0, 1.0];
+    const ANGLES: [f32; 6] = [-1.6, 1.2, -0.9, 1.8, -1.3, 0.7];
     ANGLES[index % ANGLES.len()]
 }
 
@@ -69,11 +71,11 @@ pub fn layout(lw: f32, lh: f32, count: usize) -> Layout {
     if count == 0 {
         return Layout {
             cards: Vec::new(),
-            empty: (lw / 2.0, ROPE_TOP + SAG * 0.5 + 40.0),
+            empty: (lw / 2.0, ROPE_TOP + SAG + 24.0),
         };
     }
     // 卡片聚在中间，间距固定；张数多就把卡片压窄一点，但不下探到 96 以下。
-    let gap = 26.0;
+    let gap = 44.0;
     let usable = (lw - MARGIN * 2.0).max(1.0);
     let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32).clamp(96.0, CARD_W);
     let total = cw * count as f32 + gap * (count as f32 - 1.0);
@@ -84,7 +86,7 @@ pub fn layout(lw: f32, lh: f32, count: usize) -> Layout {
         let cx = left + (cw + gap) * index as f32 + cw / 2.0;
         let angle = tilt(index);
         // 卡片挂在绳下：夹子高度 14，卡片中心再往下半个卡高。
-        let cy = rope_y(lw, cx) + 14.0 + ch / 2.0;
+        let cy = rope_y(lw, cx) + 18.0 + ch / 2.0;
         cards.push(Card {
             rect: Rect::from_xywh(cx - cw / 2.0, cy - ch / 2.0, cw, ch),
             center: (cx, cy),
@@ -145,11 +147,20 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     let lw = width as f32 / scale;
     let lh = height as f32 / scale;
 
+    // 风：鼠标在面板里时绳子按相位轻轻摆，越靠中间摆动越大。
+    let sway = |x: f32| -> f32 {
+        if scene.wind.is_none() {
+            return 0.0;
+        }
+        let wind = scene.wind.unwrap_or(0.0);
+        let t = (x / lw.max(1.0)).clamp(0.0, 1.0);
+        ((t * 7.0) - wind * 2.6).sin() * (2.0 + 5.0 * t * (1.0 - t))
+    };
     // 绳子：一条轻微下坠的线，带一点投影，像挂在天上。
     let rope: Vec<(f32, f32)> = (0..=48)
         .map(|i| {
             let x = lw * i as f32 / 48.0;
-            (x, rope_y(lw, x))
+            (x, rope_y(lw, x) + sway(x))
         })
         .collect();
     let mut shadow = Paint::default();
@@ -191,7 +202,10 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         let hovered = scene.hover == Some(card.index);
         let lift = if hovered { 3.0 } else { 0.0 };
         canvas.save();
-        canvas.translate((card.center.0, card.center.1 - lift));
+        canvas.translate((
+            card.center.0,
+            card.center.1 - lift + sway(card.center.0),
+        ));
         canvas.rotate(card.angle, None);
         let cw = card.rect.width();
         let ch = card.rect.height();
@@ -253,7 +267,8 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
         let clip_w = 16.0;
         let clip_h = 22.0;
-        let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 8.0, clip_w, clip_h);
+        // 夹子跨在绳上：绳比照片上沿高 18px，夹子得够长才能让它穿过去。
+        let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 20.0, clip_w, clip_h + 8.0);
         let mut clip_paint = Paint::default();
         clip_paint.set_anti_alias(true);
         clip_paint.set_color(if dark {

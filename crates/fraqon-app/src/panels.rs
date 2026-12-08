@@ -28,7 +28,7 @@ const LIBRARY_W: f64 = 660.0;
 /// 晾衣绳：贴着屏幕顶端的一条。
 const SHELF_W: f64 = 980.0;
 /// 绳子起点到屏幕上沿的留白；窗口高度跟着绳子走。
-const SHELF_H: f64 = 216.0;
+const SHELF_H: f64 = 268.0;
 const LIBRARY_H: f64 = 520.0;
 const TEXT_W: f64 = 540.0;
 const TEXT_H: f64 = 420.0;
@@ -118,6 +118,8 @@ pub(crate) struct Panel {
 
     hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
+    /// 晾衣绳的动画时钟（Panel 打开那一刻）。
+    opened: std::time::Instant,
 }
 
 impl Panel {
@@ -311,6 +313,7 @@ impl Panel {
             exclude_rows: Vec::new(),
             shelf_meta: Vec::new(),
             hover_record: None,
+            opened: std::time::Instant::now(),
             modifiers: ModifiersState::empty(),
         })
     }
@@ -493,6 +496,8 @@ impl Panel {
                     scale: self.scale as f32,
                     // 目标样式没有说明文字：操作提示留在贴图库面板里，绳上只挂照片。
                     hint: "",
+                    // 鼠标进来才开始晃，鼠标走了立刻停住，避免后台一直重绘。
+                    wind: self.hover.map(|_| self.opened.elapsed().as_secs_f32()),
                 };
                 let buffer = self.presenter.buffer_mut();
                 // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
