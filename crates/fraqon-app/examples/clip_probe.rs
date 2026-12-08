@@ -89,6 +89,7 @@ fn main() {
                 icons: true,
                 placeholder: None,
                 highlight: None,
+                close: true,
             },
         );
         save(

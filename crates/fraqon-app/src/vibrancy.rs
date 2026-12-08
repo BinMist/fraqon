@@ -97,6 +97,38 @@ pub(crate) fn install_rounded(window: &Window, inset: f32, radius: f32) {
     }
 }
 
+/// 给无边框窗的内容视图切圆角：面板是整窗 Skia 绘制，圆角只能在外层裁。
+/// 窗口本身已经是非不透明 + 透明底，裁掉的四角直接透出桌面。
+pub(crate) fn round_corners(window: &Window, radius: f32) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: 窗口归 winit 所有，调用期间存活；在主线程。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setCornerRadius(radius as f64);
+            layer.setMasksToBounds(true);
+            // 系统浮层那种柔和投影；窗口本身透明，阴影只能挂在图层上。
+            layer.setShadowColor(Some(&NSColor::blackColor().CGColor()));
+            layer.setShadowOpacity(0.16);
+            layer.setShadowRadius(20.0);
+            layer.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, -6.0));
+        }
+        if let Some(ns_window) = view.window() {
+            ns_window.setOpaque(false);
+            ns_window.setHasShadow(true);
+        }
+    }
+}
+
 /// 让窗口底子透明：Skia 画的半透明背景才能透到下面的材质层。
 pub(crate) fn clear_background(window: &Window) {
     let Ok(handle) = window.window_handle() else {

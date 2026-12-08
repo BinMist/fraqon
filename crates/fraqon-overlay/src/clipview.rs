@@ -43,6 +43,8 @@ pub enum Hit {
     Row(usize),
     Clear,
     Search,
+    /// 右上角的关闭按钮。
+    Close,
 }
 
 #[derive(Debug)]
@@ -53,13 +55,17 @@ pub struct Layout {
     pub content: Rect,
     /// 头部搜索框。
     pub search: Rect,
+    /// 右上角关闭按钮。
+    pub close: Rect,
 }
 
 pub fn layout(width: f32, height: f32, count: usize, scroll: f32) -> Layout {
     let content_top = HEADER + 8.0;
     let content = Rect::from_ltrb(PAD, content_top, width - PAD, height - 12.0);
-    let clear = Rect::from_xywh(width - PAD - 64.0, 12.0, 64.0, 26.0);
-    let search = Rect::from_xywh(clear.left() - 8.0 - 196.0, 12.0, 196.0, 26.0);
+    // 关闭按钮常驻最右；搜索框与「清空」依次往左让位。
+    let close = Rect::from_xywh(width - PAD - 26.0, 12.0, 26.0, 26.0);
+    let search = Rect::from_xywh(close.left() - 8.0 - 196.0, 12.0, 196.0, 26.0);
+    let clear = Rect::from_xywh(search.left() - 8.0 - 64.0, 12.0, 64.0, 26.0);
     let row_w = content.width();
     let mut rows = Vec::with_capacity(count);
     for index in 0..count {
@@ -76,6 +82,7 @@ pub fn layout(width: f32, height: f32, count: usize, scroll: f32) -> Layout {
         max_scroll: (content_h - content.height()).max(0.0),
         content,
         search,
+        close,
     }
 }
 
@@ -86,6 +93,9 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<Hit> {
     }
     if inside(layout.search) {
         return Some(Hit::Search);
+    }
+    if inside(layout.close) {
+        return Some(Hit::Close);
     }
     layout
         .rows
@@ -117,6 +127,8 @@ pub struct Scene<'a> {
     pub placeholder: Option<&'a str>,
     /// 需要高亮的关键词（空格分词），`None` 不画。
     pub highlight: Option<&'a str>,
+    /// 画不画右上角关闭按钮。
+    pub close: bool,
 }
 
 pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
@@ -235,6 +247,19 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
             12.0,
             scene.theme.text_primary,
         );
+    }
+
+    if scene.close {
+        stroke_round(canvas, layout.close, layout.close.height() / 2.0, scene.theme.border, 1.0);
+        let cx = layout.close.left() + layout.close.width() / 2.0;
+        let cy = layout.close.top() + layout.close.height() / 2.0;
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_style(skia_safe::PaintStyle::Stroke);
+        paint.set_stroke_width(1.4);
+        paint.set_color(skia_color(scene.theme.text_secondary));
+        canvas.draw_line((cx - 4.2, cy - 4.2), (cx + 4.2, cy + 4.2), &paint);
+        canvas.draw_line((cx - 4.2, cy + 4.2), (cx + 4.2, cy - 4.2), &paint);
     }
 
     if scene.rows.is_empty() {
@@ -463,6 +488,23 @@ mod tests {
             assert_eq!(rect.left(), PAD);
             assert!(rect.right() <= PANEL_W);
         }
+    }
+
+    #[test]
+    fn close_button_sits_top_right_and_hits() {
+        let layout = layout(PANEL_W, PANEL_H, 5, 0.0);
+        assert!(layout.close.right() <= PANEL_W);
+        assert!(layout.close.top() <= HEADER);
+        assert_eq!(
+            hit(
+                &layout,
+                layout.close.left() + layout.close.width() / 2.0,
+                layout.close.top() + layout.close.height() / 2.0
+            ),
+            Some(Hit::Close)
+        );
+        // 搜索框要给关闭按钮让位，不能压在一起。
+        assert!(layout.search.right() < layout.close.left());
     }
 
     #[test]

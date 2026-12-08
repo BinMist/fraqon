@@ -546,6 +546,10 @@ impl Panel {
         );
         // 窗口底子清成透明；不开材质时 Skia 铺满整窗，视觉上和原来一样。
         crate::vibrancy::clear_background(&window);
+        // 无边框浮层统一切圆角，跟系统面板一个形状；有标题栏的窗交给 AppKit。
+        if !decorated {
+            crate::vibrancy::round_corners(&window, 12.0);
+        }
         let scale = window.scale_factor();
         let size = window.inner_size();
         let presenter = Presenter::new(&window, size.width, size.height, scale)?;
@@ -804,6 +808,7 @@ impl Panel {
                     icons: true,
                     placeholder: None,
                     highlight: None,
+                    close: true,
                 };
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
                 let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll)
@@ -922,6 +927,7 @@ impl Panel {
                     highlight: matches!(&self.kind, Kind::Search)
                         .then_some(self.clip_query.as_str())
                         .filter(|q| !q.trim().is_empty()),
+                    close: true,
                 };
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
                 let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll)
@@ -1462,15 +1468,19 @@ impl Panel {
             Kind::Search | Kind::Palette | Kind::Market | Kind::Guide => {
                 let layout =
                     clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
-                if let Some(clipview::Hit::Row(index)) = clipview::hit(&layout, x, y) {
-                    if let Some(row) = self.clip_rows.get(index) {
-                        return match self.kind {
-                            Kind::Palette => Action::PaletteRun(row.index),
-                            Kind::Market => Action::MarketInstall(row.index),
-                            Kind::Guide => Action::Guide(row.index),
-                            _ => Action::CopySearch(row.index as u64),
-                        };
+                match clipview::hit(&layout, x, y) {
+                    Some(clipview::Hit::Close) => return Action::Close,
+                    Some(clipview::Hit::Row(index)) => {
+                        if let Some(row) = self.clip_rows.get(index) {
+                            return match self.kind {
+                                Kind::Palette => Action::PaletteRun(row.index),
+                                Kind::Market => Action::MarketInstall(row.index),
+                                Kind::Guide => Action::Guide(row.index),
+                                _ => Action::CopySearch(row.index as u64),
+                            };
+                        }
                     }
+                    _ => {}
                 }
                 Action::None
             }
@@ -1479,6 +1489,7 @@ impl Panel {
                     clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 match clipview::hit(&layout, x, y) {
                     Some(clipview::Hit::Clear) => Action::ClearClips,
+                    Some(clipview::Hit::Close) => Action::Close,
                     Some(clipview::Hit::Search) => Action::None,
                     Some(clipview::Hit::Row(index)) => {
                         let Some(original) = self.clip_index(index) else {
