@@ -3136,6 +3136,10 @@ impl App {
             return;
         }
         self.downgrade_at = None;
+        // 晾衣绳是 always-on-top 的浮窗，偏好窗下面压着它就没法看，开设置前先把它收起来。
+        if self.panel.as_ref().is_some_and(|panel| panel.is_shelf()) {
+            self.close_panel();
+        }
         let started = Instant::now();
         let Some(mut prefs) = crate::prefs::PrefsWindow::new(event_loop, tab) else {
             tracing::error!("偏好窗口创建失败");
