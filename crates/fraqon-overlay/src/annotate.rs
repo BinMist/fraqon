@@ -411,39 +411,33 @@ pub fn tooltip_rect(button: Rect, w: f32, h: f32, viewport_w: f32, viewport_h: f
     Rect::from_xywh(left, top, w, h)
 }
 
-/// 贴图图标：一个闭合多边形（SVG 路径按 0..1 归一到正方形，y 轴向下与 Skia 一致）。
-/// 原图是实心图形，所以这里用填充而不是描边。
-const PIN_GLYPH: [(f32, f32); 16] = [
-    (0.3543, 0.3961),
-    (0.1786, 0.3961),
-    (0.1367, 0.4388),
-    (0.3101, 0.6153),
-    (0.0000, 0.9999),
-    (0.3968, 0.7037),
-    (0.5693, 0.8791),
-    (0.6125, 0.8351),
-    (0.6152, 0.6590),
-    (0.8814, 0.3099),
-    (0.9613, 0.3912),
-    (1.0000, 0.3519),
-    (0.6542, 0.0000),
-    (0.6156, 0.0393),
-    (0.7018, 0.1278),
-    (0.3543, 0.3961),
-];
-
+/// 贴图图标：用户给的「退回」图标（左向箭头 + 圆环），按 0..1 归一化后填充绘制。
+/// 原先是一个实心多边形，这里保留同样的填充语义：路径本身就是闭合轮廓，不需要描边。
 fn draw_pin_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
     let left = cx - size / 2.0;
     let top = cy - size / 2.0;
+    let p = |x: f32, y: f32| (left + x * size, top + y * size);
     let mut path = PathBuilder::new();
-    for (i, (x, y)) in PIN_GLYPH.iter().enumerate() {
-        let point = (left + x * size, top + y * size);
-        if i == 0 {
-            path.move_to(point);
-        } else {
-            path.line_to(point);
-        }
-    }
+    path.move_to(p(0.2343, 0.3959));
+    path.cubic_to(p(0.2474, 0.4089), p(0.2474, 0.4301), p(0.2343, 0.4432));
+    path.cubic_to(p(0.2212, 0.4562), p(0.2001, 0.4562), p(0.1870, 0.4432));
+    path.line_to(p(0.0105, 0.2666));
+    path.cubic_to(p(-0.0026, 0.2536), p(-0.0026, 0.2324), p(0.0105, 0.2193));
+    path.line_to(p(0.1870, 0.0428));
+    path.cubic_to(p(0.2001, 0.0297), p(0.2212, 0.0297), p(0.2343, 0.0428));
+    path.cubic_to(p(0.2474, 0.0559), p(0.2474, 0.0770), p(0.2343, 0.0901));
+    path.line_to(p(0.1153, 0.2091));
+    path.line_to(p(0.6204, 0.2091));
+    path.cubic_to(p(0.8297, 0.2091), p(0.9993, 0.3788), p(0.9993, 0.5880));
+    path.cubic_to(p(0.9993, 0.7973), p(0.8297, 0.9670), p(0.6204, 0.9670));
+    path.line_to(p(0.1322, 0.9670));
+    path.cubic_to(p(0.1137, 0.9670), p(0.0988, 0.9520), p(0.0988, 0.9336));
+    path.cubic_to(p(0.0988, 0.9151), p(0.1137, 0.9001), p(0.1322, 0.9001));
+    path.line_to(p(0.6204, 0.9001));
+    path.cubic_to(p(0.7927, 0.9001), p(0.9324, 0.7604), p(0.9324, 0.5880));
+    path.cubic_to(p(0.9324, 0.4157), p(0.7927, 0.2760), p(0.6204, 0.2760));
+    path.line_to(p(0.1144, 0.2760));
+    path.line_to(p(0.2343, 0.3959));
     path.close();
     let mut fill = Paint::default();
     fill.set_anti_alias(true);
@@ -461,7 +455,7 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
     paint.set_style(PaintStyle::Stroke);
 
     match button {
-        ToolbarButton::Pin => draw_pin_glyph(canvas, cx, cy, 17.0, fg),
+        ToolbarButton::Pin => draw_pin_glyph(canvas, cx, cy, 18.0, fg),
         ToolbarButton::Drag => {
             // 四向箭头：暗示「拖走」
             canvas.draw_line((cx - 8.0, cy), (cx + 8.0, cy), &paint);
