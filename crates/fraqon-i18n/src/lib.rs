@@ -311,7 +311,23 @@ tr_rows! {
     "取消" => ["Cancel", "キャンセル", "취소", "Annuler", "Abbrechen", "Cancelar"],
     "拖出到其他应用" => ["Drag to another app", "他のアプリへドラッグ", "다른 앱으로 끌기", "Glisser vers une app", "In andere App ziehen", "Arrastrar a otra app"],
     "版本、许可与参考项目" => ["Version, license and credits", "バージョン・ライセンス・参考", "버전, 라이선스, 참고", "Version, licence et crédits", "Version, Lizenz und Credits", "Versión, licencia y créditos"],
+    "晾衣绳" => ["Shelf", "物干しロープ", "빨래줄", "Fil à linge", "Wäscheleine", "Tendedero"],
+    "挂在桌面顶部的那条绳" => ["The rope hanging across the top of your desktop", "デスクトップ上部に吊るしたロープ", "바탕화면 상단에 매단 줄", "Le fil tendu en haut du bureau", "Die Leine oben auf dem Schreibtisch", "El tendedero en la parte superior del escritorio"],
+    "放下晾衣绳" => ["Drop the shelf", "ロープを下ろす", "빨래줄 내리기", "Descendre le fil", "Leine herunterlassen", "Bajar el tendedero"],
+    "光标贴到菜单栏下沿时自动滑出" => ["Slides out when the pointer touches the menu bar edge", "メニューバー下端に触れると滑り出します", "메뉴 바 아래 가장자리에 닿으면 미끄러져 나옵니다", "Glisse quand le pointeur touche le bas de la barre de menus", "Fährt heraus, wenn der Zeiger die Menüleiste berührt", "Se desliza al tocar el borde de la barra de menús"],
+    "指针停在菜单栏时" => ["When the pointer rests at the menu bar", "ポインタがメニューバーにあるとき", "포인터가 메뉴 바에 있을 때", "Quand le pointeur est à la barre de menus", "Wenn der Zeiger an der Menüleiste steht", "Cuando el puntero está en la barra de menús"],
+    "只按快捷键" => ["Only via shortcut", "ショートカットのみ", "단축키로만", "Uniquement par raccourci", "Nur per Kurzbefehl", "Solo con atajo"],
+    "有新内容挂上时" => ["When something new arrives", "新しい内容が届いたとき", "새 내용이 올라올 때", "Quand du nouveau arrive", "Wenn Neues eintrifft", "Cuando llega algo nuevo"],
+    "截了新图或复制了新图片就放下绳" => ["Drop the rope after a new screenshot or copied image", "新しいスクリーンショットやコピー画像でロープを下ろします", "새 캡처나 복사한 이미지가 있으면 줄을 내립니다", "Descend le fil après une capture ou une image copiée", "Leine herunterlassen nach neuem Screenshot oder kopiertem Bild", "Bajar el tendedero tras una captura o imagen copiada"],
+    "绳上保留" => ["Keep on the rope", "ロープに残す数", "줄에 남길 개수", "Garder sur le fil", "Auf der Leine behalten", "Conservar en el tendedero"],
+    "只挂最近的这么多张，多了自动挤掉最老的" => ["Only the newest ones stay; older cards drop off", "新しいものだけを残し、古いものは外れます", "최신 것만 남고 오래된 것은 빠집니다", "Seules les plus récentes restent, les anciennes tombent", "Nur die neuesten bleiben, ältere fallen ab", "Solo quedan las más recientes; las viejas caen"],
+    "大小" => ["Size", "サイズ", "크기", "Taille", "Größe", "Tamaño"],
+    "卡片宽度，小 / 中 / 大三档" => ["Card width: small, medium, large", "カード幅：小・中・大", "카드 너비: 작게 / 중간 / 크게", "Largeur des cartes : petit, moyen, grand", "Kartenbreite: klein, mittel, groß", "Ancho de tarjeta: pequeño, mediano, grande"],
+    "小" => ["Small", "小", "작게", "Petit", "Klein", "Pequeño"],
+    "中" => ["Medium", "中", "중간", "Moyen", "Mittel", "Mediano"],
+    "大" => ["Large", "大", "크게", "Grand", "Groß", "Grande"],
 }
+
 
 /// 把一行中文文案换成当前语言的写法。简繁中文原样返回。
 pub fn tr(zh: &'static str) -> &'static str {

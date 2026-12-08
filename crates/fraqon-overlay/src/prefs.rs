@@ -51,11 +51,12 @@ pub enum PrefsTab {
     Annotate,
     Pin,
     Clipboard,
+    Shelf,
     About,
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 8] = [
+    pub const ALL: [PrefsTab; 9] = [
         PrefsTab::General,
         PrefsTab::Capture,
         PrefsTab::Effects,
@@ -63,6 +64,7 @@ impl PrefsTab {
         PrefsTab::Annotate,
         PrefsTab::Pin,
         PrefsTab::Clipboard,
+        PrefsTab::Shelf,
         PrefsTab::About,
     ];
 
@@ -76,6 +78,7 @@ impl PrefsTab {
             PrefsTab::Annotate => t(Key::TabAnnotate),
             PrefsTab::Pin => t(Key::TabPin),
             PrefsTab::Clipboard => t(Key::TabClipboard),
+            PrefsTab::Shelf => fraqon_i18n::tr("晾衣绳"),
             PrefsTab::About => t(Key::TabAbout),
         }
     }
@@ -90,6 +93,7 @@ impl PrefsTab {
             PrefsTab::Annotate => t(Key::TitleAnnotate),
             PrefsTab::Pin => t(Key::TitlePin),
             PrefsTab::Clipboard => t(Key::TitleClipboard),
+            PrefsTab::Shelf => fraqon_i18n::tr("晾衣绳"),
             PrefsTab::About => t(Key::TitleAbout),
         }
     }
@@ -104,6 +108,7 @@ impl PrefsTab {
             PrefsTab::Annotate => t(Key::HintAnnotate),
             PrefsTab::Pin => t(Key::HintPin),
             PrefsTab::Clipboard => t(Key::HintClipboard),
+            PrefsTab::Shelf => fraqon_i18n::tr("挂在桌面顶部的那条绳"),
             PrefsTab::About => t(Key::HintAbout),
         }
     }
@@ -172,6 +177,14 @@ pub enum PrefsItem {
     ClipImage,
     /// 打开「排除的应用」选择窗。
     ClipExclude,
+    /// 光标停在菜单栏下沿时自动放下晾衣绳（0 = 悬停，1 = 只按快捷键）。
+    ShelfEdge(usize),
+    /// 有新内容时自动放下晾衣绳。
+    ShelfOnNew,
+    /// 绳上保留几张。
+    ShelfKeep(usize),
+    /// 卡片大小。
+    ShelfSize(usize),
 }
 
 /// 行里控件的类型。
@@ -533,6 +546,32 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Action,
             },
         ],
+        PrefsTab::Shelf => vec![
+            RowSpec {
+                item: PrefsItem::ShelfEdge(0),
+                label: fraqon_i18n::tr("放下晾衣绳"),
+                hint: Some(fraqon_i18n::tr("光标贴到菜单栏下沿时自动滑出")),
+                kind: Select { count: 2 },
+            },
+            RowSpec {
+                item: PrefsItem::ShelfOnNew,
+                label: fraqon_i18n::tr("有新内容挂上时"),
+                hint: Some(fraqon_i18n::tr("截了新图或复制了新图片就放下绳")),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::ShelfKeep(0),
+                label: fraqon_i18n::tr("绳上保留"),
+                hint: Some(fraqon_i18n::tr("只挂最近的这么多张，多了自动挤掉最老的")),
+                kind: Select { count: 3 },
+            },
+            RowSpec {
+                item: PrefsItem::ShelfSize(0),
+                label: fraqon_i18n::tr("大小"),
+                hint: Some(fraqon_i18n::tr("卡片宽度，小 / 中 / 大三档")),
+                kind: Select { count: 3 },
+            },
+        ],
         PrefsTab::About => vec![
             RowSpec {
                 item: PrefsItem::LinkSnipLite,
@@ -860,6 +899,9 @@ pub fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
         PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
         PrefsItem::Delay(_) => PrefsItem::Delay(index),
         PrefsItem::PresetSize(_) => PrefsItem::PresetSize(index),
+        PrefsItem::ShelfEdge(_) => PrefsItem::ShelfEdge(index),
+        PrefsItem::ShelfKeep(_) => PrefsItem::ShelfKeep(index),
+        PrefsItem::ShelfSize(_) => PrefsItem::ShelfSize(index),
         other => other,
     }
 }
@@ -1350,6 +1392,17 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
                 .position(|d| *d == settings.capture_delay),
         ),
         PrefsItem::PresetSize(_) => pick(Some(usize::from(settings.preset_size))),
+        PrefsItem::ShelfEdge(_) => pick(Some(usize::from(!settings.shelf_edge))),
+        PrefsItem::ShelfKeep(_) => pick(match settings.shelf_keep {
+            12 => Some(1),
+            16 => Some(2),
+            _ => Some(0),
+        }),
+        PrefsItem::ShelfSize(_) => pick(
+            fraqon_config::ShelfSize::ALL
+                .iter()
+                .position(|s| *s == settings.shelf_size),
+        ),
         _ => 0,
     }
 }
@@ -1393,6 +1446,19 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
         PrefsItem::ShadowColor(_) => ShadowColor::ALL
             .iter()
             .map(|c| fraqon_i18n::tr(c.label()))
+            .collect(),
+        PrefsItem::ShelfEdge(_) => vec![
+            fraqon_i18n::tr("指针停在菜单栏时"),
+            fraqon_i18n::tr("只按快捷键"),
+        ],
+        PrefsItem::ShelfKeep(_) => vec!["8", "12", "16"],
+        PrefsItem::ShelfSize(_) => fraqon_config::ShelfSize::ALL
+            .iter()
+            .map(|size| match size {
+                fraqon_config::ShelfSize::Small => fraqon_i18n::tr("小"),
+                fraqon_config::ShelfSize::Medium => fraqon_i18n::tr("中"),
+                fraqon_config::ShelfSize::Large => fraqon_i18n::tr("大"),
+            })
             .collect(),
         PrefsItem::Delay(_) => fraqon_config::CAPTURE_DELAYS
             .iter()

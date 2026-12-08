@@ -39,6 +39,8 @@ pub struct Scene<'a> {
     pub hint: &'a str,
     /// 悬停时为 `Some(秒数)`：绳子按这个相位轻轻摆动，像有风。
     pub wind: Option<f32>,
+    /// 卡片宽度（逻辑点），跟着偏好里的「小 / 中 / 大」走。
+    pub card: f32,
 }
 
 /// 一张卡片落成的几何：中心、尺寸、倾角（度）和相框矩形。
@@ -70,7 +72,7 @@ fn tilt(index: usize) -> f32 {
     ANGLES[index % ANGLES.len()]
 }
 
-pub fn layout(lw: f32, lh: f32, count: usize) -> Layout {
+pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
     if count == 0 {
         return Layout {
             cards: Vec::new(),
@@ -80,7 +82,8 @@ pub fn layout(lw: f32, lh: f32, count: usize) -> Layout {
     // 卡片聚在中间，间距固定；张数多就把卡片压窄一点，但不下探到 96 以下。
     let gap = 44.0;
     let usable = (lw - MARGIN * 2.0).max(1.0);
-    let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32).clamp(96.0, CARD_W);
+    let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32)
+        .clamp(84.0, card_w.max(84.0));
     let total = cw * count as f32 + gap * (count as f32 - 1.0);
     let left = (lw - total) / 2.0;
     let ch = cw * (CARD_H / CARD_W);
@@ -218,7 +221,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     line.set_stroke_width(1.6);
     draw(canvas, &line);
 
-    let layout = layout(lw, lh, scene.items.len());
+    let layout = layout(lw, lh, scene.items.len(), scene.card);
 
     if scene.items.is_empty() {
         let mut paint = Paint::default();
@@ -389,7 +392,7 @@ mod tests {
 
     #[test]
     fn cards_fit_inside_the_strip() {
-        let layout = layout(980.0, 300.0, 5);
+        let layout = layout(980.0, 300.0, 5, CARD_W);
         assert_eq!(layout.cards.len(), 5);
         for card in &layout.cards {
             assert!(card.rect.left() >= 0.0);
@@ -399,13 +402,13 @@ mod tests {
 
     #[test]
     fn empty_strip_has_no_cards() {
-        let layout = layout(980.0, 300.0, 0);
+        let layout = layout(980.0, 300.0, 0, CARD_W);
         assert!(layout.cards.is_empty());
     }
 
     #[test]
     fn hit_finds_the_card_under_the_pointer() {
-        let layout = layout(980.0, 300.0, 4);
+        let layout = layout(980.0, 300.0, 4, CARD_W);
         let card = layout.cards[1];
         assert_eq!(hit(&layout, card.center.0, card.center.1), Some(1));
         assert_eq!(hit(&layout, 0.0, 0.0), None);

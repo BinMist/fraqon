@@ -124,8 +124,12 @@ pub(crate) struct Panel {
     modifiers: ModifiersState,
     /// 晾衣绳的动画时钟（Panel 打开那一刻）。
     opened: std::time::Instant,
+    /// 晾衣绳卡片宽度（偏好「小 / 中 / 大」）。
+    shelf_card: f32,
     /// 光标是否还停在晾衣绳这块区域里（非 key 窗口收不到移动事件，靠主线程轮询喂）。
     shelf_in: bool,
+    /// 光标蹭进过绳的窗口没有：没进过就不认「移出」，否则自动放下后会瞬间收起。
+    shelf_armed: bool,
 }
 
 impl Panel {
@@ -158,14 +162,17 @@ impl Panel {
         event_loop: &ActiveEventLoop,
         items: Vec<(Image, String, usize, Vec<u8>, bool)>,
         width: f64,
+        height: f64,
+        card: f32,
     ) -> Option<Self> {
         let mut panel = Self::new_bare(
             event_loop,
             &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ShelfTitle)),
             width,
-            SHELF_H,
+            height,
             Kind::Shelf,
         )?;
+        panel.shelf_card = card;
         // 缩略图已经是解码好的小图，直接用，不重新解原图。
         panel.images = items.iter().map(|(image, ..)| image.clone()).collect();
         panel.labels = items.iter().map(|(_, label, ..)| label.clone()).collect();
@@ -328,6 +335,8 @@ impl Panel {
             hover_record: None,
             opened: std::time::Instant::now(),
             shelf_in: false,
+            shelf_armed: false,
+            shelf_card: 150.0,
             modifiers: ModifiersState::empty(),
         })
     }
@@ -528,6 +537,7 @@ impl Panel {
                     wind: self
                         .shelf_in
                         .then(|| self.opened.elapsed().as_secs_f32()),
+                    card: self.shelf_card,
                 };
                 let buffer = self.presenter.buffer_mut();
                 // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
@@ -773,11 +783,19 @@ impl Panel {
         // 传进来的是主屏坐标（y 从屏幕顶端往下），窗口从菜单栏下面开始，先换成窗内坐标。
         let y = y - top_inset() as f32;
         if y > self.lh() + 8.0 {
+            let was_armed = self.shelf_armed;
+            self.shelf_armed = false;
             self.shelf_in = false;
             self.hover = None;
-            return true;
+            return was_armed;
         }
-        let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
+        self.shelf_armed = true;
+        let layout = fraqon_overlay::shelfview::layout(
+            self.lw(),
+            self.lh(),
+            self.images.len(),
+            self.shelf_card,
+        );
         // 光标在菜单栏那一条（窗内 y<0）时不算悬停任何一张。
         let hover = if y >= 0.0 {
             fraqon_overlay::shelfview::hit(&layout, x, y)
@@ -869,7 +887,12 @@ impl Panel {
                 self.hover = fraqon_overlay::applist::hit(&layout, x, y);
             }
             Kind::Shelf => {
-                let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
+                let layout = fraqon_overlay::shelfview::layout(
+            self.lw(),
+            self.lh(),
+            self.images.len(),
+            self.shelf_card,
+        );
                 self.hover = fraqon_overlay::shelfview::hit(&layout, x, y);
             }
             Kind::Clipboard => {
@@ -926,7 +949,12 @@ impl Panel {
                 }
             }
             Kind::Shelf => {
-                let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
+                let layout = fraqon_overlay::shelfview::layout(
+            self.lw(),
+            self.lh(),
+            self.images.len(),
+            self.shelf_card,
+        );
                 if let Some(index) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
                     return Action::ShelfRemove(index);
                 }

@@ -61,6 +61,7 @@ fn main() {
                 hover,
                 theme,
                 scale,
+                card: 150.0,
                 wind: if hover.is_some() {
                     std::env::var("FQ_WIND").ok().and_then(|v| v.parse().ok())
                 } else {
@@ -79,7 +80,7 @@ fn main() {
     }
     // 空状态
     let mut buf = vec![0u8; w * h * 4];
-    let scene = Scene { items: &[], hover: None, theme: Theme::DARK, scale, wind: None, hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look" };
+    let scene = Scene { items: &[], hover: None, theme: Theme::DARK, scale, card: 150.0, wind: None, hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look" };
     shelfview::render(&mut buf, w, h, scale, &scene);
     save("empty", &buf, w, h);
 }

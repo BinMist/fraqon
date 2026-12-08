@@ -1272,3 +1272,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - i18n：`TrayShelf` / `ShelfTitle` / `ShelfEmpty` / `ShelfHint` 八语言。
 - 验证：`cargo test -p fraqon-overlay` 全绿；`shelf_probe` 明暗两套出图；真机 `⌥A` 打开后整屏截图确认绳 / 相框 / 夹子 / 标签都正确上屏，桌面从透明区域透出。
 - 待补：卡片点击、⌥ 拖出、空格预览、Esc 关闭的人工点验（合成事件送不到非 key 窗口）；悬停动画的真机手感同样需人工确认（离屏探针已验证 wind=0 与 wind=0.9 两帧存在位移）。
+- 设置页签（参照 Tendedero 托盘菜单）：偏好窗新增第 9 个页签「晾衣绳」（排在剪贴板与关于之间），四行——
+  - 放下晾衣绳（`ShelfEdge`）：下拉「指针停在菜单栏时」/「只按快捷键」，关掉时菜单栏热区不再自动唤出，只剩 `⌥A`；
+  - 有新内容挂上时（`ShelfOnNew`）：开关，接在 `History::poll` 成功分支上，新条目是图片且没有别的窗口开着时才放下（`shelf_armed` 门槛保证自动放下后不会因为光标在别处而瞬间收起）；
+  - 绳上保留（`ShelfKeep`）：下拉 8 / 12 / 16 张，`shelf()` 按它 `take()` 图片条目；
+  - 大小（`ShelfSize`）：下拉 小 / 中 / 大，对上卡片宽 118 / 150 / 186 与窗口高 232 / 268 / 312；改档位时若绳正在显示会先收起，下次唤出按新尺寸重建。
+- 配置：`Settings` 新增 `shelf_edge=true / shelf_on_new=false / shelf_keep=8 / shelf_size=Medium`，旧配置文件靠 `#[serde(default)]` 补齐。
+- i18n：新增 15 条中文串补英 / 日 / 韩 / 法 / 德 / 西六语（`tr()` 的 ROWS 表）。
+- 验证：`cargo test -p fraqon-overlay` 46 条全绿；`FRAQON_AUTOPREFS=7` 直开晾衣绳页签截图确认排版与四行控件；手改 `shelf_size=Large` 真机唤出，卡明显变宽、窗口变高、菜单栏依旧完整；复制一张图片后绳自动放下且不再立刻收起。

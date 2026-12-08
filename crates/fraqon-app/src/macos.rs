@@ -1881,7 +1881,7 @@ impl App {
             panel.redraw();
             return;
         }
-        const SHOWN: usize = 8;
+        let shown = usize::from(self.settings.shelf_keep.max(1));
         let items: Vec<(skia_safe::Image, String, usize, Vec<u8>, bool)> = self
             .history
             .entries
@@ -1899,13 +1899,16 @@ impl App {
                 );
                 Some((thumb, label, index, entry.bytes.clone(), entry.png))
             })
-            .take(SHOWN)
+            .take(shown)
             .collect();
         if items.is_empty() {
             tracing::info!("晾衣绳：还没有截图");
         }
         let width = crate::panels::screen_width();
-        let Some(panel) = crate::panels::Panel::new_shelf(event_loop, items, width) else {
+        let size = self.settings.shelf_size;
+        let Some(panel) =
+            crate::panels::Panel::new_shelf(event_loop, items, width, size.height(), size.card_width())
+        else {
             tracing::error!("晾衣绳建不出来");
             return;
         };
@@ -2719,9 +2722,23 @@ impl ApplicationHandler<AppEvent> for App {
         // 剪贴板轮询：0.8 秒一次整数比较，比任何监听都便宜。
         if now >= self.clip_next {
             self.clip_next = now + std::time::Duration::from_millis(800);
-            if let Some(_index) = self.history.poll(&self.settings) {
+            if let Some(index) = self.history.poll(&self.settings) {
                 tracing::info!("剪贴板记下一条（共 {} 条）", self.history.entries.len());
                 self.refresh_clip_panel();
+                // 「有新内容挂上时」：新来的是图片就把绳放下来，别的类型不理。
+                let fresh_image = self
+                    .history
+                    .entries
+                    .get(index)
+                    .is_some_and(|entry| entry.kind == crate::history::Kind::Image);
+                if fresh_image
+                    && self.settings.shelf_on_new
+                    && self.panel.is_none()
+                    && self.window.is_none()
+                    && self.menu.is_none()
+                {
+                    self.shelf(event_loop);
+                }
             }
         }
         // 系统截图目录：1.5 秒扫一遍，捡新落盘的图。
@@ -2738,7 +2755,8 @@ impl ApplicationHandler<AppEvent> for App {
                     Some(_) => {}
                     None => {}
                 }
-            } else if self.panel.is_none()
+            } else if self.settings.shelf_edge
+                && self.panel.is_none()
                 && self.window.is_none()
                 && self.menu.is_none()
                 && self.prefs.is_none()
@@ -3379,6 +3397,24 @@ impl App {
             I::AutoCollect => {
                 self.settings.auto_collect = !self.settings.auto_collect;
                 self.sync_collector();
+            }
+            I::ShelfEdge(index) => self.settings.shelf_edge = index == 0,
+            I::ShelfOnNew => self.settings.shelf_on_new = !self.settings.shelf_on_new,
+            I::ShelfKeep(index) => {
+                self.settings.shelf_keep = match index {
+                    1 => 12,
+                    2 => 16,
+                    _ => 8,
+                };
+            }
+            I::ShelfSize(index) => {
+                if let Some(size) = fraqon_config::ShelfSize::ALL.get(index) {
+                    self.settings.shelf_size = *size;
+                }
+                // 已经挂在屏上的绳按新尺寸重建，不然得关掉再开才看得到效果。
+                if self.panel.as_ref().is_some_and(|panel| panel.is_shelf()) {
+                    self.close_panel();
+                }
             }
             I::ClipText => self.settings.clip_text = !self.settings.clip_text,
             I::ClipImage => self.settings.clip_image = !self.settings.clip_image,

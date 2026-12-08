@@ -615,6 +615,39 @@ impl ExcludedApp {
 
 /// 全部偏好。字段都带 `#[serde(default)]`，所以旧版本配置里缺的键会取默认值，
 /// 不会因为「多了一个字段」就整份读不出来。
+/// 晾衣绳上的卡片大小。参考 Tendedero 的「小 / 中 / 大」三档。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShelfSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl ShelfSize {
+    pub const ALL: [ShelfSize; 3] = [ShelfSize::Small, ShelfSize::Medium, ShelfSize::Large];
+
+    /// 卡片宽度（逻辑点）。
+    pub fn card_width(self) -> f32 {
+        match self {
+            ShelfSize::Small => 118.0,
+            ShelfSize::Medium => 150.0,
+            ShelfSize::Large => 186.0,
+        }
+    }
+
+    /// 整个晾衣绳窗口的高度：卡片越高，绳下面的余地要跟着长。
+    pub fn height(self) -> f64 {
+        match self {
+            ShelfSize::Small => 232.0,
+            ShelfSize::Medium => 268.0,
+            ShelfSize::Large => 312.0,
+        }
+    }
+}
+
+/// 全部偏好。字段都带 `#[serde(default)]`，所以旧版本配置里缺的键会取默认值，
+/// 不会因为「多了一个字段」就整份读不出来。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -693,6 +726,14 @@ pub struct Settings {
     /// 七个绘图工具的键位，按工具栏顺序（矩形/箭头/文字/椭圆/画笔/荧光笔/马赛克），
     /// 每个字符是一个数字键。用字符串而不是定长数组：JSON 里好读、也好手改。
     pub tool_keys: String,
+    /// 光标停在菜单栏下沿时自动放下晾衣绳。
+    pub shelf_edge: bool,
+    /// 有新截图 / 新复制图片时自动把绳放下来。
+    pub shelf_on_new: bool,
+    /// 绳上最多挂几张（8 / 12 / 16）。
+    pub shelf_keep: u8,
+    /// 卡片大小。
+    pub shelf_size: ShelfSize,
 }
 
 impl Default for Settings {
@@ -736,6 +777,10 @@ impl Default for Settings {
             pin_alpha: 100,
             last_region: None,
             tool_keys: DEFAULT_TOOL_KEYS.to_owned(),
+            shelf_edge: true,
+            shelf_on_new: false,
+            shelf_keep: 8,
+            shelf_size: ShelfSize::Medium,
         }
     }
 }
