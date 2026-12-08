@@ -130,6 +130,12 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
             section: true,
         },
         Entry {
+            label: "录屏（选区）".into(),
+            hint: hint(HotkeySlot::RecordArea),
+            id: "recordarea",
+            section: false,
+        },
+        Entry {
             label: "开始 / 停止 录音".into(),
             hint: hint(HotkeySlot::Audio),
             id: "audio",

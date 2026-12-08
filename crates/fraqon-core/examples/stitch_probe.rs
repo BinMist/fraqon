@@ -1,5 +1,5 @@
 //! 用真机 dump 的帧回放拼接，确认合并结果（只在排障时用）。
-use fraqon_core::scroll::{Merge, Stitcher};
+use fraqon_core::scroll::Stitcher;
 
 fn main() {
     let w: usize = std::env::args().nth(1).unwrap().parse().unwrap();

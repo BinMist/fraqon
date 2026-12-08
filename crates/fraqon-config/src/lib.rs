@@ -233,12 +233,14 @@ pub enum HotkeySlot {
     Ocr,
     Translate,
     Record,
+    /// 框一块区域录屏。
+    RecordArea,
     Audio,
     PinLib,
 }
 
 impl HotkeySlot {
-    pub const ALL: [HotkeySlot; 15] = [
+    pub const ALL: [HotkeySlot; 16] = [
         HotkeySlot::Area,
         HotkeySlot::Window,
         HotkeySlot::Preset,
@@ -252,6 +254,7 @@ impl HotkeySlot {
         HotkeySlot::Ocr,
         HotkeySlot::Translate,
         HotkeySlot::Record,
+        HotkeySlot::RecordArea,
         HotkeySlot::Audio,
         HotkeySlot::PinLib,
     ];
@@ -271,6 +274,7 @@ impl HotkeySlot {
             HotkeySlot::Ocr => "截图 OCR",
             HotkeySlot::Translate => "截图翻译",
             HotkeySlot::Record => "开始 / 停止录屏",
+            HotkeySlot::RecordArea => "框选区域录屏",
             HotkeySlot::Audio => "开始 / 停止录音",
             HotkeySlot::PinLib => "打开贴图库",
         }
@@ -300,8 +304,9 @@ impl HotkeySlot {
             HotkeySlot::Ocr => 11,
             HotkeySlot::Translate => 12,
             HotkeySlot::Record => 13,
-            HotkeySlot::Audio => 14,
-            HotkeySlot::PinLib => 15,
+            HotkeySlot::RecordArea => 14,
+            HotkeySlot::Audio => 15,
+            HotkeySlot::PinLib => 16,
         }
     }
 
@@ -320,6 +325,7 @@ impl HotkeySlot {
             HotkeySlot::Ocr => &keys.ocr,
             HotkeySlot::Translate => &keys.translate,
             HotkeySlot::Record => &keys.record,
+            HotkeySlot::RecordArea => &keys.record_area,
             HotkeySlot::Audio => &keys.audio,
             HotkeySlot::PinLib => &keys.pin_lib,
         }
@@ -340,6 +346,7 @@ impl HotkeySlot {
             HotkeySlot::Ocr => keys.ocr = combo,
             HotkeySlot::Translate => keys.translate = combo,
             HotkeySlot::Record => keys.record = combo,
+            HotkeySlot::RecordArea => keys.record_area = combo,
             HotkeySlot::Audio => keys.audio = combo,
             HotkeySlot::PinLib => keys.pin_lib = combo,
         }
@@ -363,6 +370,7 @@ pub struct Hotkeys {
     pub ocr: KeyCombo,
     pub translate: KeyCombo,
     pub record: KeyCombo,
+    pub record_area: KeyCombo,
     pub audio: KeyCombo,
     pub pin_lib: KeyCombo,
 }
@@ -411,6 +419,7 @@ impl Default for Hotkeys {
             ocr: KeyCombo::new("Alt+O"),
             translate: KeyCombo::new("Alt+T"),
             record: KeyCombo::new("Alt+W"),
+            record_area: KeyCombo::new("Alt+Shift+W"),
             audio: KeyCombo::new("Alt+E"),
             pin_lib: KeyCombo::new("Alt+F"),
         }
@@ -469,6 +478,8 @@ pub struct Settings {
     pub crosshair: bool,
     /// 抓帧时把鼠标指针一起截进画面（SCK 的 `showsCursor`）。
     pub capture_cursor: bool,
+    /// 录屏时用系统默认输入设备收录麦克风（`screencapture -g`）。
+    pub record_mic: bool,
     /// 按下截图键后等几秒再抓帧，给用户时间摆出要截的画面。0 = 立即。
     /// 取值只认 `CAPTURE_DELAYS` 里的档位。
     pub capture_delay: u8,
@@ -520,6 +531,7 @@ impl Default for Settings {
             magnifier: true,
             crosshair: true,
             capture_cursor: false,
+            record_mic: false,
             capture_delay: 0,
             preset_size: 0,
             sound: true,
@@ -867,10 +879,15 @@ mod tests {
 
     #[test]
     fn tiny_last_region_is_dropped() {
-        let mut settings = Settings::default();
-        settings.last_region = Some([10, 20, 0, 300]);
+        let settings = Settings {
+            last_region: Some([10, 20, 0, 300]),
+            ..Settings::default()
+        };
         assert_eq!(settings.clone().sanitized().last_region, None);
-        settings.last_region = Some([10, 20, 400, 300]);
+        let settings = Settings {
+            last_region: Some([10, 20, 400, 300]),
+            ..Settings::default()
+        };
         assert_eq!(
             settings.clone().sanitized().last_region,
             Some([10, 20, 400, 300])
@@ -900,10 +917,12 @@ mod tests {
 
     #[test]
     fn letter_keys_need_a_modifier_and_duplicates_fall_back() {
-        let mut keys = Hotkeys::default();
-        keys.area = KeyCombo::new("A");
-        keys.window = KeyCombo::new("F1");
-        let keys = keys.sanitized();
+        let keys = Hotkeys {
+            area: KeyCombo::new("A"),
+            window: KeyCombo::new("F1"),
+            ..Hotkeys::default()
+        }
+        .sanitized();
         assert_eq!(keys.area.label(), "F1", "纯字母要回落到默认");
         assert_eq!(keys.window.label(), "F2", "和别的动作撞了要回落");
     }

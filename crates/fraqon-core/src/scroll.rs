@@ -204,7 +204,7 @@ mod tests {
             let global = top_row + y;
             // 每行一个稳定的颜色；再叠一条 8 行周期的小格，避免纯色行骗过比较。
             let base = (global % 97) as u8 * 2;
-            let stripe = if (global / 8) % 2 == 0 { 40 } else { 0 };
+            let stripe = if (global / 8).is_multiple_of(2) { 40 } else { 0 };
             for x in 0..width {
                 let i = (y * width + x) * 4;
                 rgba[i] = base.wrapping_add(stripe);

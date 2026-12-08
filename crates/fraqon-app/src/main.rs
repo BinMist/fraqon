@@ -12,6 +12,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod menu;
 mod output;
+mod panels;
 mod pins;
 #[cfg(target_os = "macos")]
 mod prefs;

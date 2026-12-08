@@ -115,6 +115,8 @@ pub enum PrefsItem {
     Magnifier,
     Crosshair,
     CaptureCursor,
+    /// 录屏时收麦克风。
+    RecordMic,
     /// 延时装截：参数是 `fraqon_config::CAPTURE_DELAYS` 的下标。
     Delay(usize),
     /// 预设区域尺寸：参数是 `fraqon_config::PRESET_SIZES` 的下标。
@@ -257,6 +259,12 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::CaptureCursor,
                 label: "截取鼠标指针",
                 hint: Some("把指针一起截进画面，讲操作步骤时有用"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::RecordMic,
+                label: "录屏收录麦克风",
+                hint: Some("用系统默认输入设备录声音；内录要等 SCK 音频那一版"),
                 kind: Toggle,
             },
             RowSpec {
@@ -1095,6 +1103,7 @@ fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
         PrefsItem::Magnifier => settings.magnifier,
         PrefsItem::Crosshair => settings.crosshair,
         PrefsItem::CaptureCursor => settings.capture_cursor,
+        PrefsItem::RecordMic => settings.record_mic,
         PrefsItem::Sound => settings.sound,
         PrefsItem::Shadow => settings.shadow,
         PrefsItem::AutoSave => settings.auto_save,

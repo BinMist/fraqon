@@ -63,6 +63,8 @@ pub(crate) enum MenuAction {
     Translate,
     /// ⌥W：开始 / 停止录屏。
     Record,
+    /// ⌃⌥⇧W：框一块区域录屏。
+    RecordArea,
     /// ⌥E：开始 / 停止录音。
     Audio,
     /// ⌥F：把贴图库（所有贴图）提到前面。
@@ -106,6 +108,8 @@ pub(crate) enum AppEvent {
     OpenPrefs(PrefsTab),
     /// 长图拼好了。
     LongDone(Result<Frame, String>),
+    /// OCR / 翻译出的文字，回主线程开结果窗。
+    TextResult { title: &'static str, body: String },
     /// 自动化钩子：事件循环起来后回报托盘图标的真实矩形（起跑时 `rect()` 还是 0）。
     ProbeTray,
 }
@@ -213,6 +217,8 @@ pub(crate) enum CaptureMode {
     Long,
     /// 点窗口累积选区，回车拼成一张。
     Multi,
+    /// 框完选区直接开录，不截图。
+    RecordArea,
 }
 
 struct App {
@@ -267,6 +273,8 @@ struct App {
     system_dark: bool,
     /// 偏好设置窗口。同一时刻最多一个，重复打开就提到前面。
     prefs: Option<crate::prefs::PrefsWindow>,
+    /// 贴图库 / 文字结果窗。同一时刻最多一个。
+    panel: Option<crate::panels::Panel>,
     /// 这次会话的成品要不要二次加工（壳 / OCR / 翻译）。
     post: PostProcess,
     /// 正在进行的录屏进程（`screencapture -v`）；None 表示没在录。
@@ -323,6 +331,7 @@ impl App {
             settings: Settings::default(),
             system_dark: false,
             prefs: None,
+            panel: None,
             post: PostProcess::None,
             recorder: None,
             audio: None,
@@ -376,8 +385,9 @@ impl App {
                     11 => AppEvent::Menu(MenuAction::Ocr),
                     12 => AppEvent::Menu(MenuAction::Translate),
                     13 => AppEvent::Menu(MenuAction::Record),
-                    14 => AppEvent::Menu(MenuAction::Audio),
-                    15 => AppEvent::Menu(MenuAction::PinLib),
+                    14 => AppEvent::Menu(MenuAction::RecordArea),
+                    15 => AppEvent::Menu(MenuAction::Audio),
+                    16 => AppEvent::Menu(MenuAction::PinLib),
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
@@ -740,13 +750,12 @@ impl App {
                 // （万一窗口还没上屏——比如帧比建窗还快——才补一次 order front，
                 // 同样先把画面画进图层再显示，免得露出窗口自带的黑底。）
                 self.paint();
-                if let Some(window) = self.window.as_ref() {
-                    if !window.is_visible().unwrap_or(false) {
+                if let Some(window) = self.window.as_ref()
+                    && !window.is_visible().unwrap_or(false) {
                         window.set_visible(true);
                         focus_overlay(window);
                         tracing::info!("窗口上屏 visible={:?}", window.is_visible());
                     }
-                }
                 if self.settings.sound {
                     crate::output::play_capture_sound();
                 }
@@ -754,7 +763,11 @@ impl App {
                     CaptureMode::WindowUnderCursor => self.window_under_cursor(),
                     CaptureMode::Preset => Some(self.preset_rect()),
                     CaptureMode::LastRegion => self.last_region_rect(),
-                    CaptureMode::Long | CaptureMode::Multi | CaptureMode::Area | CaptureMode::Full => None,
+                    CaptureMode::Long
+                    | CaptureMode::Multi
+                    | CaptureMode::Area
+                    | CaptureMode::Full
+                    | CaptureMode::RecordArea => None,
                 };
                 if let Some(rect) = auto {
                     tracing::info!(
@@ -1423,6 +1436,12 @@ impl App {
     /// OCR / 翻译：把成品编码成 PNG，丢给 Swift 小工具取字，再把文本塞进剪贴板。
     fn finish_text(&mut self, frame: Frame, post: PostProcess) {
         let settings = self.settings.clone();
+        let proxy = self.proxy.clone();
+        let title = if post == PostProcess::Translate {
+            "Fraqon 翻译"
+        } else {
+            "Fraqon OCR 识别"
+        };
         let path = std::env::temp_dir().join(format!("fraqon-text-{}.png", std::process::id()));
         let Ok(bytes) = crate::output::encode(&frame, SaveFormat::Png, settings.quality) else {
             tracing::error!("OCR 前编码 PNG 失败");
@@ -1461,10 +1480,11 @@ impl App {
             match copy_text(&body) {
                 Ok(()) => {
                     tracing::info!("已复制 {} 字到剪贴板", body.chars().count());
-                    notify("Fraqon", &format!("已识别 {} 字，已复制", body.chars().count()));
                 }
                 Err(err) => tracing::error!("写剪贴板失败：{err}"),
             }
+            // 除了剪贴板，再开一个结果窗——长文本只看通知没法核对。
+            let _ = proxy.send_event(AppEvent::TextResult { title, body });
             let _ = std::fs::remove_file(&path);
         });
         self.end_capture();
@@ -1472,7 +1492,8 @@ impl App {
 
     /// 录屏开 / 关。用系统的 `screencapture -v`：拿到的是标准 .mov，
     /// 停的时候给它 SIGINT，它自己会把文件收尾。
-    fn toggle_recording(&mut self) {
+    /// 录屏开 / 关。`region` 是全局逻辑点 `(x, y, w, h)`；`None` 录整屏。
+    fn toggle_recording(&mut self, region: Option<(f64, f64, f64, f64)>) {
         if let Some(mut child) = self.recorder.take() {
             // 必须 SIGINT：screencapture 收到 SIGKILL 就来不及收尾，mov 会坏。
             let _ = std::process::Command::new("kill")
@@ -1490,14 +1511,38 @@ impl App {
             return;
         }
         let path = dir.join(format!("fraqon-{}.mov", stamp()));
-        match std::process::Command::new("screencapture")
-            .arg("-v")
-            .arg(&path)
-            .spawn()
-        {
+        let mut command = std::process::Command::new("screencapture");
+        command.arg("-v");
+        if let Some((x, y, w, h)) = region {
+            // `-R` 要的是「左上角 + 宽高」，都是逻辑点；负数起点也合法（副屏在主屏左边）。
+            command.arg(format!(
+                "-R{},{},{},{}",
+                x.round() as i64,
+                y.round() as i64,
+                w.round().max(1.0) as i64,
+                h.round().max(1.0) as i64
+            ));
+        }
+        if self.settings.record_mic {
+            // `-g` 只收麦克风；系统内录 screencapture 给不了，得等 SCK 音频流那一版。
+            command.arg("-g");
+        }
+        command.arg(&path);
+        match command.spawn() {
             Ok(child) => {
-                tracing::info!("录屏开始：{}", path.display());
-                notify("Fraqon", "开始录屏，再按一次停止");
+                tracing::info!(
+                    "录屏开始：{}（{}）",
+                    path.display(),
+                    if region.is_some() { "选区" } else { "整屏" }
+                );
+                notify(
+                    "Fraqon",
+                    if self.settings.record_mic {
+                        "开始录屏（含麦克风），再按一次停止"
+                    } else {
+                        "开始录屏，再按一次停止"
+                    },
+                );
                 self.recorder = Some(child);
             }
             Err(err) => tracing::error!("启动录屏失败：{err}"),
@@ -1539,19 +1584,113 @@ impl App {
         }
     }
 
-    /// 贴图库：把所有贴图重新显示并提到最前（真正的网格库下一批再做）。
-    fn pin_library(&mut self) {
-        if self.pins.is_empty() {
-            notify("Fraqon", "贴图库是空的");
+    /// 贴图库：把所有贴图排成缩略网格，点一张就把它提到最前。
+    fn pin_library(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(panel) = self.panel.as_ref() {
+            panel.window.focus_window();
+            panel.redraw();
             return;
         }
-        for pin in &self.pins {
-            pin.window.set_visible(true);
-            pin.window.focus_window();
-            pin.window.request_redraw();
+        let items: Vec<(&Frame, String)> = self
+            .pins
+            .iter()
+            .map(|pin| (pin.frame(), label_of(pin.frame())))
+            .collect();
+        // 先升成 Regular 再建窗，否则窗口建出来时还是 Accessory，拿不到键盘焦点。
+        crate::prefs::set_activation_policy(true);
+        let Some(panel) = crate::panels::Panel::new_library(event_loop, items) else {
+            tracing::error!("贴图库窗口建不出来");
+            return;
+        };
+        self.panel = Some(panel);
+        tracing::info!("贴图库：{} 张贴图", self.pins.len());
+    }
+
+    /// 面板窗口的拖放、滚动、点击、按键，最后按返回的动作落到 App 状态上。
+    fn panel_event(&mut self, event: WindowEvent) {
+        let theme = self.theme();
+        let redraw = matches!(event, WindowEvent::RedrawRequested);
+        let Some(panel) = self.panel.as_mut() else {
+            return;
+        };
+        let action = panel.event(&event);
+        if redraw {
+            panel.render(theme);
         }
-        self.pins_hidden = false;
-        tracing::info!("贴图库：{} 张贴图已提到前面", self.pins.len());
+        match action {
+            crate::panels::Action::None => {}
+            crate::panels::Action::Close => self.close_panel(),
+            crate::panels::Action::Raise(index) => {
+                self.close_panel();
+                if let Some(pin) = self.pins.get(index) {
+                    pin.window.set_visible(true);
+                    pin.window.focus_window();
+                    pin.window.request_redraw();
+                }
+                self.pins_hidden = false;
+            }
+            crate::panels::Action::Copy(index) => {
+                let Some(pin) = self.pins.get(index) else {
+                    return;
+                };
+                match crate::output::write_tiff(pin.frame()) {
+                    Ok(()) => tracing::info!("贴图 #{} 已复制", index + 1),
+                    Err(err) => tracing::warn!("贴图复制失败：{err}"),
+                }
+            }
+            crate::panels::Action::Delete(index) => {
+                if index < self.pins.len() {
+                    self.pins.remove(index);
+                    tracing::info!("贴图库删掉一张，剩 {} 张", self.pins.len());
+                }
+                {
+                    let items: Vec<(&Frame, String)> = self
+                        .pins
+                        .iter()
+                        .map(|pin| (pin.frame(), label_of(pin.frame())))
+                        .collect();
+                    if let Some(panel) = self.panel.as_mut() {
+                        panel.set_items(items);
+                    }
+                }
+                let theme = self.theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            crate::panels::Action::CopyText => {
+                let body = self
+                    .panel
+                    .as_ref()
+                    .and_then(crate::panels::Panel::body)
+                    .map(str::to_owned);
+                if let Some(body) = body {
+                    match copy_text(&body) {
+                        Ok(()) => notify("Fraqon", "已复制全部文字"),
+                        Err(err) => tracing::error!("复制失败：{err}"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn close_panel(&mut self) {
+        self.panel = None;
+        // 偏好窗还在的话保持 Regular，别把它的红绿灯变灰。
+        if self.prefs.is_none() {
+            crate::prefs::set_activation_policy(false);
+        }
+    }
+
+    /// OCR / 翻译结果窗：同一时刻只留一个。
+    fn open_text_panel(&mut self, event_loop: &ActiveEventLoop, title: &'static str, body: String) {
+        self.panel = None;
+        crate::prefs::set_activation_policy(true);
+        let Some(panel) = crate::panels::Panel::new_text(event_loop, title, body) else {
+            tracing::error!("文字结果窗建不出来");
+            return;
+        };
+        self.panel = Some(panel);
     }
 
     /// 贴图窗自己的事件：拖动、缩放、关闭、复制。
@@ -1676,6 +1815,23 @@ impl App {
     }
 
     fn commit(&mut self, rect: fraqon_core::geometry::Rect<Logical>) {
+        if self.mode == CaptureMode::RecordArea {
+            // 选区是窗口坐标，录屏要全局坐标。
+            let (ox, oy) = self.display_origin;
+            let region = if rect.is_empty() {
+                None
+            } else {
+                Some((
+                    rect.origin.x + ox,
+                    rect.origin.y + oy,
+                    rect.size.width,
+                    rect.size.height,
+                ))
+            };
+            self.end_capture();
+            self.toggle_recording(region);
+            return;
+        }
         tracing::debug!("提交选区");
         let Some(cropped) = self.composed_frame(rect) else {
             tracing::warn!("选区为空或越界");
@@ -1801,13 +1957,34 @@ impl ApplicationHandler<AppEvent> for App {
             self.schedule_capture_after(event_loop, CaptureMode::Full, 3);
         }
         if std::env::args().any(|arg| arg == "--record") {
-            self.toggle_recording();
+            self.toggle_recording(None);
         }
         if std::env::args().any(|arg| arg == "--audio") {
             self.toggle_audio();
         }
+        if std::env::args().any(|arg| arg == "--text-demo") {
+            self.open_text_panel(
+                event_loop,
+                "Fraqon OCR 识别",
+                concat!(
+                    "这是一段用来验收结果窗的示例文本。\n\n",
+                    "Fraqon 把 OCR 结果放进这个窗口：可以滚动，可以 Cmd+C 复制全部，",
+                    "也可以点左下角的「复制全部」按钮。\n\n",
+                    "第二段故意留得长一点，用来检查自动换行：当一行超过窗口宽度时，",
+                    "字符会折到下一行。中文不需要断词，英文长串按字符硬切，",
+                    "这样既不会撑破窗口，也不会出现横向滚动条。\n\n",
+                    "第三段检查纵向滚动，下面这些行只是占位：\n",
+                    "· 行一\n· 行二\n· 行三\n· 行四\n· 行五\n· 行六\n",
+                    "· 行七\n· 行八\n· 行九\n· 行十\n\n结束。"
+                )
+                    .to_owned(),
+            );
+        }
+        if std::env::args().any(|arg| arg == "--record-area") {
+            self.schedule_capture(event_loop, CaptureMode::RecordArea);
+        }
         if std::env::args().any(|arg| arg == "--pinlib") {
-            self.pin_library();
+            self.pin_library(event_loop);
         }
         if std::env::args().any(|arg| arg == "--frame") {
             self.begin_post(event_loop, CaptureMode::WindowUnderCursor, PostProcess::Shell);
@@ -1834,6 +2011,11 @@ impl ApplicationHandler<AppEvent> for App {
         // 偏好窗口自己一套事件；先认领，别落到贴图/覆盖层上。
         if self.prefs.as_ref().is_some_and(|p| p.window.id() == id) {
             self.prefs_event(event_loop, event);
+            return;
+        }
+        // 贴图库 / 文字结果窗：自己一套事件。
+        if self.panel.as_ref().is_some_and(|p| p.window.id() == id) {
+            self.panel_event(event);
             return;
         }
         // 贴图窗是独立窗口，事件不能落到覆盖层那套状态机上。
@@ -2014,10 +2196,19 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Translate) => {
                 self.begin_post(event_loop, CaptureMode::Area, PostProcess::Translate)
             }
-            AppEvent::Menu(MenuAction::Record) => self.toggle_recording(),
+            AppEvent::Menu(MenuAction::Record) => self.toggle_recording(None),
+            AppEvent::Menu(MenuAction::RecordArea) => {
+                // 已经在录就当成「停」，否则框一块新的。
+                if self.recorder.is_some() {
+                    self.toggle_recording(None);
+                } else {
+                    self.schedule_capture(event_loop, CaptureMode::RecordArea);
+                }
+            }
             AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
-            AppEvent::Menu(MenuAction::PinLib) => self.pin_library(),
+            AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
+            AppEvent::TextResult { title, body } => self.open_text_panel(event_loop, title, body),
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
             AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
@@ -2508,6 +2699,7 @@ impl App {
                 // 抓帧端的 `showsCursor` 是在建后端时定死的，改了就得重建。
                 self.capture = None;
             }
+            I::RecordMic => self.settings.record_mic = !self.settings.record_mic,
             I::PresetSize(index) => {
                 if let Some((w, h)) = fraqon_config::PRESET_SIZES.get(index) {
                     self.settings.preset_size = index as u8;
@@ -2635,6 +2827,15 @@ fn run_tool(name: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// 贴图库里每张图下面的说明：物理像素尺寸。
+fn label_of(frame: &Frame) -> String {
+    format!(
+        "{} × {}",
+        frame.size.width.round() as i32,
+        frame.size.height.round() as i32
+    )
+}
+
 /// 把文本塞进系统剪贴板。
 fn copy_text(text: &str) -> Result<(), String> {
     use std::io::Write;
@@ -2689,6 +2890,7 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "ocr" => MenuAction::Ocr,
         "translate" => MenuAction::Translate,
         "record" => MenuAction::Record,
+        "recordarea" => MenuAction::RecordArea,
         "audio" => MenuAction::Audio,
         "pinlib" => MenuAction::PinLib,
         "reveal" => MenuAction::Reveal,
