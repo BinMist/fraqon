@@ -517,13 +517,31 @@ impl App {
             return;
         }
         self.finish_typing();
-        self.annotator
-            .press(Point::new(p.x - sel.left(), p.y - sel.top()));
+        let local = Point::new(p.x - sel.left(), p.y - sel.top());
+        // 文字工具点到已有文字上：改成重编辑，而不是又叠一条新的。
+        if self.annotator.tool() == fraqon_core::annotate::Tool::Text {
+            let hit = fraqon_overlay::annotate::text_hit(
+                self.annotator.shapes(),
+                (local.x as f32, local.y as f32),
+            );
+            if let Some(index) = hit
+                && self.annotator.edit_text(index)
+            {
+                tracing::debug!("重编辑第 {index} 条文字");
+                self.drawing = false;
+                self.set_ime(true, p);
+                self.sync_annotate_view();
+                self.redraw();
+                return;
+            }
+        }
+        self.annotator.press(local);
         self.drawing = true;
         if self.annotator.is_typing() {
             self.set_ime(true, p);
         }
         self.sync_annotate_view();
+        self.redraw();
     }
 
     fn toolbar_action(
@@ -572,6 +590,9 @@ impl App {
 
     /// 开关输入法。文字工具下必须开，否则中文打不进去。
     fn set_ime(&self, allowed: bool, at: Point<Logical>) {
+        // `FRAQON_NO_IME=1` 关掉输入法，只走裸字符事件——自动化测试用，
+        // 正常使用时输入法必须开着，否则中文打不进去。
+        let allowed = allowed && std::env::var_os("FRAQON_NO_IME").is_none();
         if let Some(window) = self.window.as_ref() {
             window.set_ime_allowed(allowed);
             if allowed {
@@ -602,6 +623,11 @@ impl App {
                 } else {
                     self.end_capture();
                 }
+            }
+            Key::Named(NamedKey::Backspace) if self.annotator.is_typing() => {
+                self.annotator.backspace_text();
+                self.sync_annotate_view();
+                self.redraw();
             }
             Key::Named(NamedKey::Enter) => {
                 if self.annotator.is_typing() {
@@ -653,6 +679,8 @@ impl App {
                 "5" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pen),
                 "6" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Highlight),
                 "7" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Mosaic),
+                "=" | "+" => self.adjust_text_size(1.0),
+                "-" | "_" => self.adjust_text_size(-1.0),
                 "p" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pin),
                 "c" => self.copy_cursor_color(),
                 _ => {}
@@ -660,6 +688,14 @@ impl App {
             _ => {}
         }
         let _ = text;
+    }
+
+    /// 字号加减：`+`/`-` 各走一档，只影响之后写的文字和正在编辑的那条。
+    fn adjust_text_size(&mut self, direction: f32) {
+        let size = self.annotator.text_size() + direction * fraqon_core::annotate::TEXT_SIZE_STEP;
+        self.annotator.set_text_size(size);
+        self.sync_annotate_view();
+        self.redraw();
     }
 
     /// R：丢弃当前帧重抓，标注一起清掉。

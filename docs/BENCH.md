@@ -375,3 +375,16 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 
 1. **选区会被窗口吸附改写，工具条位置不能手算。** 上一轮按「拖 300,150→900,600 所以条在 343..857」取点，实际落空。正确做法是从截图里量条的真实像素范围（本例逻辑宽 598pt = 7×34 + 2×34 + 4×52 + 12×6 + 12），再换算按钮中心。
 2. **白底截图上看不见白卡片。** 只画 `surface_raised` 底时，卡片压在白色内容区里等于隐形，必须补 1pt 边。
+
+## M10 文字可重编辑
+
+| 项 | 结果 |
+|---|---|
+| `cargo test --workspace` | 101 通过（core 41 / overlay 26 / config 10 / ui 7 / pin 6 / 其它 11） |
+| `clippy --all-targets` | 零告警 |
+| 文字底衬/命中一致性 | `text_metrics` / `text_bounds` / `text_hit` 同源 |
+| 编辑后撤销 | 回退到原文案，重做回到新版（单测） |
+| 离屏样张 | `examples/text_probe` → `/tmp/text_probe.png` |
+| 真机 | 点中文字进编辑态、光标出现；键盘注入受限于前台窗口，未跑通自动打字 |
+
+注：本轮构建环境遇到 App Store 正在安装 Xcode 导致 `cc` 要求接受 Xcode 许可（`sudo xcodebuild -license accept`），改用 `DEVELOPER_DIR=/Library/Developer/CommandLineTools` 打包绕开，工具链本身无需改动。

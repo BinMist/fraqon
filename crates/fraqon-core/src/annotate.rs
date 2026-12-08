@@ -83,6 +83,12 @@ pub const MOSAIC_BLOCK: f32 = 9.0;
 pub const PEN_STEP: f64 = 1.5;
 /// 荧光笔的线宽。比画笔粗得多，覆盖两三行正文。
 pub const HIGHLIGHT_STROKE: f32 = 16.0;
+/// 文字字号范围。再小看不清，再大一行字就撑爆选区。
+pub const MIN_TEXT_SIZE: f32 = 10.0;
+pub const MAX_TEXT_SIZE: f32 = 72.0;
+/// 文字默认字号与调字号步长。
+pub const TEXT_SIZE: f32 = 14.0;
+pub const TEXT_SIZE_STEP: f32 = 2.0;
 
 /// 正在输入的文字。
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +98,10 @@ pub struct TextDraft {
     pub text: String,
     /// 输入法的预编辑串，画下划线提示。
     pub preedit: String,
+    /// 字号。重编辑时沿用原文字号。
+    pub size: f32,
+    /// 正在改第几条已有文字；`None` 表示新写一条。
+    pub edit: Option<usize>,
 }
 
 /// 标注状态机。
@@ -99,11 +109,25 @@ pub struct TextDraft {
 pub struct Annotator {
     tool: Tool,
     shapes: Vec<Shape>,
-    redo: Vec<Shape>,
     draft: Option<Shape>,
     text: Option<TextDraft>,
     stroke: f32,
     text_size: f32,
+    history: Vec<Step>,
+    redo_stack: Vec<Step>,
+}
+
+/// 一步可撤销的操作。标注本身存在 `shapes` 里，这里只记「怎么回退」。
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    /// 新加的一条，撤销时从末尾弹掉、重做时原样补回。
+    Add(Shape),
+    /// 原地改了一条（文字重编辑），记下前后内容才能回退。
+    Replace {
+        index: usize,
+        before: Shape,
+        after: Shape,
+    },
 }
 
 impl Default for Annotator {
@@ -117,11 +141,12 @@ impl Annotator {
         Self {
             tool: Tool::Rect,
             shapes: Vec::new(),
-            redo: Vec::new(),
             draft: None,
             text: None,
             stroke: 3.0,
             text_size: 14.0,
+            history: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -149,11 +174,11 @@ impl Annotator {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.shapes.is_empty()
+        !self.history.is_empty() || self.text.is_some()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        !self.redo_stack.is_empty()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -206,6 +231,8 @@ impl Annotator {
                     origin: at,
                     text: String::new(),
                     preedit: String::new(),
+                    size: self.text_size,
+                    edit: None,
                 });
             }
         }
@@ -271,20 +298,24 @@ impl Annotator {
             Shape::Text { .. } => false,
         };
         if keep {
-            self.shapes.push(draft);
-            self.redo.clear();
+            self.shapes.push(draft.clone());
+            self.history.push(Step::Add(draft));
+            self.redo_stack.clear();
         }
         keep
     }
 
-    /// 撤销一条。正在输入的文字一起作废，避免「撤销了图形、文字还在」。
+    /// 撤销一条。正在输入的文字先作废，避免「撤销了图形、文字还在」。
+    /// 重编辑中的文字不丢原形状，撤销直接回到编辑前。
     pub fn undo(&mut self) -> bool {
-        if self.text.take().is_some() {
+        if self.text.is_some() {
+            self.cancel_text();
             return true;
         }
-        match self.shapes.pop() {
-            Some(shape) => {
-                self.redo.push(shape);
+        match self.history.pop() {
+            Some(step) => {
+                self.rollback(&step);
+                self.redo_stack.push(step);
                 true
             }
             None => false,
@@ -293,12 +324,39 @@ impl Annotator {
 
     pub fn redo(&mut self) -> bool {
         self.finish_text();
-        match self.redo.pop() {
-            Some(shape) => {
-                self.shapes.push(shape);
+        match self.redo_stack.pop() {
+            Some(step) => {
+                self.replay(&step);
+                self.history.push(step);
                 true
             }
             None => false,
+        }
+    }
+
+    fn rollback(&mut self, step: &Step) {
+        match step {
+            Step::Add(_) => {
+                self.shapes.pop();
+            }
+            Step::Replace { index, before, .. } => {
+                if let Some(slot) = self.shapes.get_mut(*index) {
+                    *slot = before.clone();
+                }
+            }
+        }
+    }
+
+    fn replay(&mut self, step: &Step) {
+        match step {
+            Step::Add(shape) => {
+                self.shapes.push(shape.clone());
+            }
+            Step::Replace { index, after, .. } => {
+                if let Some(slot) = self.shapes.get_mut(*index) {
+                    *slot = after.clone();
+                }
+            }
         }
     }
 
@@ -307,6 +365,19 @@ impl Annotator {
         if let Some(draft) = self.text.as_mut() {
             draft.text.push_str(text);
             draft.preedit.clear();
+        }
+    }
+
+    /// 退格：删掉已上屏的最后一个字符。预编辑串由输入法自己管，不碰。
+    pub fn backspace_text(&mut self) -> bool {
+        let Some(draft) = self.text.as_mut() else {
+            return false;
+        };
+        if draft.text.pop().is_some() {
+            draft.preedit.clear();
+            true
+        } else {
+            false
         }
     }
 
@@ -323,6 +394,9 @@ impl Annotator {
     }
 
     /// 把正在输入的文字收成一条标注。
+    ///
+    /// 两种情况：新写一条就追加；重编辑已有文字则原地替换，并把「改前改后」
+    /// 记进历史栈，撤销时能退回原来的文字。
     pub fn finish_text(&mut self) -> bool {
         let Some(draft) = self.text.take() else {
             return false;
@@ -330,24 +404,81 @@ impl Annotator {
         if draft.text.trim().is_empty() {
             return false;
         }
-        self.shapes.push(Shape::Text {
+        let shape = Shape::Text {
             origin: draft.origin,
             text: draft.text,
-            size: self.text_size,
-        });
-        self.redo.clear();
+            size: draft.size,
+        };
+        match draft.edit {
+            Some(index) => {
+                let Some(before) = self.shapes.get(index).cloned() else {
+                    return false;
+                };
+                if before == shape {
+                    return false;
+                }
+                self.shapes[index] = shape.clone();
+                self.history.push(Step::Replace {
+                    index,
+                    before,
+                    after: shape,
+                });
+            }
+            None => {
+                self.shapes.push(shape.clone());
+                self.history.push(Step::Add(shape));
+            }
+        }
+        self.redo_stack.clear();
         true
     }
 
     /// 放弃正在输入的文字（Esc 的第一段语义）。
+    ///
+    /// 重编辑时原标注一直留在 `shapes` 里没动，所以直接丢掉草稿就回到原样。
     pub fn cancel_text(&mut self) {
         self.text = None;
+    }
+
+    /// 点中已有的文字，进入重编辑：沿用原位置、原文、原字号，光标停在末尾。
+    pub fn edit_text(&mut self, index: usize) -> bool {
+        self.finish_text();
+        let Some(Shape::Text { origin, text, size }) = self.shapes.get(index).cloned() else {
+            return false;
+        };
+        self.text = Some(TextDraft {
+            origin,
+            text,
+            preedit: String::new(),
+            size,
+            edit: Some(index),
+        });
+        self.draft = None;
+        true
+    }
+
+    /// 正在编辑的文字是哪一条（渲染时要把原形状藏起来，免得叠两层）。
+    pub fn editing_index(&self) -> Option<usize> {
+        self.text.as_ref().and_then(|draft| draft.edit)
+    }
+
+    pub fn text_size(&self) -> f32 {
+        self.text_size
+    }
+
+    /// 调字号，同时作用到正在编辑的那条文字上。
+    pub fn set_text_size(&mut self, size: f32) {
+        self.text_size = size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
+        if let Some(draft) = self.text.as_mut() {
+            draft.size = self.text_size;
+        }
     }
 
     /// 清空所有标注。
     pub fn clear(&mut self) {
         self.shapes.clear();
-        self.redo.clear();
+        self.history.clear();
+        self.redo_stack.clear();
         self.draft = None;
         self.text = None;
     }
@@ -558,6 +689,106 @@ mod tests {
         assert!(a.shapes().is_empty());
         assert!(a.redo());
         assert_eq!(a.shapes().len(), 1);
+    }
+
+    fn type_text(a: &mut Annotator, at: (f64, f64), text: &str) {
+        a.set_tool(Tool::Text);
+        a.press(p(at.0, at.1));
+        a.insert_text(text);
+        assert!(a.finish_text());
+    }
+
+    #[test]
+    fn edit_text_keeps_original_position_and_size() {
+        let mut a = Annotator::new();
+        type_text(&mut a, (40.0, 60.0), "旧文案");
+        assert!(a.edit_text(0));
+        let draft = a.text_draft().expect("应进入编辑");
+        assert_eq!(draft.text, "旧文案", "重编辑要带上原文，不是空白重打");
+        assert_eq!(draft.size, TEXT_SIZE);
+        assert_eq!(a.editing_index(), Some(0));
+
+        a.insert_text("新");
+        assert!(a.finish_text());
+        let Shape::Text { text, origin, .. } = &a.shapes()[0] else {
+            panic!("应是文字");
+        };
+        assert_eq!(text, "旧文案新");
+        assert_eq!(
+            (origin.x, origin.y),
+            (40.0, 60.0),
+            "位置不该被点中的位置带跑"
+        );
+        assert_eq!(a.shapes().len(), 1, "原地改，不该多出一条");
+    }
+
+    #[test]
+    fn undo_after_text_edit_restores_previous_text() {
+        let mut a = Annotator::new();
+        type_text(&mut a, (10.0, 10.0), "第一版");
+        assert!(a.edit_text(0));
+        a.insert_text("-第二版");
+        assert!(a.finish_text());
+
+        assert!(a.undo(), "编辑也应可撤销");
+        let Shape::Text { text, .. } = &a.shapes()[0] else {
+            panic!("应是文字");
+        };
+        assert_eq!(text, "第一版");
+
+        assert!(a.redo());
+        let Shape::Text { text, .. } = &a.shapes()[0] else {
+            panic!("应是文字");
+        };
+        assert_eq!(text, "第一版-第二版");
+    }
+
+    #[test]
+    fn escape_from_edit_leaves_text_untouched() {
+        let mut a = Annotator::new();
+        type_text(&mut a, (10.0, 10.0), "原文");
+        assert!(a.edit_text(0));
+        a.insert_text("乱改");
+        a.cancel_text();
+        let Shape::Text { text, .. } = &a.shapes()[0] else {
+            panic!("应是文字");
+        };
+        assert_eq!(text, "原文");
+    }
+
+    #[test]
+    fn backspace_removes_last_char() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Text);
+        a.press(p(0.0, 0.0));
+        a.insert_text("中文abc");
+        assert!(a.backspace_text());
+        assert_eq!(a.text_draft().expect("还在输入").text, "中文ab");
+        assert!(a.backspace_text());
+        assert_eq!(a.text_draft().expect("还在输入").text, "中文a");
+        for _ in 0..3 {
+            a.backspace_text();
+        }
+        assert_eq!(a.text_draft().expect("还在输入").text, "");
+        assert!(!a.backspace_text(), "空了就不该再返回 true");
+    }
+
+    #[test]
+    fn text_size_is_clamped_and_applies_to_draft() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Text);
+        a.press(p(0.0, 0.0));
+        a.set_text_size(200.0);
+        assert_eq!(a.text_size(), MAX_TEXT_SIZE);
+        assert_eq!(a.text_draft().expect("还在输入").size, MAX_TEXT_SIZE);
+        a.set_text_size(1.0);
+        assert_eq!(a.text_size(), MIN_TEXT_SIZE);
+        a.insert_text("大");
+        assert!(a.finish_text());
+        let Shape::Text { size, .. } = &a.shapes()[0] else {
+            panic!("应是文字");
+        };
+        assert_eq!(*size, MIN_TEXT_SIZE);
     }
 
     #[test]

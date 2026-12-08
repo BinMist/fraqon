@@ -701,7 +701,12 @@ pub fn draw_annotations(
     canvas.translate((region.left(), region.top()));
     canvas.scale((view.scale, view.scale));
 
-    for shape in &view.shapes {
+    let editing = view.text.as_ref().and_then(|draft| draft.edit);
+    for (index, shape) in view.shapes.iter().enumerate() {
+        // 正在重编辑的那条由草稿层画，原形状藏起来，否则会叠两层字。
+        if Some(index) == editing {
+            continue;
+        }
         draw_shape(canvas, shape, theme, mosaic);
     }
     if let Some(draft) = view.draft.as_ref() {
@@ -783,33 +788,58 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             );
         }
         Shape::Text { origin, text, size } => {
-            paint.set_style(PaintStyle::Fill);
-            paint.set_color(skia_color(Color::rgb(255, 255, 255)));
-            let font = ui_font(*size, false);
-            // 半透明黑底衬，保证浅色截图上也读得清。
-            let (w, _) = font.measure_str(text, None);
-            let metrics = font.metrics().1;
-            let pad = size * 0.25;
-            let bg = Rect::from_xywh(
-                origin.x as f32 - pad,
-                origin.y as f32 - pad,
-                w + pad * 2.0,
-                (metrics.descent - metrics.ascent) + pad * 2.0,
-            );
-            paint.set_color(skia_color(Color::rgba(0, 0, 0, 120)));
-            canvas.draw_round_rect(bg, 3.0, 3.0, &paint);
-            paint.set_color(skia_color(Color::rgb(255, 255, 255)));
-            canvas.draw_str(
+            draw_text(
+                canvas,
                 text,
-                (
-                    origin.x as f32,
-                    origin.y as f32 - metrics.ascent + pad * 0.5,
-                ),
-                &font,
-                &paint,
+                *size,
+                (origin.x as f32, origin.y as f32),
+                None,
+                false,
             );
         }
     }
+}
+
+/// 文字排版的基本量：宽度、上/下沿留白、内边距。
+/// 画、量、命中三处都走这里，避免「看得到的框」和「点得到的框」不一致。
+fn text_metrics(text: &str, size: f32) -> (f32, f32, f32) {
+    let font = ui_font(size, false);
+    let (width, _) = font.measure_str(text, None);
+    let metrics = font.metrics().1;
+    (width, metrics.ascent, metrics.descent)
+}
+
+/// 一条文字在逻辑点坐标下的包围盒（含半透明底衬的那圈内边距）。
+pub fn text_bounds(text: &str, size: f32, origin: (f32, f32)) -> Rect {
+    let (width, ascent, descent) = text_metrics(text, size);
+    let pad = size * 0.25;
+    Rect::from_xywh(
+        origin.0 - pad,
+        origin.1 - pad,
+        width + pad * 2.0,
+        (descent - ascent) + pad * 2.0,
+    )
+}
+
+/// 点在哪条文字上（后画的压在上面，所以从后往前找）。
+pub fn text_hit(shapes: &[Shape], at: (f32, f32)) -> Option<usize> {
+    shapes.iter().enumerate().rev().find_map(|(index, shape)| {
+        let Shape::Text { origin, text, size } = shape else {
+            return None;
+        };
+        let bounds = text_bounds(text, *size, (origin.x as f32, origin.y as f32));
+        let padded = Rect::from_ltrb(
+            bounds.left() - 3.0,
+            bounds.top() - 3.0,
+            bounds.right() + 3.0,
+            bounds.bottom() + 3.0,
+        );
+        let inside = at.0 >= padded.left()
+            && at.0 <= padded.right()
+            && at.1 >= padded.top()
+            && at.1 <= padded.bottom();
+        inside.then_some(index)
+    })
 }
 
 // 荧光笔的颜色：饱和黄 + 六成不透明，浅底和深底上都看得出「高亮」。
@@ -884,42 +914,85 @@ fn draw_mosaic(canvas: &Canvas, rect: Rect, block: f32, source: &MosaicSource<'_
     canvas.restore();
 }
 
-fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, theme: Theme) {
-    let font = ui_font(14.0, false);
+/// 文字的统一画法：半透明黑底衬 + 白字，可选画预编辑下划线与末尾光标。
+fn draw_text(
+    canvas: &Canvas,
+    text: &str,
+    size: f32,
+    origin: (f32, f32),
+    preedit: Option<&str>,
+    caret: bool,
+) {
+    let font = ui_font(size, false);
+    let pad = size * 0.25;
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
+    paint.set_style(PaintStyle::Fill);
+
+    let shown = match preedit {
+        Some(pre) => format!("{text}{pre}"),
+        None => text.to_string(),
+    };
+    // 文字基线：draw_str 的 y 是基线，光标和下划线都以它为基准。
+    let (_, ascent, _) = text_metrics(&shown, size);
+    let baseline = origin.1 - ascent + pad * 0.5;
+    let bounds = text_bounds(&shown, size, origin);
+    paint.set_color(skia_color(Color::rgba(0, 0, 0, 120)));
+    canvas.draw_round_rect(bounds, 3.0, 3.0, &paint);
+
     paint.set_color(skia_color(Color::rgb(255, 255, 255)));
-
-    let shown = format!("{}{}", draft.text, draft.preedit);
-    let x = draft.origin.x as f32;
-    let y = draft.origin.y as f32 - font.metrics().1.ascent + 3.0;
-    if shown.is_empty() {
-        // 空输入时画一根闪烁不起来的竖线，至少告诉用户「可以打字了」。
-        let mut caret = Paint::default();
-        caret.set_anti_alias(true);
-        caret.set_color(skia_color(theme.accent));
-        caret.set_stroke_width(1.5);
-        canvas.draw_line((x, y - 14.0), (x, y + 3.0), &caret);
-        return;
+    if !shown.is_empty() {
+        canvas.draw_str(&shown, (origin.0, baseline), &font, &paint);
     }
-    canvas.draw_str(&shown, (x, y), &font, &paint);
 
-    if !draft.preedit.is_empty() {
-        let committed_w = {
-            let (w, _) = font.measure_str(&draft.text, None);
-            w
-        };
-        let (full_w, _) = font.measure_str(&shown, None);
+    // 预编辑串下面画一条下划线，提示「还没上屏」。
+    if let Some(pre) = preedit
+        && !pre.is_empty()
+    {
+        let (committed_w, _, _) = text_metrics(text, size);
+        let (full_w, _, _) = text_metrics(&shown, size);
         let mut underline = Paint::default();
         underline.set_anti_alias(true);
-        underline.set_color(skia_color(theme.accent));
+        underline.set_color(skia_color(Color::rgb(255, 255, 255)));
         underline.set_stroke_width(1.2);
+        let y = baseline + size * 0.12;
         canvas.draw_line(
-            (x + committed_w, y + 3.0),
-            (x + full_w, y + 3.0),
+            (origin.0 + committed_w, y),
+            (origin.0 + full_w, y),
             &underline,
         );
     }
+
+    if !caret {
+        return;
+    }
+    // 光标：停在末尾。空串时也画，告诉用户「可以打字了」。
+    let (shown_w, _, _) = text_metrics(&shown, size);
+    let mut caret = Paint::default();
+    caret.set_anti_alias(true);
+    caret.set_color(skia_color(Color::rgb(255, 255, 255)));
+    caret.set_stroke_width(1.5);
+    canvas.draw_line(
+        (origin.0 + shown_w + 1.0, baseline - size * 0.85),
+        (origin.0 + shown_w + 1.0, baseline + size * 0.15),
+        &caret,
+    );
+}
+
+fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
+    let preedit = if draft.preedit.is_empty() {
+        None
+    } else {
+        Some(draft.preedit.as_str())
+    };
+    draw_text(
+        canvas,
+        &draft.text,
+        draft.size,
+        (draft.origin.x as f32, draft.origin.y as f32),
+        preedit,
+        true,
+    );
 }
 
 fn draw_arrow(canvas: &Canvas, from: (f32, f32), to: (f32, f32), paint: &Paint) {
@@ -1105,5 +1178,34 @@ mod tests {
             assert_eq!(button.shortcut(), Some(key), "{:?}", button.label());
             assert!(button.tool().is_some());
         }
+    }
+
+    #[test]
+    fn text_bounds_cover_the_glyphs_and_their_padding() {
+        let b = text_bounds("测试文本", 14.0, (10.0, 20.0));
+        assert!(b.width() > 40.0, "四个汉字至少要四十来点宽：{}", b.width());
+        assert!(b.height() >= 14.0);
+        // 底衬向原点左上各扩了 1/4 字号，文字落点在框内。
+        assert!(b.left() < 10.0 && b.top() < 20.0);
+        assert!(10.0 >= b.left() && 20.0 <= b.bottom());
+    }
+
+    #[test]
+    fn text_hit_prefers_the_topmost_and_ignores_other_shapes() {
+        use fraqon_core::geometry::Point;
+        let shapes = vec![
+            Shape::Rect {
+                rect: fraqon_core::geometry::Rect::new(0.0, 0.0, 200.0, 100.0),
+                stroke: 3.0,
+            },
+            Shape::Text {
+                origin: Point::new(20.0, 20.0),
+                text: "上层".into(),
+                size: 14.0,
+            },
+        ];
+        assert_eq!(text_hit(&shapes, (30.0, 24.0)), Some(1));
+        assert_eq!(text_hit(&shapes, (180.0, 90.0)), None, "矩形不该被判成文字");
+        assert_eq!(text_hit(&shapes, (300.0, 300.0)), None);
     }
 }
