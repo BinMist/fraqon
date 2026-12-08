@@ -31,6 +31,8 @@ pub struct Item<'a> {
     pub text: &'a str,
     /// 是不是网址卡：右下角标域名、左沿加一道强调色。
     pub link: bool,
+    /// 绳尾的「＋」卡：点开就是新建便签。
+    pub add: bool,
     pub label: String,
 }
 
@@ -341,6 +343,29 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 Rect::from_xywh(clip.left() + 3.0, clip.top() + 3.0, 2.0, clip.height() - 10.0),
                 &shine,
             );
+        } else if item.add {
+            // 「＋」卡：虚线感的浅纸，中间一个大加号，点它新建便签。
+            let mut paper = Paint::default();
+            paper.set_anti_alias(true);
+            let accent = skia_color(scene.theme.accent);
+            paper.set_color(Color::from_argb(
+                if hovered { 120 } else { 78 },
+                accent.r(),
+                accent.g(),
+                accent.b(),
+            ));
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &paper);
+            let mut edge = Paint::default();
+            edge.set_anti_alias(true);
+            edge.set_color(Color::from_argb(if hovered { 160 } else { 110 }, accent.r(), accent.g(), accent.b()));
+            edge.set_stroke_width(1.2);
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &edge);
+            let plus = ui_font(24.0, false);
+            let mut ink = Paint::default();
+            ink.set_anti_alias(true);
+            ink.set_color(Color::from_argb(210, accent.r(), accent.g(), accent.b()));
+            let w = plus.measure_str("+", None).0;
+            text_at(canvas, "+", &plus, -w / 2.0, 8.0, &ink);
         } else {
             // 便签：一张纸，不装相框。网址卡在左沿加一道强调色，一眼能和普通文字分开。
             let mut paper = Paint::default();

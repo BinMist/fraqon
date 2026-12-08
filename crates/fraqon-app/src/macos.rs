@@ -101,6 +101,10 @@ pub(crate) enum AppEvent {
     HotkeyMode(CaptureMode),
     /// 点了菜单栏图标：带着图标矩形来，面板贴着它开。
     TrayClick(tray_icon::Rect),
+    /// 新建便签（需要 ActiveEventLoop 建窗，先转一圈）。
+    NewNote,
+    /// 贴图缩放攒到一帧了，可以落地。
+    PinZoom,
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
     Frame(Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), String>),
     /// 启动预热：后端已就绪且管线已跑过一次。
@@ -276,6 +280,9 @@ struct App {
     drawing: bool,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
+    /// 贴图缩放节流：最近一次真正改尺寸的时刻，以及是否已经排了一个延迟刷新。
+    pin_zoom_at: Option<std::time::Instant>,
+    pin_zoom_scheduled: bool,
     /// ⌥H 之后贴图是藏着的还是露着的。
     pins_hidden: bool,
     /// 当前显示器的全局原点（逻辑点），窗口吸附要把全局矩形换算回来。
@@ -304,6 +311,8 @@ struct App {
 
     /// 剪贴板历史（文字 / 图片，内存里留一份，落盘一份）。
     history: crate::history::History,
+    /// 自己手写的便签（长住在绳上）。
+    notes: Vec<crate::notes::Note>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -360,6 +369,8 @@ impl App {
             modifiers: ModifiersState::empty(),
             drawing: false,
             pins: Vec::new(),
+            pin_zoom_at: None,
+            pin_zoom_scheduled: false,
             pins_hidden: false,
             display_origin: (0.0, 0.0),
             snap_checked: None,
@@ -373,6 +384,7 @@ impl App {
             audio: None,
             pending_edit: None,
             history: crate::history::History::load(),
+            notes: crate::notes::load(),
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -1882,8 +1894,16 @@ impl App {
             return;
         }
         let shown = usize::from(self.settings.shelf_keep.max(1));
-        // 照片在前、便签在后：绳上先看截图，再看最近复制的文字 / 网址。
+        // 手写便签最靠前（用户自己钉的优先级最高），然后照片，再是最近复制的文字，最后是「＋」。
         let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
+        const MANUAL: usize = 6;
+        for note in self.notes.iter().rev().take(MANUAL) {
+            cards.push(crate::panels::ShelfCard::Manual {
+                id: note.id,
+                text: note.text.clone(),
+                label: format!("{} · 便签", crate::history::when(note.at)),
+            });
+        }
         for (index, entry) in self.history.entries.iter().enumerate() {
             if cards.len() >= shown {
                 break;
@@ -1938,7 +1958,9 @@ impl App {
             });
             notes += 1;
         }
-        if cards.is_empty() {
+        // 绳尾永远留一个「＋」，点了就能新建便签。
+        cards.push(crate::panels::ShelfCard::Add);
+        if cards.len() == 1 {
             tracing::info!("晾衣绳：还没有截图");
         }
         let width = crate::panels::screen_width();
@@ -2069,6 +2091,74 @@ impl App {
                     panel.remove_shelf(index);
                 }
                 // 摘光了她自己收起来，别留一条空绳子挂在屏上。
+                if self.panel.as_ref().is_some_and(|panel| panel.shelf_empty()) {
+                    self.close_panel();
+                }
+            }
+            crate::panels::Action::NewNote => {
+                // 编辑窗要拿键盘，先把绳收起来，免得两个 always-on-top 互相压。
+                self.close_panel();
+                let _ = self.proxy.send_event(AppEvent::NewNote);
+            }
+            crate::panels::Action::SaveNote => {
+                let draft = self
+                    .panel
+                    .as_ref()
+                    .and_then(|panel| panel.is_note_edit().then(|| panel.note_draft().0.to_string()));
+                let Some(text) = draft else {
+                    return;
+                };
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    self.close_panel();
+                    return;
+                }
+                let editing = self.panel.as_ref().and_then(|panel| panel.note_draft().1);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64);
+                let id = match editing {
+                    Some(id) => {
+                        if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
+                            note.text = text.clone();
+                            note.at = now;
+                        }
+                        id
+                    }
+                    None => {
+                        let id = now as u64;
+                        self.notes.push(crate::notes::Note { id, text: text.clone(), at: now });
+                        id
+                    }
+                };
+                crate::notes::save(&self.notes);
+                tracing::info!("便签已存：{} 字（id {id}）", text.chars().count());
+                self.close_panel();
+            }
+            crate::panels::Action::CopyNote(id) => {
+                let Some(note) = self.notes.iter().find(|note| note.id == id) else {
+                    return;
+                };
+                let text = note.text.clone();
+                match crate::output::write_text(&text) {
+                    Ok(()) => tracing::info!("便签写回剪贴板：{} 字", text.chars().count()),
+                    Err(err) => tracing::warn!("便签写剪贴板失败：{err}"),
+                }
+                self.close_panel();
+            }
+            crate::panels::Action::DeleteNote(id) => {
+                self.notes.retain(|note| note.id != id);
+                crate::notes::save(&self.notes);
+                if let Some(panel) = self.panel.as_mut() {
+                    let index = panel
+                        .shelf_cards()
+                        .iter()
+                        .position(|card| matches!(card, crate::panels::ShelfCard::Manual { id: other, .. } if *other == id));
+                    if let Some(index) = index {
+                        panel.remove_shelf(index);
+                    }
+                }
+                tracing::info!("便签删掉：id {id}");
                 if self.panel.as_ref().is_some_and(|panel| panel.shelf_empty()) {
                     self.close_panel();
                 }
@@ -2259,6 +2349,7 @@ impl App {
                     }
                 } else {
                     self.pins[index].zoom(steps);
+                    self.schedule_pin_zoom();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -2723,6 +2814,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
             AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
+            AppEvent::NewNote => self.open_note(event_loop),
+            AppEvent::PinZoom => {
+                self.pin_zoom_scheduled = false;
+                self.flush_pin_zoom();
+            }
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
             AppEvent::Frame(result) => self.handle_frame(result),
             AppEvent::Warm(capture) => {
@@ -2997,6 +3093,47 @@ impl App {
     }
 
     /// 面板上屏前的统一收尾：开了材质就先把模糊层挂上，再交给 Presenter 画。
+    /// 贴图缩放节流：10ms 内只落地一次，触控板刷一串事件也只重排一次窗口。
+    fn schedule_pin_zoom(&mut self) {
+        let due = self
+            .pin_zoom_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(10));
+        if due {
+            self.pin_zoom_at = Some(std::time::Instant::now());
+            self.flush_pin_zoom();
+        } else if !self.pin_zoom_scheduled {
+            self.pin_zoom_scheduled = true;
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                let _ = proxy.send_event(AppEvent::PinZoom);
+            });
+        }
+    }
+
+    fn flush_pin_zoom(&mut self) {
+        for pin in &mut self.pins {
+            if pin.has_pending_zoom() {
+                pin.flush_zoom();
+            }
+        }
+        self.pin_zoom_at = Some(std::time::Instant::now());
+    }
+
+    fn open_note(&mut self, event_loop: &ActiveEventLoop) {
+        match crate::panels::Panel::new_note(event_loop, None) {
+            Some(panel) => {
+                panel.window.focus_window();
+                self.show_panel(panel);
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            None => tracing::error!("便签编辑窗建不出来"),
+        }
+    }
+
     fn show_panel(&mut self, panel: crate::panels::Panel) {
         self.downgrade_at = None;
         // 晾衣绳是「绳子挂在桌面上」，整窗透明，铺毛玻璃就成一块灰板了。

@@ -46,6 +46,8 @@ pub(crate) enum Kind {
     Exclude,
     /// 晾衣绳：顶部滑下的最近截图条。
     Shelf,
+    /// 新建 / 编辑便签的小窗。
+    NoteEdit,
 }
 
 /// 录屏后处理面板的状态。图片只在这里留一份像素。
@@ -73,6 +75,14 @@ pub(crate) enum Action {
     Delete(usize),
     /// 把晾衣绳上的第 n 张摘下来（不动历史，只重排绳）。
     ShelfRemove(usize),
+    /// 新建一张便签：绳尾的「＋」卡点了它。
+    NewNote,
+    /// 把某张便签的正文写回剪贴板。
+    CopyNote(u64),
+    /// 删掉某张便签（从 notes.json 里也抹掉）。
+    DeleteNote(u64),
+    /// 编辑窗回车：把草稿存成便签。
+    SaveNote,
     /// 复制文字窗的全部内容。
     CopyText,
     /// 按当前裁剪框 + 压缩档导出。
@@ -109,6 +119,14 @@ pub(crate) enum ShelfCard {
         index: usize,
         link: bool,
     },
+    /// 自己手写的便签，长住在绳上。
+    Manual {
+        id: u64,
+        text: String,
+        label: String,
+    },
+    /// 绳尾的「＋」卡。
+    Add,
 }
 
 pub(crate) struct Panel {
@@ -139,6 +157,10 @@ pub(crate) struct Panel {
     shelf_cards: Vec<ShelfCard>,
     /// 晾衣绳每张卡片对应的「历史下标 + PNG 字节」，拖拽和预览要用。
     shelf_meta: Vec<(usize, Vec<u8>, bool)>,
+    /// 新建 / 编辑便签的草稿；只有 `Kind::NoteEdit` 用。
+    note_text: String,
+    /// 正在改哪张便签（`None` 表示新建）。
+    note_editing: Option<u64>,
 
     hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
@@ -199,11 +221,42 @@ impl Panel {
             .map(|card| match card {
                 ShelfCard::Photo { index, bytes, png, .. } => (*index, bytes.clone(), *png),
                 ShelfCard::Note { index, .. } => (*index, Vec::new(), false),
+                ShelfCard::Manual { .. } | ShelfCard::Add => (0, Vec::new(), false),
             })
             .collect();
         panel.shelf_cards = cards;
         panel.slide_from_top();
         Some(panel)
+    }
+
+    /// 便签编辑窗：`editing` 有值就是改旧便签，没有就是新建。
+    pub(crate) fn new_note(
+        event_loop: &ActiveEventLoop,
+        editing: Option<(u64, &str)>,
+    ) -> Option<Self> {
+        let mut panel = Self::new(
+            event_loop,
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ShelfTitle)),
+            f64::from(fraqon_overlay::noteedit::PW),
+            f64::from(fraqon_overlay::noteedit::PH),
+            Kind::NoteEdit,
+        )?;
+        panel.window.set_ime_allowed(true);
+        if let Some((id, text)) = editing {
+            panel.note_editing = Some(id);
+            panel.note_text = text.to_string();
+        }
+        panel.join_all_spaces();
+        Some(panel)
+    }
+
+    /// 编辑窗里的草稿，回车时由 macos 取走落盘。
+    pub(crate) fn note_draft(&self) -> (&str, Option<u64>) {
+        (self.note_text.as_str(), self.note_editing)
+    }
+
+    pub(crate) fn is_note_edit(&self) -> bool {
+        matches!(self.kind, Kind::NoteEdit)
     }
 
     /// 排除应用窗。
@@ -353,6 +406,8 @@ impl Panel {
             clip_query: String::new(),
             exclude_rows: Vec::new(),
             shelf_cards: Vec::new(),
+            note_text: String::new(),
+            note_editing: None,
             shelf_meta: Vec::new(),
             hover_record: None,
             opened: std::time::Instant::now(),
@@ -525,6 +580,20 @@ impl Panel {
                 let max = textview::layout(self.lw(), self.lh(), body).max_scroll;
                 self.scroll = self.scroll.min(max);
             }
+            Kind::NoteEdit => {
+                let scene = fraqon_overlay::noteedit::Scene {
+                    text: &self.note_text,
+                    theme,
+                    scale: self.scale as f32,
+                    hint: "回车保存 · Esc 取消",
+                };
+                let buffer = self.presenter.buffer_mut();
+                // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
+                let bytes = unsafe {
+                    std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), buffer.len() * 4)
+                };
+                fraqon_overlay::noteedit::render(bytes, w as usize, h as usize, self.scale as f32, &scene);
+            }
             Kind::Clipboard => {
                 let scene = clipview::Scene {
                     rows: &self.clip_rows,
@@ -547,13 +616,29 @@ impl Panel {
                             image: Some(image),
                             text: "",
                             link: false,
+                            add: false,
                             label: label.clone(),
                         },
                         ShelfCard::Note { text, label, link, .. } => fraqon_overlay::shelfview::Item {
                             image: None,
                             text,
                             link: *link,
+                            add: false,
                             label: label.clone(),
+                        },
+                        ShelfCard::Manual { text, label, .. } => fraqon_overlay::shelfview::Item {
+                            image: None,
+                            text,
+                            link: false,
+                            add: false,
+                            label: label.clone(),
+                        },
+                        ShelfCard::Add => fraqon_overlay::shelfview::Item {
+                            image: None,
+                            text: "",
+                            link: false,
+                            add: true,
+                            label: String::new(),
                         },
                     })
                     .collect();
@@ -671,6 +756,10 @@ impl Panel {
                 return self.key(&event.logical_key);
             }
             // 中文输入法上屏走 Ime，不会变成 KeyboardInput：这里收下来当搜索词。
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_note_edit() => {
+                self.note_text.push_str(&text);
+                self.window.request_redraw();
+            }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_clipboard() => {
                 if !text.is_empty() {
                     self.clip_query.push_str(text);
@@ -791,6 +880,11 @@ impl Panel {
 
     /// 晾衣绳要整窗透明，不能铺毛玻璃底。
     /// 从绳上摘掉一张：图、标签、原始字节三份对齐着删，然后重排。
+    /// 绳上现在挂着哪些卡（macos 用来按 id 找便签、定位叉号对应的那张）。
+    pub(crate) fn shelf_cards(&self) -> &[ShelfCard] {
+        &self.shelf_cards
+    }
+
     pub(crate) fn remove_shelf(&mut self, index: usize) {
         if !self.is_shelf() || index >= self.shelf_cards.len() {
             return;
@@ -843,7 +937,12 @@ impl Panel {
 
     /// 绳上还有没有照片（摘光了就该收）。
     pub(crate) fn shelf_empty(&self) -> bool {
-        self.is_shelf() && self.shelf_cards.is_empty()
+        // 绳尾那个「＋」不算内容：照片和便签都摘光了就该收起来。
+        self.is_shelf()
+            && !self
+                .shelf_cards
+                .iter()
+                .any(|card| !matches!(card, ShelfCard::Add))
     }
 
     pub(crate) fn is_shelf(&self) -> bool {
@@ -907,6 +1006,7 @@ impl Panel {
                 self.hover_button = textview::hit(&layout, x, y);
             }
             Kind::Record => {}
+            Kind::NoteEdit => {}
             Kind::Exclude => {
                 let layout = fraqon_overlay::applist::layout(
                     self.lw(),
@@ -966,6 +1066,8 @@ impl Panel {
             }
             // 录屏后处理窗的点击走 `record_event`，这里只是补齐 match。
             Kind::Record => Action::None,
+            // 便签编辑窗只有键盘，鼠标点了不做事。
+            Kind::NoteEdit => Action::None,
             Kind::Exclude => {
                 let layout = fraqon_overlay::applist::layout(
                     self.lw(),
@@ -986,7 +1088,12 @@ impl Panel {
             self.shelf_card,
         );
                 if let Some(index) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
-                    return Action::ShelfRemove(index);
+                    // 手写便签的叉号是真删除：绳上和 notes.json 里一起抹掉。
+                    return match self.shelf_cards.get(index) {
+                        Some(ShelfCard::Manual { id, .. }) => Action::DeleteNote(*id),
+                        Some(ShelfCard::Add) | None => Action::None,
+                        _ => Action::ShelfRemove(index),
+                    };
                 }
                 let Some(index) = fraqon_overlay::shelfview::hit(&layout, x, y) else {
                     self.selected = None;
@@ -1001,8 +1108,12 @@ impl Panel {
                     }
                 }
                 // 点一下就是「拿这张去用」：写回剪贴板并收起晾衣绳。
-                match self.shelf_meta.get(index) {
-                    Some((original, _, _)) => Action::CopyClip(*original),
+                match self.shelf_cards.get(index) {
+                    Some(ShelfCard::Photo { index, .. }) | Some(ShelfCard::Note { index, .. }) => {
+                        Action::CopyClip(*index)
+                    }
+                    Some(ShelfCard::Manual { id, .. }) => Action::CopyNote(*id),
+                    Some(ShelfCard::Add) => Action::NewNote,
                     None => Action::None,
                 }
             }
@@ -1029,6 +1140,25 @@ impl Panel {
     }
 
     fn key(&mut self, key: &Key) -> Action {
+        // 便签编辑窗：自己吃键盘，别让 Ctrl+C、Backspace 落到别处。
+        if self.is_note_edit() {
+            match key {
+                Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
+                Key::Named(winit::keyboard::NamedKey::Enter) => return Action::SaveNote,
+                Key::Named(winit::keyboard::NamedKey::Backspace) => {
+                    self.note_text.pop();
+                }
+                Key::Named(winit::keyboard::NamedKey::Delete) => {}
+                Key::Character(text)
+                    if !self.modifiers.super_key() && !self.modifiers.control_key() =>
+                {
+                    self.note_text.push_str(text);
+                }
+                _ => {}
+            }
+            self.window.request_redraw();
+            return Action::None;
+        }
         if self.is_clipboard() {
             match key {
                 Key::Named(winit::keyboard::NamedKey::Escape) => {
@@ -1104,7 +1234,7 @@ impl Panel {
                             .selected
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
-                        Kind::Record | Kind::Exclude | Kind::Shelf => Action::None,
+                        Kind::Record | Kind::Exclude | Kind::Shelf | Kind::NoteEdit => Action::None,
                         Kind::Clipboard => self
                             .selected
                             .or(self.hover)
@@ -1128,7 +1258,8 @@ impl Panel {
             | Kind::Record
             | Kind::Clipboard
             | Kind::Exclude
-            | Kind::Shelf => None,
+            | Kind::Shelf
+            | Kind::NoteEdit => None,
         }
     }
 

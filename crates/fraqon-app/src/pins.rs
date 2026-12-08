@@ -50,6 +50,8 @@ pub(crate) struct PinWindow {
     options: PinOptions,
     /// 上一次左键按下的时刻与位置，用来认双击。
     last_press: Option<(Instant, winit::dpi::PhysicalPosition<f64>)>,
+    /// 攒着还没画的滚轮步数：触控板一次推十几条事件，逐条重排窗口会卡。
+    zoom_pending: f32,
 }
 
 /// 双击判定窗口：0.45 秒内、同一处 5pt 以内。
@@ -91,6 +93,7 @@ impl PinWindow {
             cursor: winit::dpi::PhysicalPosition::new(0.0, 0.0),
             options,
             last_press: None,
+            zoom_pending: 0.0,
         };
         if options.material {
             // 贴图内容不透明时这层被完全盖住；只有降到半透明才看得见。
@@ -127,7 +130,19 @@ impl PinWindow {
 
     /// 滚轮缩放，锚定左上角（窗口跟着变大变小，位置不动）。
     pub(crate) fn zoom(&mut self, steps: f32) {
-        if !self.state.zoom_by_step(steps) {
+        // 只记账，真正的缩放在 `flush_zoom` 里一次做完：触控板一推是十几条事件，
+        // 每条都重设窗口尺寸 + 全图重画，就会一顿一顿。
+        self.zoom_pending = (self.zoom_pending + steps).clamp(-8.0, 8.0);
+    }
+
+    pub(crate) fn has_pending_zoom(&self) -> bool {
+        self.zoom_pending.abs() > f32::EPSILON
+    }
+
+    /// 把攒下的滚轮步数一次应用：改窗口尺寸 + 重画一张。
+    pub(crate) fn flush_zoom(&mut self) {
+        let steps = std::mem::take(&mut self.zoom_pending);
+        if steps == 0.0 || !self.state.zoom_by_step(steps) {
             return;
         }
         let logical = self.state.window_size(self.frame.size, self.frame.scale);

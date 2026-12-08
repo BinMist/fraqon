@@ -80,7 +80,12 @@ impl Presenter {
         self.width = width;
         self.height = height;
         self.contents_scale = contents_scale;
-        self.buffer = vec![0; (width as usize) * (height as usize)];
+        // 缩放时尺寸每帧都在变：复用容量，别每次重新分配一整块再清零。
+        let len = width as usize * height as usize;
+        if self.buffer.len() < len {
+            self.buffer.reserve(len - self.buffer.len());
+        }
+        self.buffer.resize(len, 0);
         self.layer.setContentsScale(contents_scale);
         self.layer.setFrame(self.root.bounds());
     }

@@ -19,6 +19,7 @@ pub mod clipview;
 pub mod export;
 pub mod pin;
 pub mod pinlib;
+pub mod noteedit;
 pub mod prefs;
 pub mod recview;
 pub mod renderer;
