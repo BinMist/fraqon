@@ -6,6 +6,7 @@
 //! 坐标约定：调用方负责把画布平移到选区原点并按 `scale` 缩放，这里收到的
 //! 都是逻辑点。
 
+use fraqon_core::geometry::{Logical, Point};
 use fraqon_core::{Shape, TextDraft, Tool};
 use fraqon_ui::{Color, Radius, Theme};
 use skia_safe::{Canvas, Font, FontMgr, FontStyle, Paint, PaintStyle, PathBuilder, Rect};
@@ -14,14 +15,34 @@ use skia_safe::{Canvas, Font, FontMgr, FontStyle, Paint, PaintStyle, PathBuilder
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarButton {
     Rect,
+    Ellipse,
     Arrow,
     Text,
+    Pen,
+    Highlight,
+    Mosaic,
     Undo,
     Redo,
     Drag,
     Pin,
     Done,
     Cancel,
+}
+
+impl ToolbarButton {
+    /// 这个按钮代表哪个工具；动作类按钮返回 `None`。
+    pub fn tool(self) -> Option<Tool> {
+        match self {
+            ToolbarButton::Rect => Some(Tool::Rect),
+            ToolbarButton::Ellipse => Some(Tool::Ellipse),
+            ToolbarButton::Arrow => Some(Tool::Arrow),
+            ToolbarButton::Text => Some(Tool::Text),
+            ToolbarButton::Pen => Some(Tool::Pen),
+            ToolbarButton::Highlight => Some(Tool::Highlight),
+            ToolbarButton::Mosaic => Some(Tool::Mosaic),
+            _ => None,
+        }
+    }
 }
 
 /// 编辑态的一帧快照。由 app 每帧填，避免渲染器反向依赖应用状态。
@@ -41,11 +62,15 @@ const BTN: f32 = 34.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
 
-fn buttons() -> [ToolbarButton; 9] {
+fn buttons() -> [ToolbarButton; 13] {
     [
         ToolbarButton::Rect,
+        ToolbarButton::Ellipse,
         ToolbarButton::Arrow,
         ToolbarButton::Text,
+        ToolbarButton::Pen,
+        ToolbarButton::Highlight,
+        ToolbarButton::Mosaic,
         ToolbarButton::Undo,
         ToolbarButton::Redo,
         ToolbarButton::Drag,
@@ -167,12 +192,7 @@ fn draw_toolbar_scaled(
                 &line,
             );
         }
-        let active = match button {
-            ToolbarButton::Rect => view.tool == Tool::Rect,
-            ToolbarButton::Arrow => view.tool == Tool::Arrow,
-            ToolbarButton::Text => view.tool == Tool::Text,
-            _ => false,
-        };
+        let active = button.tool() == Some(view.tool);
         let enabled = match button {
             ToolbarButton::Undo => view.can_undo,
             ToolbarButton::Redo => view.can_redo,
@@ -236,6 +256,38 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
             let r = Rect::from_xywh(cx - 7.0, cy - 6.0, 14.0, 12.0);
             canvas.draw_round_rect(r, 2.0, 2.0, &paint);
         }
+        ToolbarButton::Ellipse => {
+            canvas.draw_oval(Rect::from_xywh(cx - 8.0, cy - 6.5, 16.0, 13.0), &paint);
+        }
+        ToolbarButton::Pen => {
+            // 笔身 + 笔尖：一根斜线加一个小实心三角，别画成「箭头」。
+            canvas.draw_line((cx - 7.0, cy + 7.0), (cx + 5.0, cy - 5.0), &paint);
+            let mut nib = PathBuilder::new();
+            nib.move_to((cx + 8.0, cy - 8.0));
+            nib.line_to((cx + 2.0, cy - 6.0));
+            nib.line_to((cx + 6.0, cy - 2.0));
+            nib.close();
+            let mut fill = paint.clone();
+            fill.set_style(PaintStyle::Fill);
+            canvas.draw_path(&nib.detach(), &fill);
+        }
+        ToolbarButton::Highlight => {
+            // 一根粗斜线 + 一条细线，表示「宽笔触」。
+            let mut wide = paint.clone();
+            wide.set_stroke_width(6.0);
+            wide.set_color(skia_color(fg.with_alpha(150)));
+            canvas.draw_line((cx - 8.0, cy + 6.0), (cx + 8.0, cy - 6.0), &wide);
+            canvas.draw_line((cx - 8.0, cy + 6.0), (cx + 8.0, cy - 6.0), &paint);
+        }
+        ToolbarButton::Mosaic => {
+            // 2×2 小方块，留缝，一眼看出是「打码」。
+            let mut fill = paint.clone();
+            fill.set_style(PaintStyle::Fill);
+            for (dx, dy) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
+                let r = Rect::from_xywh(cx + dx, cy + dy, 6.0, 6.0);
+                canvas.draw_rect(r, &fill);
+            }
+        }
         ToolbarButton::Arrow => {
             let mut path = PathBuilder::new();
             path.move_to((cx - 8.0, cy + 7.0));
@@ -285,21 +337,43 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
     let _ = theme;
 }
 
+/// 马赛克要用的底图像素。
+///
+/// 马赛克本身只记范围，像素必须现取——覆盖层从窗口底图取，导出从裁剪帧取。
+/// 两个调用点的坐标系不同，所以这里显式给出「图的左上角在标注坐标系里的位置」
+/// 与「一个逻辑点是几个像素」。
+#[derive(Clone, Copy, Debug)]
+pub struct MosaicSource<'a> {
+    /// 紧密排列的 RGBA8888（非预乘）。
+    pub rgba: &'a [u8],
+    pub width: usize,
+    pub height: usize,
+    /// 图片左上角在标注坐标系（选区左上角为原点的逻辑点）里的位置。
+    pub origin: (f32, f32),
+    pub pixels_per_point: f32,
+}
+
 /// 画已有标注 + 正在拖的草稿 + 正在输入的文字。
 ///
 /// `region` 是允许绘制的范围（物理像素，选区），标注按逻辑点绘制，因此内部
 /// 先切到 `region` 原点再按 `scale` 放大。
-pub fn draw_annotations(canvas: &Canvas, region: Rect, view: &AnnotateView, theme: Theme) {
+pub fn draw_annotations(
+    canvas: &Canvas,
+    region: Rect,
+    view: &AnnotateView,
+    theme: Theme,
+    mosaic: Option<MosaicSource<'_>>,
+) {
     canvas.save();
     canvas.clip_rect(region, skia_safe::ClipOp::Intersect, true);
     canvas.translate((region.left(), region.top()));
     canvas.scale((view.scale, view.scale));
 
     for shape in &view.shapes {
-        draw_shape(canvas, shape, theme);
+        draw_shape(canvas, shape, theme, mosaic);
     }
     if let Some(draft) = view.draft.as_ref() {
-        draw_shape(canvas, draft, theme);
+        draw_shape(canvas, draft, theme, mosaic);
     }
     if let Some(text) = view.text.as_ref() {
         draw_text_draft(canvas, text, theme);
@@ -308,13 +382,18 @@ pub fn draw_annotations(canvas: &Canvas, region: Rect, view: &AnnotateView, them
 }
 
 /// 导出用：在已经缩放好的画布上画标注（坐标仍是逻辑点）。
-pub fn draw_shapes_for_export(canvas: &Canvas, shapes: &[Shape], theme: Theme) {
+pub fn draw_shapes_for_export(
+    canvas: &Canvas,
+    shapes: &[Shape],
+    theme: Theme,
+    mosaic: Option<MosaicSource<'_>>,
+) {
     for shape in shapes {
-        draw_shape(canvas, shape, theme);
+        draw_shape(canvas, shape, theme, mosaic);
     }
 }
 
-fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme) {
+fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<MosaicSource<'_>>) {
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_style(PaintStyle::Stroke);
@@ -331,6 +410,34 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme) {
             paint.set_color(skia_color(theme.accent));
             paint.set_stroke_width(*stroke);
             canvas.draw_rect(to_skia_rect(*rect), &paint);
+        }
+        Shape::Ellipse { rect, stroke } => {
+            paint.set_stroke_width(stroke + 1.5);
+            paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
+            canvas.draw_oval(to_skia_rect(*rect), &paint);
+            paint.set_color(skia_color(theme.accent));
+            paint.set_stroke_width(*stroke);
+            canvas.draw_oval(to_skia_rect(*rect), &paint);
+        }
+        Shape::Pen { points, stroke } => {
+            // 先用半透明黑垫一层，浅色截图和深色截图上都能看清。
+            paint.set_stroke_width(stroke + 1.5);
+            paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
+            draw_polyline(canvas, points, &paint);
+            paint.set_stroke_width(*stroke);
+            paint.set_color(skia_color(theme.accent));
+            draw_polyline(canvas, points, &paint);
+        }
+        Shape::Highlight { points, stroke } => {
+            // 荧光笔不做黑边：它本来就是「盖一层颜色」，描边反而脏。
+            paint.set_stroke_width(*stroke);
+            paint.set_color(skia_color(HIGHLIGHT_COLOR));
+            draw_polyline(canvas, points, &paint);
+        }
+        Shape::Mosaic { rect, block } => {
+            if let Some(source) = mosaic {
+                draw_mosaic(canvas, to_skia_rect(*rect), *block, &source);
+            }
         }
         Shape::Arrow { from, to, stroke } => {
             paint.set_stroke_width(stroke + 1.5);
@@ -378,6 +485,78 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme) {
             );
         }
     }
+}
+
+// 荧光笔的颜色：饱和黄 + 六成不透明，浅底和深底上都看得出「高亮」。
+const HIGHLIGHT_COLOR: Color = Color::rgba(255, 214, 10, 150);
+
+fn draw_polyline(canvas: &Canvas, points: &[Point<Logical>], paint: &Paint) {
+    if points.is_empty() {
+        return;
+    }
+    if points.len() == 1 {
+        canvas.draw_circle((points[0].x as f32, points[0].y as f32), 1.0, paint);
+        return;
+    }
+    let mut path = PathBuilder::new();
+    path.move_to((points[0].x as f32, points[0].y as f32));
+    for point in &points[1..] {
+        path.line_to((point.x as f32, point.y as f32));
+    }
+    canvas.draw_path(&path.detach(), paint);
+}
+
+// 马赛克：按块取样，块内填同一个颜色。
+//
+// 块网格对齐到 block 的整数倍，两笔相邻时格子不会错位。块各向外扩半个像素，
+// 否则 1x 屏上会出现发丝缝。
+fn draw_mosaic(canvas: &Canvas, rect: Rect, block: f32, source: &MosaicSource<'_>) {
+    if block <= 1.0 || source.width == 0 || source.height == 0 {
+        return;
+    }
+    let ppp = source.pixels_per_point.max(0.01);
+    let left = rect.left();
+    let top = rect.top();
+    let right = rect.right();
+    let bottom = rect.bottom();
+
+    canvas.save();
+    canvas.clip_rect(rect, skia_safe::ClipOp::Intersect, true);
+
+    let mut paint = Paint::default();
+    paint.set_anti_alias(false);
+
+    let mut y = (top / block).floor() * block;
+    while y < bottom {
+        let mut x = (left / block).floor() * block;
+        while x < right {
+            // 取块中心那一个像素，颜色就是它的颜色。
+            let cx = x + block / 2.0;
+            let cy = y + block / 2.0;
+            let sx = ((cx - source.origin.0) * ppp).floor();
+            let sy = ((cy - source.origin.1) * ppp).floor();
+            if sx >= 0.0 && sy >= 0.0 {
+                let (px, py) = (sx as usize, sy as usize);
+                if px < source.width && py < source.height {
+                    let index = (py * source.width + px) * 4;
+                    let rgba = &source.rgba[index..index + 4];
+                    paint.set_color(skia_safe::Color::from_argb(
+                        rgba[3], rgba[0], rgba[1], rgba[2],
+                    ));
+                    let cell = Rect::from_ltrb(
+                        (x - 0.5).max(left),
+                        (y - 0.5).max(top),
+                        (x + block + 0.5).min(right),
+                        (y + block + 0.5).min(bottom),
+                    );
+                    canvas.draw_rect(cell, &paint);
+                }
+            }
+            x += block;
+        }
+        y += block;
+    }
+    canvas.restore();
 }
 
 fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, theme: Theme) {
@@ -504,7 +683,15 @@ pub fn compose_export(
     canvas.clear(skia_safe::Color::TRANSPARENT);
     canvas.draw_image(&image, (0.0, 0.0), None);
     canvas.scale((scale, scale));
-    draw_shapes_for_export(canvas, shapes, theme);
+    // 马赛克从裁剪帧里取像素：帧就是选区本身，所以原点在 (0,0)。
+    let mosaic = MosaicSource {
+        rgba: &frame.rgba,
+        width: w as usize,
+        height: h as usize,
+        origin: (0.0, 0.0),
+        pixels_per_point: scale,
+    };
+    draw_shapes_for_export(canvas, shapes, theme, Some(mosaic));
 
     let mut bytes = vec![0u8; (w * h * 4) as usize];
     let out_info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Unpremul, None);

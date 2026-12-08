@@ -45,6 +45,27 @@ fn shapes() -> Vec<Shape> {
             text: "Fraqon 标注".into(),
             size: 14.0,
         },
+        Shape::Ellipse {
+            rect: Rect::new(420.0, 40.0, 170.0, 110.0),
+            stroke: 3.0,
+        },
+        Shape::Pen {
+            points: (0..60)
+                .map(|i| {
+                    let t = i as f64 / 10.0;
+                    Point::new(60.0 + t * 16.0, 130.0 + t.sin() * 20.0)
+                })
+                .collect(),
+            stroke: 3.0,
+        },
+        Shape::Highlight {
+            points: vec![Point::new(60.0, 290.0), Point::new(520.0, 300.0)],
+            stroke: 16.0,
+        },
+        Shape::Mosaic {
+            rect: Rect::new(300.0, 200.0, 230.0, 160.0),
+            block: 9.0,
+        },
     ]
 }
 

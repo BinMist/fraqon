@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use fraqon_ui::{Color, Radius, Theme};
 
-use crate::annotate::{AnnotateView, ToolbarButton, draw_annotations, draw_toolbar, ui_font};
+use crate::annotate::{
+    AnnotateView, MosaicSource, ToolbarButton, draw_annotations, draw_toolbar, ui_font,
+};
 use fraqon_core::magnifier::Magnifier;
 use skia_safe::{
     AlphaType, Canvas, ClipOp, ColorType, Data, FilterMode, Image, ImageInfo, Paint, PaintStyle,
@@ -170,7 +172,19 @@ impl OverlayRenderer {
         if let Some(view) = scene.annotate.as_ref() {
             // 标注态：不再画控制点与准星，避免和「正在画的东西」抢注意力。
             draw_selection_border(canvas, scene.selection, scene.theme);
-            draw_annotations(canvas, scene.selection, view, scene.theme);
+            // 马赛克要读底图：窗口底图是整窗物理像素，先把它挪到「选区原点」的
+            // 标注坐标系里，再把一个逻辑点换算成 scale 个像素。
+            let mosaic = self.backdrop_px.as_ref().map(|backdrop| MosaicSource {
+                rgba: &backdrop.rgba,
+                width: backdrop.width as usize,
+                height: backdrop.height as usize,
+                origin: (
+                    -scene.selection.left() / view.scale.max(0.01),
+                    -scene.selection.top() / view.scale.max(0.01),
+                ),
+                pixels_per_point: view.scale,
+            });
+            draw_annotations(canvas, scene.selection, view, scene.theme, mosaic);
             draw_toolbar(
                 canvas,
                 w,

@@ -1,4 +1,4 @@
-//! 标注模型：矩形、箭头、文字，附带撤销/重做。
+//! 标注模型：矩形、椭圆、箭头、文字、画笔、荧光笔、马赛克，附带撤销/重做。
 //!
 //! 坐标一律是**相对选区左上角的逻辑点**。这样导出时只要把画布平移到选区原点
 //! 再乘 scale，覆盖层与成品用的是同一套坐标，不会出现「画在这里、存出来偏
@@ -12,16 +12,24 @@ use crate::geometry::{Logical, Point, Rect};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Rect,
+    Ellipse,
     Arrow,
     Text,
+    Pen,
+    Highlight,
+    Mosaic,
 }
 
 impl Tool {
     pub fn label(self) -> &'static str {
         match self {
             Tool::Rect => "矩形",
+            Tool::Ellipse => "椭圆",
             Tool::Arrow => "箭头",
             Tool::Text => "文字",
+            Tool::Pen => "画笔",
+            Tool::Highlight => "荧光笔",
+            Tool::Mosaic => "马赛克",
         }
     }
 }
@@ -32,6 +40,25 @@ pub enum Shape {
     Rect {
         rect: Rect<Logical>,
         stroke: f32,
+    },
+    Ellipse {
+        rect: Rect<Logical>,
+        stroke: f32,
+    },
+    /// 自由手绘。点已经按最小步长抽稀过，不会一步一个像素地堆。
+    Pen {
+        points: Vec<Point<Logical>>,
+        stroke: f32,
+    },
+    /// 荧光笔：同一条折线，画的时候更粗、半透明、加法叠加。
+    Highlight {
+        points: Vec<Point<Logical>>,
+        stroke: f32,
+    },
+    /// 马赛克：只记范围与块边长，像素从底图上现取，所以撤销/重做不占内存。
+    Mosaic {
+        rect: Rect<Logical>,
+        block: f32,
     },
     Arrow {
         from: Point<Logical>,
@@ -49,6 +76,13 @@ impl Shape {
     /// 拖动范围小于这个距离就不算一条标注，避免误点留下碎屑。
     pub const MIN_EXTENT: f64 = 4.0;
 }
+
+/// 马赛克的块边长（逻辑点）。太大糊成一片，太小看不出「打码」的意图。
+pub const MOSAIC_BLOCK: f32 = 9.0;
+/// 画笔/荧光笔的最小采点步长。鼠标 120 Hz，全记下来一条线就是上千个点。
+pub const PEN_STEP: f64 = 1.5;
+/// 荧光笔的线宽。比画笔粗得多，覆盖两三行正文。
+pub const HIGHLIGHT_STROKE: f32 = 16.0;
 
 /// 正在输入的文字。
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +169,30 @@ impl Annotator {
                     stroke: self.stroke,
                 });
             }
+            Tool::Ellipse => {
+                self.draft = Some(Shape::Ellipse {
+                    rect: Rect::new(at.x, at.y, 0.0, 0.0),
+                    stroke: self.stroke,
+                });
+            }
+            Tool::Mosaic => {
+                self.draft = Some(Shape::Mosaic {
+                    rect: Rect::new(at.x, at.y, 0.0, 0.0),
+                    block: MOSAIC_BLOCK,
+                });
+            }
+            Tool::Pen => {
+                self.draft = Some(Shape::Pen {
+                    points: vec![at],
+                    stroke: self.stroke,
+                });
+            }
+            Tool::Highlight => {
+                self.draft = Some(Shape::Highlight {
+                    points: vec![at],
+                    stroke: HIGHLIGHT_STROKE,
+                });
+            }
             Tool::Arrow => {
                 self.draft = Some(Shape::Arrow {
                     from: at,
@@ -164,6 +222,28 @@ impl Annotator {
                     stroke,
                 });
             }
+            Some(Shape::Ellipse { rect, stroke }) => {
+                let start = Point::new(rect.left(), rect.top());
+                self.draft = Some(Shape::Ellipse {
+                    rect: Rect::from_points(start, at),
+                    stroke,
+                });
+            }
+            Some(Shape::Mosaic { rect, block }) => {
+                let start = Point::new(rect.left(), rect.top());
+                self.draft = Some(Shape::Mosaic {
+                    rect: Rect::from_points(start, at),
+                    block,
+                });
+            }
+            Some(Shape::Pen { mut points, stroke }) => {
+                push_sample(&mut points, at);
+                self.draft = Some(Shape::Pen { points, stroke });
+            }
+            Some(Shape::Highlight { mut points, stroke }) => {
+                push_sample(&mut points, at);
+                self.draft = Some(Shape::Highlight { points, stroke });
+            }
             Some(Shape::Arrow { from, stroke, .. }) => {
                 self.draft = Some(Shape::Arrow {
                     from,
@@ -181,10 +261,13 @@ impl Annotator {
             return false;
         };
         let keep = match &draft {
-            Shape::Rect { rect, .. } => {
+            Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
                 rect.size.width >= Shape::MIN_EXTENT && rect.size.height >= Shape::MIN_EXTENT
             }
             Shape::Arrow { from, to, .. } => from.distance_to(*to) >= Shape::MIN_EXTENT,
+            Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
+                path_length(points) >= Shape::MIN_EXTENT
+            }
             Shape::Text { .. } => false,
         };
         if keep {
@@ -268,6 +351,24 @@ impl Annotator {
         self.draft = None;
         self.text = None;
     }
+}
+
+/// 只有挪够了最小步长才记一个点，否则一条线会堆成上千个几乎重合的点。
+fn push_sample(points: &mut Vec<Point<Logical>>, at: Point<Logical>) {
+    if let Some(last) = points.last()
+        && last.distance_to(at) < PEN_STEP
+    {
+        return;
+    }
+    points.push(at);
+}
+
+/// 折线总长，用来判断「笔尖真的动过」。
+fn path_length(points: &[Point<Logical>]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| pair[0].distance_to(pair[1]))
+        .sum()
 }
 
 #[cfg(test)]
@@ -364,6 +465,99 @@ mod tests {
         a.insert_text("x");
         assert!(a.undo(), "第一次撤销应吃掉待输入文字");
         assert_eq!(a.shapes().len(), 1, "已落下的矩形还在");
+    }
+
+    #[test]
+    fn ellipse_normalizes_like_rect() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Ellipse);
+        a.press(p(120.0, 90.0));
+        a.drag(p(40.0, 30.0));
+        assert!(a.release());
+        let Shape::Ellipse { rect, .. } = &a.shapes()[0] else {
+            panic!("应是椭圆");
+        };
+        assert_eq!(
+            (rect.left(), rect.top(), rect.size.width, rect.size.height),
+            (40.0, 30.0, 80.0, 60.0)
+        );
+    }
+
+    /// 屏幕 120 Hz 鼠标全记下来一条线就是上千个点，必须按最小步长抽稀。
+    #[test]
+    fn pen_thins_out_samples() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Pen);
+        a.press(p(0.0, 0.0));
+        for i in 1..=40 {
+            a.drag(p(f64::from(i) * 0.2, 0.0));
+        }
+        let Shape::Pen { points, .. } = a.draft().expect("应有草稿") else {
+            panic!("应是画笔");
+        };
+        assert!(
+            points.len() < 10,
+            "40 次 0.2pt 的移动应被抽稀，实际记了 {} 个点",
+            points.len()
+        );
+    }
+
+    #[test]
+    fn pen_needs_real_movement() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Pen);
+        a.press(p(10.0, 10.0));
+        a.drag(p(11.0, 10.0));
+        assert!(!a.release(), "一两个像素的点不该留下一条线");
+    }
+
+    #[test]
+    fn highlight_is_fat_and_pen_is_thin() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Pen);
+        a.press(p(0.0, 20.0));
+        a.drag(p(80.0, 20.0));
+        a.release();
+
+        a.set_tool(Tool::Highlight);
+        a.press(p(0.0, 60.0));
+        a.drag(p(80.0, 60.0));
+        a.release();
+
+        let Shape::Pen { stroke: pen, .. } = &a.shapes()[0] else {
+            panic!("应是画笔");
+        };
+        let Shape::Highlight { stroke: hi, .. } = &a.shapes()[1] else {
+            panic!("应是荧光笔");
+        };
+        assert!(hi > pen, "荧光笔必须比画笔粗：{hi} vs {pen}");
+    }
+
+    #[test]
+    fn mosaic_stores_area_and_block_size() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Mosaic);
+        a.press(p(30.0, 30.0));
+        a.drag(p(90.0, 70.0));
+        assert!(a.release());
+        let Shape::Mosaic { rect, block } = &a.shapes()[0] else {
+            panic!("应是马赛克");
+        };
+        assert_eq!((rect.size.width, rect.size.height), (60.0, 40.0));
+        assert_eq!(*block, MOSAIC_BLOCK);
+    }
+
+    #[test]
+    fn pen_undo_redo_round_trips() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Pen);
+        a.press(p(0.0, 0.0));
+        a.drag(p(30.0, 30.0));
+        assert!(a.release());
+        assert!(a.undo());
+        assert!(a.shapes().is_empty());
+        assert!(a.redo());
+        assert_eq!(a.shapes().len(), 1);
     }
 
     #[test]

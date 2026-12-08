@@ -532,10 +532,11 @@ impl App {
         button: fraqon_overlay::ToolbarButton,
     ) {
         use fraqon_overlay::ToolbarButton as B;
+        // 工具类按钮一律走 `tool()`，新增工具时不用再改这张表。
+        if let Some(tool) = button.tool() {
+            self.annotator.set_tool(tool);
+        }
         match button {
-            B::Rect => self.annotator.set_tool(Tool::Rect),
-            B::Arrow => self.annotator.set_tool(Tool::Arrow),
-            B::Text => self.annotator.set_tool(Tool::Text),
             B::Undo => {
                 self.annotator.undo();
             }
@@ -546,6 +547,8 @@ impl App {
                 self.start_drag();
                 return;
             }
+            // 工具类按钮已经在上面统一处理了。
+            B::Rect | B::Ellipse | B::Arrow | B::Text | B::Pen | B::Highlight | B::Mosaic => {}
             B::Pin => {
                 self.pin_capture(event_loop);
                 return;
@@ -642,9 +645,14 @@ impl App {
                 self.redraw();
             }
             Key::Character(ch) => match ch.to_lowercase().as_str() {
+                // 1/2/3 保持老手感，其余工具用 4–7，不挪已有的键位。
                 "1" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Rect),
                 "2" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Arrow),
                 "3" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Text),
+                "4" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Ellipse),
+                "5" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pen),
+                "6" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Highlight),
+                "7" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Mosaic),
                 "p" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pin),
                 "c" => self.copy_cursor_color(),
                 _ => {}
