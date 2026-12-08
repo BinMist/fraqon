@@ -1354,3 +1354,12 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 验证：`FRAQON_AUTOTOGGLE=marketdemo` → 日志「插件已停用」，面板 20 → 19 条、插件命令消失、条目变「启用插件 · 市场示例」，再翻一次恢复、`disabled_plugins` 回空。截图 `/tmp/fq/plugin-off.png`。
 - 钩子：`FRAQON_AUTOPALETTE=<ms>` 直开命令面板、`FRAQON_AUTOTOGGLE=<id>` 启动时翻一次开关（自检用）。
 - 未做：设置页里的插件列表（目前只走命令面板）、单插件热键。
+
+## §52 设置页「插件」页签
+
+- 侧栏新增第 9 个页签「插件」（在「晾衣绳」与「关于」之间）；`PrefsTab::Plugins` + `PrefsItem::PluginToggle(i)` / `OpenPluginsDir`。
+- 内容：一行「打开插件目录」（右侧「打开」按钮，调 `open` 打开 `~/Library/Application Support/Fraqon/plugins`）+ 每个已装插件一行（名称 · 版本 + 启停开关）；开关即时写 `Settings.disabled_plugins`、重扫、保存，文案说明停用后文件仍在磁盘。
+- 数据通路：`PrefsWindow::new(event_loop, tab, plugins)`，`prefs::PluginInfo{id,name,version,enabled}`；`layout_with_plugins(tab, &plugins)` 动态追加插件行，`layout(tab)` 等价空列表，老测试不用改。`Row.label` 从 `&'static str` 改为 `String`，动态名称才放得进去。
+- 验证：`FRAQON_AUTOPREFS=8` 开插件页 → 「市场示例 · v0.2.0」「示例插件 · v0.1.0」两个开关均开；点开关 → 日志「插件已停用：marketdemo」，开关变灰、`disabled_plugins` 写入；再点恢复。截图 `/tmp/fq/prefs-plugins-off.png`。
+- 测试：overlay 47、prefs 46、app 20 全绿。
+- 未做：插件页里的「卸载」（删目录）、单插件命令热键、插件描述展示。

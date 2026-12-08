@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use fraqon_config::Settings;
-use fraqon_overlay::prefs::{self, PrefsItem, PrefsScene, PrefsTab};
+use fraqon_overlay::prefs::{self, PluginInfo, PrefsItem, PrefsScene, PrefsTab};
 use fraqon_ui::Theme;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
@@ -24,6 +24,8 @@ pub(crate) struct PrefsWindow {
     pub(crate) window: Arc<Window>,
     presenter: Presenter,
     pub(crate) tab: PrefsTab,
+    /// 插件页的数据：打开设置时由 app 层扫一遍传进来。
+    pub(crate) plugins: Vec<PluginInfo>,
     pub(crate) hover: Option<PrefsItem>,
     /// 正在拖的控件（目前只有质量滑杆）。
     pub(crate) dragging: Option<PrefsItem>,
@@ -38,7 +40,11 @@ pub(crate) struct PrefsWindow {
 }
 
 impl PrefsWindow {
-    pub(crate) fn new(event_loop: &ActiveEventLoop, tab: PrefsTab) -> Option<Self> {
+    pub(crate) fn new(
+        event_loop: &ActiveEventLoop,
+        tab: PrefsTab,
+        plugins: Vec<PluginInfo>,
+    ) -> Option<Self> {
         let t_start = std::time::Instant::now();
         let window = Arc::new(
             event_loop
@@ -73,6 +79,7 @@ impl PrefsWindow {
             window,
             presenter,
             tab,
+            plugins,
             hover: None,
             dragging: None,
             capturing: None,
@@ -118,14 +125,14 @@ impl PrefsWindow {
         position: PhysicalPosition<f64>,
     ) -> Option<PrefsItem> {
         let (x, y) = self.logical(position);
-        prefs::hit(&prefs::layout(self.tab), settings, x, y)
+        prefs::hit(&prefs::layout_with_plugins(self.tab, &self.plugins), settings, x, y)
     }
 
     /// 拖滑杆：某个物理横坐标在 `item` 这条滑杆上的取值。
     ///
     /// 找不到那一行就返回当前值，调用方据此判断「没变化」。
     pub(crate) fn slider_at(&self, item: PrefsItem, x_physical: f64) -> Option<u8> {
-        let layout = prefs::layout(self.tab);
+        let layout = prefs::layout_with_plugins(self.tab, &self.plugins);
         let row = layout.rows.iter().find(|row| row.item == item)?;
         let x = (x_physical / self.scale) as f32;
         Some(prefs::slider_at(item, row.control, x))
@@ -142,6 +149,7 @@ impl PrefsWindow {
             pointer: Some(self.logical(self.cursor)),
             theme,
             scale: self.scale as f32,
+            plugins: &self.plugins,
         };
         prefs::render(
             self.presenter.buffer_mut(),

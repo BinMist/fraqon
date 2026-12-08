@@ -76,6 +76,7 @@ fn main() {
                         }),
                     theme,
                     scale,
+                    plugins: &[],
                 },
             );
 

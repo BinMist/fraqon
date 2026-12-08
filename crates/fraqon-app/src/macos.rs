@@ -4102,6 +4102,23 @@ impl App {
         self.open_prefs_tab(event_loop, PrefsTab::General);
     }
 
+    /// 把当前插件状态转成设置页要显示的列表。
+    fn prefs_plugins(&self) -> Vec<fraqon_overlay::prefs::PluginInfo> {
+        self.all_plugins
+            .iter()
+            .map(|plugin| fraqon_overlay::prefs::PluginInfo {
+                id: plugin.manifest.id.clone(),
+                name: plugin.manifest.name.clone(),
+                version: plugin.manifest.version.clone(),
+                enabled: !self
+                    .settings
+                    .disabled_plugins
+                    .iter()
+                    .any(|id| id == &plugin.manifest.id),
+            })
+            .collect()
+    }
+
     fn open_prefs_tab(&mut self, event_loop: &ActiveEventLoop, tab: PrefsTab) {
         if let Some(prefs) = self.prefs.as_ref() {
             prefs.focus_window();
@@ -4114,7 +4131,11 @@ impl App {
             self.close_panel();
         }
         let started = Instant::now();
-        let Some(mut prefs) = crate::prefs::PrefsWindow::new(event_loop, tab) else {
+        self.rescan_plugins();
+        let plugins = self.prefs_plugins();
+        let Some(mut prefs) =
+            crate::prefs::PrefsWindow::new(event_loop, tab, plugins)
+        else {
             tracing::error!("偏好窗口创建失败");
             return;
         };
@@ -4348,6 +4369,20 @@ impl App {
         match item {
             I::Tab(tab) => {
                 prefs.tab = tab;
+                return;
+            }
+            I::PluginToggle(index) => {
+                if let Some(plugin) = prefs.plugins.get(index).cloned() {
+                    self.toggle_plugin(&plugin.id);
+                    prefs.plugins = self.prefs_plugins();
+                    prefs.render(&self.settings, self.panel_theme());
+                }
+                return;
+            }
+            I::OpenPluginsDir => {
+                let dir = crate::plugins::dir();
+                let _ = std::process::Command::new("open").arg(&dir).spawn();
+                tracing::info!("打开插件目录：{}", dir.display());
                 return;
             }
             I::Theme(index) => {

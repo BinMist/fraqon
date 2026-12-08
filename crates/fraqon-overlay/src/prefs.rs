@@ -51,11 +51,12 @@ pub enum PrefsTab {
     Pin,
     Clipboard,
     Shelf,
+    Plugins,
     About,
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 9] = [
+    pub const ALL: [PrefsTab; 10] = [
         PrefsTab::General,
         PrefsTab::Capture,
         PrefsTab::Effects,
@@ -64,6 +65,7 @@ impl PrefsTab {
         PrefsTab::Pin,
         PrefsTab::Clipboard,
         PrefsTab::Shelf,
+        PrefsTab::Plugins,
         PrefsTab::About,
     ];
 
@@ -78,6 +80,7 @@ impl PrefsTab {
             PrefsTab::Pin => t(Key::TabPin),
             PrefsTab::Clipboard => t(Key::TabClipboard),
             PrefsTab::Shelf => fraqon_i18n::tr("晾衣绳"),
+            PrefsTab::Plugins => fraqon_i18n::tr("插件"),
             PrefsTab::About => t(Key::TabAbout),
         }
     }
@@ -93,6 +96,7 @@ impl PrefsTab {
             PrefsTab::Pin => t(Key::TitlePin),
             PrefsTab::Clipboard => t(Key::TitleClipboard),
             PrefsTab::Shelf => fraqon_i18n::tr("晾衣绳"),
+            PrefsTab::Plugins => fraqon_i18n::tr("插件"),
             PrefsTab::About => t(Key::TitleAbout),
         }
     }
@@ -108,6 +112,7 @@ impl PrefsTab {
             PrefsTab::Pin => t(Key::HintPin),
             PrefsTab::Clipboard => t(Key::HintClipboard),
             PrefsTab::Shelf => fraqon_i18n::tr("挂在桌面顶部的那条绳"),
+            PrefsTab::Plugins => fraqon_i18n::tr("插件命令只出现在命令面板，停用后仍在磁盘上"),
             PrefsTab::About => t(Key::HintAbout),
         }
     }
@@ -186,6 +191,10 @@ pub enum PrefsItem {
     ShelfKeep(usize),
     /// 卡片大小。
     ShelfSize(usize),
+    /// 插件页：第 n 个插件的启停开关（n 对应插件列表下标）。
+    PluginToggle(usize),
+    /// 插件页：在访达里打开插件目录。
+    OpenPluginsDir,
 }
 
 /// 行里控件的类型。
@@ -212,13 +221,22 @@ pub enum RowKind {
     Action,
 }
 
+/// 插件页要显示的一个插件（由 app 层扫描结果转换而来）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+}
+
 /// 一行（标签在左、控件在右）。
 #[derive(Clone, Debug)]
 pub struct Row {
     pub item: PrefsItem,
     /// 图标列。只有快捷键表才有。
     pub glyph: Option<ToolbarButton>,
-    pub label: &'static str,
+    pub label: String,
     pub hint: Option<&'static str>,
     pub kind: RowKind,
     /// 整行的矩形。
@@ -594,6 +612,12 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Select { count: 3 },
             },
         ],
+        PrefsTab::Plugins => vec![RowSpec {
+            item: PrefsItem::OpenPluginsDir,
+            label: fraqon_i18n::tr("打开插件目录"),
+            hint: Some(fraqon_i18n::tr("插件与清单都在这个文件夹里，卸载就是删掉对应子目录")),
+            kind: Action,
+        }],
         PrefsTab::About => vec![
             RowSpec {
                 item: PrefsItem::LinkSnipLite,
@@ -671,6 +695,7 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         (PrefsTab::Pin, _) => 42.0,
         // 截图页从 10 行涨到 12 行，48 会顶出页脚，压到 40 正好装下。
         (PrefsTab::Capture, _) => 40.0,
+        (PrefsTab::Plugins, _) => 40.0,
         _ => ROW_H,
     }
 }
@@ -756,7 +781,7 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
         item: spec.item,
         glyph: glyph_for(spec.item),
         h,
-        label: spec.label,
+        label: spec.label.to_owned(),
         hint: spec.hint,
         kind: spec.kind,
         row,
@@ -767,6 +792,11 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
 
 #[allow(unused_assignments)]
 pub fn layout(tab: PrefsTab) -> Layout {
+    layout_with_plugins(tab, &[])
+}
+
+#[allow(unused_assignments)]
+pub fn layout_with_plugins(tab: PrefsTab, plugins: &[PluginInfo]) -> Layout {
     let mut tabs = Vec::with_capacity(PrefsTab::ALL.len());
     for (index, t) in PrefsTab::ALL.iter().enumerate() {
         let y = TABS_TOP + index as f32 * (TAB_H + TAB_GAP);
@@ -831,6 +861,31 @@ pub fn layout(tab: PrefsTab) -> Layout {
             rows.push(build_row(spec, row, h, content_right));
             top += h;
             rows_end = top;
+        }
+        if tab == PrefsTab::Plugins {
+            for (index, plugin) in plugins.iter().enumerate() {
+                let h = 40.0;
+                let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
+                let mut built = build_row(
+                    RowSpec {
+                        item: PrefsItem::PluginToggle(index),
+                        label: "",
+                        hint: None,
+                        kind: RowKind::Toggle,
+                    },
+                    row,
+                    h,
+                    content_right,
+                );
+                built.label = if plugin.version.is_empty() {
+                    plugin.name.clone()
+                } else {
+                    format!("{}  ·  v{}", plugin.name, plugin.version)
+                };
+                rows.push(built);
+                top += h;
+                rows_end = top;
+            }
         }
     }
 
@@ -1011,6 +1066,8 @@ pub struct PrefsScene<'a> {
     pub pointer: Option<(f32, f32)>,
     pub theme: Theme,
     pub scale: f32,
+    /// 插件页用：app 层传进来的插件清单（含启停状态）。
+    pub plugins: &'a [PluginInfo],
 }
 
 /// 把一帧偏好界面画进 BGRA 呈现缓冲。
@@ -1032,7 +1089,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         return;
     };
 
-    let layout = layout(scene.tab);
+    let layout = layout_with_plugins(scene.tab, scene.plugins);
     let canvas = surface.canvas();
     // 同上：半透明材质下必须每帧清底，避免残影。
     canvas.clear(skia_safe::Color::TRANSPARENT);
@@ -1192,7 +1249,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         Some(hint) => {
             text_fit(
                 canvas,
-                row.label,
+                &row.label,
                 label_x,
                 cy - 4.0,
                 13.0,
@@ -1224,7 +1281,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             };
             text_fit(
                 canvas,
-                row.label,
+                &row.label,
                 label_x,
                 cy + 4.5,
                 13.0,
@@ -1236,7 +1293,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
 
     match row.kind {
         RowKind::Toggle => {
-            let on = toggle_value(row.item, settings);
+            let on = toggle_value(row.item, settings, scene.plugins);
             draw_toggle(canvas, row.control, on, hovered, theme);
         }
         RowKind::Segment { count } => {
@@ -1291,7 +1348,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         RowKind::Path => {
             let dir = settings.target_dir();
             // 路径文字跟着标签实际宽度走：德/法语的标签比中文长，固定 96 会撞上。
-            let label_w = ui_font(13.0, false).measure_str(row.label, None).0;
+            let label_w = ui_font(13.0, false).measure_str(&row.label, None).0;
             let path_x = (row.row.left() + 18.0 + label_w + 16.0).max(row.row.left() + 96.0);
             let shown = elide_middle(
                 &dir.display().to_string(),
@@ -1331,6 +1388,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             canvas.draw_round_rect(row.control, 6.0, 6.0, &paint);
             let label = match row.item {
                 PrefsItem::ClipExclude => fraqon_i18n::t(fraqon_i18n::Key::ClipPickShort),
+                PrefsItem::OpenPluginsDir => fraqon_i18n::tr("打开"),
                 _ => fraqon_i18n::tr("恢复默认"),
             };
             let font = ui_font(12.5, false);
@@ -1374,7 +1432,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
     }
 }
 
-fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
+fn toggle_value(item: PrefsItem, settings: &Settings, plugins: &[PluginInfo]) -> bool {
     match item {
         PrefsItem::Launch => settings.launch_at_login,
         PrefsItem::CopyAfter => settings.copy_after_capture,
@@ -1391,6 +1449,7 @@ fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
         PrefsItem::ClipText => settings.clip_text,
         PrefsItem::ClipImage => settings.clip_image,
         PrefsItem::AutoSave => settings.auto_save,
+        PrefsItem::PluginToggle(index) => plugins.get(index).is_some_and(|p| p.enabled),
         _ => false,
     }
 }
