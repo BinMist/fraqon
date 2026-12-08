@@ -758,3 +758,41 @@ enum Step {
 - **「工具栏弹窗响应时间 0.5s」没做。** Fraqon 的提示卡是零延迟（M9 就定下的），加一个延迟滑杆等于给自己找延迟。
 - **动作类不可改。** `Cmd Z` / `Esc` 这些要接系统的修饰键语义，改键得先有热键录制器（还没做）。
 - 键位只认数字 1–9：字母键会和「输入文字」打架，功能键不够直观。
+
+## 20. M13 贴图设置页：三个热键 + 新建贴图的默认外观（✅ 2026-12-08）
+
+参考产品把「贴图」拆成两张卡片：一列快捷键（⌥S 贴剪贴板 / ⌥F 贴图库 / ⌥H 隐藏全部），一张默认设置（窗口按钮、双击关闭、固定单桌面、图库动作、默认圆角、默认透明度）。这一轮把能真跑起来的都接上。
+
+**新增偏好**
+
+| 项 | 取值 | 作用 |
+|---|---|---|
+| `pin_buttons` | bool，默认 true | 贴图窗是否显示关闭/透明度按钮（关掉后整块都可拖动） |
+| `pin_double_click` | bool，默认 true | 双击左键关闭贴图（0.45 s、原地 5 pt 内算双击） |
+| `pin_single_space` | bool，默认 false | 固定创建时所在桌面（去掉 `CanJoinAllSpaces`） |
+| `pin_corner` | 0–24 pt，默认 8 | 新贴图的圆角 |
+| `pin_alpha` | 20–100，默认 100 | 新贴图的**不**透明度；界面上显示的是 100 − 它 |
+
+**实现要点**
+
+- **多热键**：`SystemIntegration::register_hotkey(hotkey, id)` 带 id，app 侧 `HOTKEY_CAPTURE/PIN/PIN_HIDE` = 1/2/3，⌥S 与 ⌥H 写死（可改键要等热键录制器）。
+- **踩到了 Carbon 的坑**：一开始在每个热键注册时各装一个 `InstallEventHandler`、用 `user_data` 带 id，结果同一次按键把三个 handler 全跑了一遍（收到三个不同 id）。改成**只装一个 handler**，用 `GetEventParameter(kEventParamDirectObject, typeEventHotKeyID)` 从事件本体读 id；`HANDLER_INSTALLED` 闸门保证只装一次。
+- ⌥S 走 `output::read_clipboard_image()`：`NSPasteboard` 取 PNG → TIFF，`Image::from_encoded` + `read_pixels` 成 `Frame`，落点用 `NSEvent::mouseLocation` 翻成左上原点。剪贴板里没图就静默跳过，不弹窗。
+- ⌥H 走 `toggle_pins()`：`NSWindow::set_visible` 批量开关，`pins_hidden` 记住当前状态；新贴图进来时自动复位成「显示」。
+- 贴图窗 `PinOptions{buttons, double_click, single_space, corner, opacity}`：圆角在 `render_pin` 里 `clip_rrect`（物理像素），按钮开关同时决定画不画与吃不吃点击（关掉后原按钮位置也当拖动，不留死区）。
+- 设置页新增第 6 个页签「贴图」（通用/截图/效果/输出/标注/**贴图**/关于）：两行只读键帽 + 三个开关 + 两个滑杆 + 「恢复默认」；行高 40 pt（键帽行与按钮行 40/30），八行正好落在卡片里。
+- 键帽文案照 M12 的结论：`⌥` 苹方无字形，直接写 `Option S` / `Option H`。
+
+**验证**
+
+- `cargo test --workspace` **114** 通过（config 16 / overlay 33 / core 41 / ui 7 / pin 6 / 其它 11），`clippy --all-targets` 零告警。
+- 真机：启动日志三条热键全部就绪（`F1 截图` / `⌥S 贴图` / `⌥H 贴图开关`）；剪贴板放一张 692×698 的 PNG，按 ⌥S 在光标处贴出（`Fraqon Pin` 窗 692×698）；⌥H 两次分别打「贴图已隐藏（1 张）/ 贴图已显示（1 张）」；双击贴图窗中心即关窗。
+- 真机设置页：点「显示贴图窗口按钮」→ `settings.json` 写入 `pin_buttons: false`；把 `pin_corner=24`、`pin_alpha=60` 写进配置再按 ⌥S，贴图肉眼可见 24 pt 圆角与 40% 透明。
+
+### 20.1 取舍与缺口
+
+- **⌥F 贴图库、「保存到贴图图库并…」没做**：图库是独立工程（缩略图、命名、持久化、搜索），塞进贴图开关里只会做成半成品。参考图这两项在 Fraqon 里换成「没有这一行」。
+- **不显示/隐藏贴图窗口按钮这一项，参考产品指的是「系统按钮」，Fraqon 的按钮本来就是自绘的**，所以这一项落在「显示我们自己的按钮」，语义一致。
+- 「学习贴图」按钮（跳帮助页）没做：没有帮助页可跳。
+- 默认圆角/透明度只影响**新建**贴图，已经在屏上的不回溯——和「固定在单个桌面上（创建时有效）」同一口径。
+- ⌥S 只认图片（PNG/TIFF）：参考产品还支持「富文本贴图」，那要先有渲染富文本的画布，不在这一轮。

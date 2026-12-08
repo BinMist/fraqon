@@ -50,6 +50,10 @@ pub(crate) enum MenuAction {
 #[derive(Debug)]
 pub(crate) enum AppEvent {
     Hotkey,
+    /// ⌥S：把剪贴板里的图钉到光标处。
+    PinClipboard,
+    /// ⌥H：隐藏/显示全部贴图。
+    TogglePins,
     Menu(MenuAction),
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
     Frame(Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), String>),
@@ -75,6 +79,35 @@ pub(crate) fn run() {
     let proxy = event_loop.create_proxy();
     let mut app = App::new(proxy);
     event_loop.run_app(&mut app).expect("run app");
+}
+
+/// 全局热键 id。一个进程挂多个热键，回调靠它区分。
+pub(crate) const HOTKEY_CAPTURE: u32 = 1;
+pub(crate) const HOTKEY_PIN: u32 = 2;
+pub(crate) const HOTKEY_PIN_HIDE: u32 = 3;
+
+/// ⌥S / ⌥H 是参考产品的习惯键位，先写死；「可改键」要等热键录制器。
+pub(crate) fn pin_hotkey() -> Hotkey {
+    Hotkey::new(Modifiers { alt: true, ..Modifiers::none() }, PlatformKey::Char('s'))
+}
+
+pub(crate) fn pin_hide_hotkey() -> Hotkey {
+    Hotkey::new(Modifiers { alt: true, ..Modifiers::none() }, PlatformKey::Char('h'))
+}
+
+/// 把三个全局热键一起注册上。换热键时先注销再调它，避免只挂回一个。
+fn register_all_hotkeys(system: &MacSystem, preset: HotkeyPreset) {
+    let capture = hotkey_for(preset);
+    for (hotkey, id, name) in [
+        (capture, HOTKEY_CAPTURE, "截图"),
+        (pin_hotkey(), HOTKEY_PIN, "贴图"),
+        (pin_hide_hotkey(), HOTKEY_PIN_HIDE, "贴图开关"),
+    ] {
+        match system.register_hotkey(hotkey, id) {
+            Ok(()) => tracing::info!("全局热键就绪：{} {}", hotkey.label(), name),
+            Err(err) => tracing::error!("{} 热键 {} 注册失败：{err}", name, hotkey.label()),
+        }
+    }
 }
 
 struct App {
@@ -107,6 +140,8 @@ struct App {
     drawing: bool,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
+    /// ⌥H 之后贴图是藏着的还是露着的。
+    pins_hidden: bool,
     /// 当前显示器的全局原点（逻辑点），窗口吸附要把全局矩形换算回来。
     display_origin: (f64, f64),
     /// 上次枚举窗口的时间：鼠标移动是高频事件，吸附查询按 40 ms 节流。
@@ -157,6 +192,7 @@ impl App {
             modifiers: ModifiersState::empty(),
             drawing: false,
             pins: Vec::new(),
+            pins_hidden: false,
             display_origin: (0.0, 0.0),
             snap_checked: None,
             snap_rect: None,
@@ -199,15 +235,16 @@ impl App {
         let system = MacSystem::new();
         system.set_hotkey_handler({
             let proxy = self.proxy.clone();
-            move || {
-                let _ = proxy.send_event(AppEvent::Hotkey);
+            move |id| {
+                let event = match id {
+                    HOTKEY_PIN => AppEvent::PinClipboard,
+                    HOTKEY_PIN_HIDE => AppEvent::TogglePins,
+                    _ => AppEvent::Hotkey,
+                };
+                let _ = proxy.send_event(event);
             }
         });
-        let hotkey = hotkey_for(self.settings.hotkey);
-        match system.register_hotkey(hotkey) {
-            Ok(()) => tracing::info!("全局热键就绪：{}", hotkey.label()),
-            Err(err) => tracing::error!("全局热键注册失败：{err}"),
-        }
+        register_all_hotkeys(&system, self.settings.hotkey);
 
         // 3. 预热抓帧后端：枚举显示器 + 建一次 filter/config 是 100 ms 级的固定成本，
         //    放在启动时摊掉，别让第一次按 F1 的人等它。
@@ -818,7 +855,8 @@ impl App {
         };
         self.end_capture();
         let start = std::time::Instant::now();
-        match crate::pins::PinWindow::new(event_loop, frame, origin) {
+        let options = self.pin_options();
+        match crate::pins::PinWindow::new(event_loop, frame, origin, options) {
             Some(pin) => {
                 let ms = start.elapsed().as_secs_f64() * 1e3;
                 tracing::info!(
@@ -832,6 +870,53 @@ impl App {
             }
             None => tracing::error!("贴图窗创建失败"),
         }
+    }
+
+    /// 当前偏好决定的贴图窗初始外观。
+    fn pin_options(&self) -> crate::pins::PinOptions {
+        crate::pins::PinOptions {
+            buttons: self.settings.pin_buttons,
+            double_click: self.settings.pin_double_click,
+            single_space: self.settings.pin_single_space,
+            corner: f64::from(self.settings.pin_corner) as f32,
+            opacity: f64::from(self.settings.pin_alpha) as f32 / 100.0,
+        }
+    }
+
+    /// ⌥S：剪贴板里的图直接钉在光标处。取不到图就什么都不做（不弹窗打扰）。
+    fn pin_from_clipboard(&mut self, event_loop: &ActiveEventLoop) {
+        let frame = match crate::output::read_clipboard_image() {
+            Ok(frame) => frame,
+            Err(err) => {
+                tracing::info!("贴图跳过：{err}");
+                return;
+            }
+        };
+        let (x, y) = crate::output::cursor_position();
+        let origin = Point::new(x, y);
+        let options = self.pin_options();
+        match crate::pins::PinWindow::new(event_loop, frame, origin, options) {
+            Some(pin) => {
+                tracing::info!("剪贴板贴图 @ ({x:.0}, {y:.0})");
+                self.pins.push(pin);
+                self.pins_hidden = false;
+            }
+            None => tracing::error!("剪贴板贴图建窗失败"),
+        }
+    }
+
+    /// ⌥H：全部贴图一起藏起来 / 一起露出来。
+    fn toggle_pins(&mut self) {
+        if self.pins.is_empty() {
+            tracing::info!("没有贴图可切换");
+            return;
+        }
+        let hide = !self.pins_hidden;
+        for pin in &self.pins {
+            pin.window.set_visible(!hide);
+        }
+        self.pins_hidden = hide;
+        tracing::info!("贴图已{}（{} 张）", if hide { "隐藏" } else { "显示" }, self.pins.len());
     }
 
     /// 贴图窗自己的事件：拖动、缩放、关闭、复制。
@@ -860,6 +945,11 @@ impl App {
                 button: MouseButton::Left,
                 ..
             } => {
+                // 双击直接关掉（参考产品的默认手感），优先级排在按钮和拖动之前。
+                if self.pins[index].take_double_click() {
+                    self.pins.remove(index);
+                    return;
+                }
                 // 悬停按钮优先级高于拖动：不然点「关闭」会把整张贴图拖着走。
                 match self.pins[index].hit_current() {
                     Some(fraqon_overlay::pin::PinButton::Close) => {
@@ -1165,6 +1255,8 @@ impl ApplicationHandler<AppEvent> for App {
                 self.trigger_at = Some(Instant::now());
                 self.begin_capture(event_loop);
             }
+            AppEvent::PinClipboard => self.pin_from_clipboard(event_loop),
+            AppEvent::TogglePins => self.toggle_pins(),
             AppEvent::Menu(MenuAction::Capture) => {
                 self.trigger_at = Some(Instant::now());
                 self.begin_capture(event_loop);
@@ -1257,6 +1349,9 @@ impl App {
             I::Quality => self.settings.quality = value,
             I::ShadowSize => self.settings.shadow_size = value,
             I::Corner => self.settings.corner_radius = value,
+            I::PinCorner => self.settings.pin_corner = value,
+            // 界面给的是「透明度」，存的还是「不透明度」，这里反过来。
+            I::PinAlpha => self.settings.pin_alpha = 100 - value,
             _ => {}
         }
     }
@@ -1283,9 +1378,12 @@ impl App {
         let old = self.settings.hotkey;
         let system = MacSystem::new();
         system.unregister_hotkeys();
-        match system.register_hotkey(hotkey_for(preset)) {
+        match system.register_hotkey(hotkey_for(preset), HOTKEY_CAPTURE) {
             Ok(()) => {
                 self.settings.hotkey = preset;
+                // ⌥S / ⌥H 跟着一起挂回来。
+                let _ = system.register_hotkey(pin_hotkey(), HOTKEY_PIN);
+                let _ = system.register_hotkey(pin_hide_hotkey(), HOTKEY_PIN_HIDE);
                 tracing::info!("热键已换成 {}", preset.label());
             }
             Err(err) => {
@@ -1294,9 +1392,7 @@ impl App {
                     preset.label(),
                     old.label()
                 );
-                if let Err(again) = system.register_hotkey(hotkey_for(old)) {
-                    tracing::error!("回退注册也失败：{again}");
-                }
+                register_all_hotkeys(&system, old);
             }
         }
     }
@@ -1375,6 +1471,8 @@ impl App {
                         fraqon_overlay::PrefsItem::Quality
                             | fraqon_overlay::PrefsItem::ShadowSize
                             | fraqon_overlay::PrefsItem::Corner
+                            | fraqon_overlay::PrefsItem::PinCorner
+                            | fraqon_overlay::PrefsItem::PinAlpha
                     ) {
                         prefs.dragging = Some(item);
                         if let Some(value) = prefs.slider_at(item, cursor.x) {
@@ -1538,6 +1636,18 @@ impl App {
                     self.settings.tool_keys = fraqon_config::DEFAULT_TOOL_KEYS.to_owned();
                 }
             }
+            I::PinButtons => self.settings.pin_buttons = !self.settings.pin_buttons,
+            I::PinDoubleClick => self.settings.pin_double_click = !self.settings.pin_double_click,
+            I::PinSingleSpace => self.settings.pin_single_space = !self.settings.pin_single_space,
+            I::ResetPin => {
+                let defaults = fraqon_config::Settings::default();
+                self.settings.pin_buttons = defaults.pin_buttons;
+                self.settings.pin_double_click = defaults.pin_double_click;
+                self.settings.pin_single_space = defaults.pin_single_space;
+                self.settings.pin_corner = defaults.pin_corner;
+                self.settings.pin_alpha = defaults.pin_alpha;
+            }
+            I::PinKey(_) | I::PinCorner | I::PinAlpha => {}
             I::Tool(index) => {
                 if let Some(tool) = DefaultTool::ALL.get(index) {
                     self.settings.default_tool = *tool;

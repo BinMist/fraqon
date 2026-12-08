@@ -9,7 +9,8 @@
 
 use crate::annotate::{ToolbarButton, draw_button_glyph, ui_font};
 use fraqon_config::{
-    DefaultTool, MAX_CORNER, MAX_QUALITY, MAX_SHADOW, MIN_QUALITY, SaveFormat, Settings,
+    DefaultTool, MAX_CORNER, MAX_PIN_CORNER, MAX_QUALITY, MAX_SHADOW, MIN_PIN_ALPHA, MIN_QUALITY,
+    SaveFormat, Settings,
     ShadowColor, ThemeMode,
 };
 use fraqon_ui::{Color, Radius, Theme};
@@ -46,16 +47,18 @@ pub enum PrefsTab {
     Effects,
     Output,
     Annotate,
+    Pin,
     About,
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 6] = [
+    pub const ALL: [PrefsTab; 7] = [
         PrefsTab::General,
         PrefsTab::Capture,
         PrefsTab::Effects,
         PrefsTab::Output,
         PrefsTab::Annotate,
+        PrefsTab::Pin,
         PrefsTab::About,
     ];
 
@@ -66,6 +69,7 @@ impl PrefsTab {
             PrefsTab::Effects => "效果",
             PrefsTab::Output => "输出",
             PrefsTab::Annotate => "标注",
+            PrefsTab::Pin => "贴图",
             PrefsTab::About => "关于",
         }
     }
@@ -77,6 +81,7 @@ impl PrefsTab {
             PrefsTab::Effects => "效果",
             PrefsTab::Output => "输出",
             PrefsTab::Annotate => "标注",
+            PrefsTab::Pin => "贴图",
             PrefsTab::About => "关于 Fraqon",
         }
     }
@@ -88,6 +93,7 @@ impl PrefsTab {
             PrefsTab::Effects => "成品图的圆角与投影，只作用于保存/复制的那张",
             PrefsTab::Output => "截图落到哪里、存成什么格式",
             PrefsTab::Annotate => "进入标注态后的默认状态",
+            PrefsTab::Pin => "贴图的快捷键与新建时的默认外观",
             PrefsTab::About => "版本、许可与参考项目",
         }
     }
@@ -118,6 +124,15 @@ pub enum PrefsItem {
     /// 标注页的快捷键表：参数是 `KEY_ROWS` 的下标。
     KeyRow(usize),
     ResetKeys,
+    /// 贴图页的只读快捷键行：参数是 `PIN_KEYS` 的下标。
+    PinKey(usize),
+    PinButtons,
+    PinDoubleClick,
+    PinSingleSpace,
+    PinCorner,
+    /// 只存在于界面上：`pin_alpha` 是不透明度，界面给的是「透明度」= 100 − alpha。
+    PinAlpha,
+    ResetPin,
     LinkSnipLite,
     LinkTendedero,
 }
@@ -311,6 +326,56 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             });
             rows
         }
+        PrefsTab::Pin => vec![
+            RowSpec {
+                item: PrefsItem::PinKey(0),
+                label: "贴图剪贴板内容",
+                hint: Some("把剪贴板里的图片贴到光标处"),
+                kind: KeyChip { editable: false },
+            },
+            RowSpec {
+                item: PrefsItem::PinKey(1),
+                label: "隐藏 / 显示全部贴图",
+                hint: Some("再按一次就全部露出来"),
+                kind: KeyChip { editable: false },
+            },
+            RowSpec {
+                item: PrefsItem::PinButtons,
+                label: "显示贴图窗口按钮",
+                hint: Some("鼠标移入时右上角出现关闭与透明度按钮"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::PinDoubleClick,
+                label: "双击鼠标左键关闭贴图",
+                hint: None,
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::PinSingleSpace,
+                label: "固定在单个桌面上",
+                hint: Some("只在创建它当时所在的那个桌面出现"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::PinCorner,
+                label: "默认圆角大小",
+                hint: Some("0–24 pt，只影响之后新建的贴图"),
+                kind: Slider,
+            },
+            RowSpec {
+                item: PrefsItem::PinAlpha,
+                label: "默认透明度",
+                hint: Some("0% 完全不透明，最多 80%"),
+                kind: Slider,
+            },
+            RowSpec {
+                item: PrefsItem::ResetPin,
+                label: "贴图默认设置",
+                hint: None,
+                kind: Action,
+            },
+        ],
         PrefsTab::About => vec![
             RowSpec {
                 item: PrefsItem::LinkSnipLite,
@@ -378,6 +443,10 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         // 按钮行留高一点，否则描边贴着卡片边显得挤。
         (PrefsTab::Annotate, PrefsItem::ResetKeys) => 30.0,
         (PrefsTab::Annotate, _) => 25.0,
+        // 贴图页八行，按 42 挤一挤刚好落在卡片里；两行只读键帽与按钮再矮一点。
+        (PrefsTab::Pin, PrefsItem::PinKey(_)) => 40.0,
+        (PrefsTab::Pin, PrefsItem::ResetPin) => 30.0,
+        (PrefsTab::Pin, _) => 40.0,
         _ => ROW_H,
     }
 }
@@ -565,6 +634,8 @@ pub fn slider_range(item: PrefsItem) -> (u8, u8) {
     match item {
         PrefsItem::ShadowSize => (0, MAX_SHADOW),
         PrefsItem::Corner => (0, MAX_CORNER),
+        PrefsItem::PinCorner => (0, MAX_PIN_CORNER),
+        PrefsItem::PinAlpha => (0, 100 - MIN_PIN_ALPHA),
         _ => (MIN_QUALITY, MAX_QUALITY),
     }
 }
@@ -574,6 +645,8 @@ pub fn slider_value(item: PrefsItem, settings: &Settings) -> u8 {
     match item {
         PrefsItem::ShadowSize => settings.shadow_size,
         PrefsItem::Corner => settings.corner_radius,
+        PrefsItem::PinCorner => settings.pin_corner,
+        PrefsItem::PinAlpha => 100 - settings.pin_alpha,
         _ => settings.quality,
     }
 }
@@ -916,10 +989,10 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         }
         RowKind::Slider => {
             let value = slider_value(row.item, settings);
-            let suffix = if row.item == PrefsItem::Quality {
-                ""
-            } else {
-                " pt"
+            let suffix = match row.item {
+                PrefsItem::Quality => "",
+                PrefsItem::PinAlpha => " %",
+                _ => " pt",
             };
             draw_slider(canvas, row, value, suffix, theme, hovered);
         }
@@ -1120,8 +1193,13 @@ fn hairline_rect(canvas: &Canvas, rect: Rect, color: Color, radius: f32) {
 
 
 /// 键帽里显示的字。动作类的组合键固定，工具类的读偏好里的键位表。
+/// 贴图页只读键帽的文案，与 `fraqon-app` 实际注册的热键同源（写死 ⌥S / ⌥H）。
+// ⌥ 在苹方里没有字形，M12 已经踩过这个坑（Skia 会画出空白），这里直接写 Option。
+const PIN_KEYS: [&str; 2] = ["Option S", "Option H"];
+
 fn chip_text(item: PrefsItem, settings: &Settings) -> String {
     match item {
+        PrefsItem::PinKey(index) => PIN_KEYS.get(index).copied().unwrap_or_default().to_string(),
         PrefsItem::KeyRow(index) => KEY_ROWS
             .get(index)
             .and_then(|button| button.shortcut(&settings.tool_keys))

@@ -166,7 +166,9 @@ pub enum PlatformError {
 pub trait SystemIntegration: Send + Sync {
     fn permission_state(&self, permission: Permission) -> PermissionState;
     fn request_permission(&self, permission: Permission) -> PermissionState;
-    fn register_hotkey(&self, hotkey: Hotkey) -> Result<(), PlatformError>;
+    /// 注册一个全局热键。`id` 由调用方定，按下时原样回传给热键处理器，
+    /// 让一个进程能挂多个热键（截图 / 贴图 / 隐藏贴图）。
+    fn register_hotkey(&self, hotkey: Hotkey, id: u32) -> Result<(), PlatformError>;
 }
 
 #[cfg(test)]

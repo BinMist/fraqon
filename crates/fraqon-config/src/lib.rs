@@ -191,6 +191,16 @@ pub struct Settings {
     /// 阴影大小（模糊半径），0–40 pt。
     pub shadow_size: u8,
     pub shadow_color: ShadowColor,
+    /// 贴图窗是否显示关闭/透明度按钮。
+    pub pin_buttons: bool,
+    /// 双击贴图是否直接关掉。
+    pub pin_double_click: bool,
+    /// 贴图只留在创建时那个桌面（关掉则跟随切桌面）。
+    pub pin_single_space: bool,
+    /// 新贴图的默认圆角，0–24 pt。
+    pub pin_corner: u8,
+    /// 新贴图的默认不透明度，20–100（100 = 不透明）。
+    pub pin_alpha: u8,
     /// 七个绘图工具的键位，按工具栏顺序（矩形/箭头/文字/椭圆/画笔/荧光笔/马赛克），
     /// 每个字符是一个数字键。用字符串而不是定长数组：JSON 里好读、也好手改。
     pub tool_keys: String,
@@ -217,6 +227,11 @@ impl Default for Settings {
             shadow: false,
             shadow_size: 24,
             shadow_color: ShadowColor::Black,
+            pin_buttons: true,
+            pin_double_click: true,
+            pin_single_space: false,
+            pin_corner: 8,
+            pin_alpha: 100,
             tool_keys: DEFAULT_TOOL_KEYS.to_owned(),
         }
     }
@@ -227,6 +242,10 @@ pub const MIN_QUALITY: u8 = 30;
 pub const MAX_QUALITY: u8 = 100;
 /// 阴影大小上限：再大就成了一张糊掉的描边，主体反而变小。
 pub const MAX_SHADOW: u8 = 40;
+/// 贴图圆角上限。再大就把一张小图磨成椭圆了。
+pub const MAX_PIN_CORNER: u8 = 24;
+/// 贴图不透明度下限：和贴图窗里的 [`fraqon_pin::MIN_OPACITY`] 对齐。
+pub const MIN_PIN_ALPHA: u8 = 20;
 /// 圆角上限。40 pt 已经把 13 英寸屏上的一张全屏截图磨成胶囊了。
 pub const MAX_CORNER: u8 = 40;
 /// 默认键位：1 矩形、2 箭头、3 文字、4 椭圆、5 画笔、6 荧光笔、7 马赛克。
@@ -274,6 +293,8 @@ impl Settings {
         self.quality = self.quality.clamp(MIN_QUALITY, MAX_QUALITY);
         self.shadow_size = self.shadow_size.min(MAX_SHADOW);
         self.corner_radius = self.corner_radius.min(MAX_CORNER);
+        self.pin_corner = self.pin_corner.min(MAX_PIN_CORNER);
+        self.pin_alpha = self.pin_alpha.clamp(MIN_PIN_ALPHA, 100);
         self.tool_keys = sanitize_tool_keys(&self.tool_keys);
         if let Some(dir) = self.save_dir.as_ref()
             && dir.trim().is_empty()
@@ -489,6 +510,21 @@ mod tests {
         let clean = settings.sanitized();
         assert_eq!(clean.corner_radius, MAX_CORNER);
         assert_eq!(clean.shadow_size, MAX_SHADOW);
+    }
+
+    #[test]
+    fn pin_settings_are_clamped() {
+        let clean = Settings {
+            pin_corner: 99,
+            pin_alpha: 3,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(clean.pin_corner, MAX_PIN_CORNER);
+        assert_eq!(clean.pin_alpha, MIN_PIN_ALPHA);
+        assert!(clean.pin_buttons, "默认要显示贴图按钮");
+        assert!(clean.pin_double_click, "默认双击关闭");
+        assert!(!clean.pin_single_space, "默认跟随切桌面");
     }
 
     #[test]

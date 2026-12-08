@@ -18,6 +18,10 @@ type OSStatus = i32;
 const K_EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
 /// `kEventHotKeyPressed`。
 const K_EVENT_HOTKEY_PRESSED: u32 = 5;
+/// `kEventParamDirectObject` = `'----'`。
+const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+/// `typeEventHotKeyID` = `'hkid'`。
+const TYPE_EVENT_HOTKEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 /// `'FRQN'`。
 const HOTKEY_SIGNATURE: u32 = u32::from_be_bytes(*b"FRQN");
 
@@ -60,6 +64,15 @@ unsafe extern "C" {
         out_ref: *mut *mut c_void,
     ) -> OSStatus;
     fn UnregisterEventHotKey(hot_key_ref: *mut c_void) -> OSStatus;
+    fn GetEventParameter(
+        event: *mut c_void,
+        name: u32,
+        desired_type: u32,
+        actual_type: *mut u32,
+        buffer_size: usize,
+        out_size: *mut usize,
+        data: *mut c_void,
+    ) -> OSStatus;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -69,20 +82,48 @@ unsafe extern "C" {
 }
 
 /// 热键回调。Carbon 的 handler 是 C 函数指针，拿不到上下文，只能放全局。
-static HOTKEY_CALLBACK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// 参数是注册时给的 `id`——一个进程挂多个热键时靠它区分。
+static HOTKEY_CALLBACK: OnceLock<Box<dyn Fn(u32) + Send + Sync>> = OnceLock::new();
 /// 已注册的热键引用，进程存活期间不注销（V1 只注册一个，够用）。
 static REGISTERED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn hotkey_handler(
     _call_ref: *mut c_void,
-    _event: *mut c_void,
+    event: *mut c_void,
     _user_data: *mut c_void,
 ) -> OSStatus {
+    // 一个事件类型只装一个 handler：id 必须从事件本体里读。
+    // （早先在每个热键注册时各装一个 handler、用 user_data 带 id，结果是同一次
+    //  按键会把所有 handler 都跑一遍——三次注册就收到三个不同 id，全乱。）
+    let mut hotkey_id = EventHotKeyId {
+        signature: 0,
+        id: 0,
+    };
+    let size = std::mem::size_of::<EventHotKeyId>();
+    // SAFETY: 事件由 Carbon 派发，在本函数内有效；输出缓冲是本栈帧的 hotkey_id。
+    let status = unsafe {
+        GetEventParameter(
+            event,
+            K_EVENT_PARAM_DIRECT_OBJECT,
+            TYPE_EVENT_HOTKEY_ID,
+            std::ptr::null_mut(),
+            size,
+            std::ptr::null_mut(),
+            (&mut hotkey_id as *mut EventHotKeyId).cast::<c_void>(),
+        )
+    };
+    if status != 0 {
+        tracing::warn!("读取热键 id 失败：OSStatus {status}");
+        return 0;
+    }
     if let Some(callback) = HOTKEY_CALLBACK.get() {
-        callback();
+        callback(hotkey_id.id);
     }
     0
 }
+
+/// 只装一次 handler 的闸门。Carbon 里同类型装多个 handler 会每个都触发。
+static HANDLER_INSTALLED: Mutex<bool> = Mutex::new(false);
 
 /// macOS 系统能力入口。
 #[derive(Debug, Default)]
@@ -99,7 +140,7 @@ impl MacSystem {
     /// 投递，不能做重活——直接把 `EventLoopProxy::send_event` 塞进来最合适。
     pub fn set_hotkey_handler<F>(&self, handler: F)
     where
-        F: Fn() + Send + Sync + 'static,
+        F: Fn(u32) + Send + Sync + 'static,
     {
         let _ = HOTKEY_CALLBACK.set(Box::new(handler));
     }
@@ -161,7 +202,7 @@ impl SystemIntegration for MacSystem {
         }
     }
 
-    fn register_hotkey(&self, hotkey: Hotkey) -> Result<(), PlatformError> {
+    fn register_hotkey(&self, hotkey: Hotkey, id: u32) -> Result<(), PlatformError> {
         let Some(key_code) = virtual_keycode(hotkey.key) else {
             return Err(PlatformError::Unsupported(format!(
                 "键位 {} 还没有对应的虚拟键码",
@@ -179,23 +220,29 @@ impl SystemIntegration for MacSystem {
                 ));
             }
 
-            let specs = [EventTypeSpec {
-                event_class: K_EVENT_CLASS_KEYBOARD,
-                event_kind: K_EVENT_HOTKEY_PRESSED,
-            }];
-            let mut handler_ref: *mut c_void = std::ptr::null_mut();
-            let status = InstallEventHandler(
-                target,
-                Some(hotkey_handler),
-                specs.len(),
-                specs.as_ptr(),
-                std::ptr::null_mut(),
-                &mut handler_ref,
-            );
-            if status != 0 {
-                return Err(PlatformError::Backend(format!(
-                    "InstallEventHandler 失败：{status}"
-                )));
+            let already = HANDLER_INSTALLED.lock().map(|flag| *flag).unwrap_or(true);
+            if !already {
+                let specs = [EventTypeSpec {
+                    event_class: K_EVENT_CLASS_KEYBOARD,
+                    event_kind: K_EVENT_HOTKEY_PRESSED,
+                }];
+                let mut handler_ref: *mut c_void = std::ptr::null_mut();
+                let status = InstallEventHandler(
+                    target,
+                    Some(hotkey_handler),
+                    specs.len(),
+                    specs.as_ptr(),
+                    std::ptr::null_mut(),
+                    &mut handler_ref,
+                );
+                if status != 0 {
+                    return Err(PlatformError::Backend(format!(
+                        "InstallEventHandler 失败：{status}"
+                    )));
+                }
+                if let Ok(mut flag) = HANDLER_INSTALLED.lock() {
+                    *flag = true;
+                }
             }
 
             let mut hotkey_ref: *mut c_void = std::ptr::null_mut();
@@ -204,7 +251,7 @@ impl SystemIntegration for MacSystem {
                 carbon_modifiers(hotkey.modifiers),
                 EventHotKeyId {
                     signature: HOTKEY_SIGNATURE,
-                    id: 1,
+                    id,
                 },
                 target,
                 0,

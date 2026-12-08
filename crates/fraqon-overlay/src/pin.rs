@@ -51,7 +51,12 @@ pub fn controls(size: Size) -> PinControls {
 }
 
 /// 命中测试。坐标是相对窗口左上角的逻辑点。
-pub fn hit_controls(size: Size, at: Point<Logical>) -> Option<PinButton> {
+///
+/// `show` 为假时（偏好里关掉「显示窗口按钮」）任何位置都当拖动。
+pub fn hit_controls(size: Size, at: Point<Logical>, show: bool) -> Option<PinButton> {
+    if !show {
+        return None;
+    }
     let controls = controls(size);
     let inside = |rect: &LogicalRect<Logical>| {
         at.x >= rect.left() && at.x < rect.right() && at.y >= rect.top() && at.y < rect.bottom()
@@ -69,6 +74,7 @@ pub fn hit_controls(size: Size, at: Point<Logical>) -> Option<PinButton> {
 ///
 /// `theme` 只用来画边框：贴图压在任意背景上，没有边框在浅色底上会糊掉。
 /// 透明度不在这里做：窗口整体透明由 `CALayer.opacity` 负责，这里只管控件。
+#[allow(clippy::too_many_arguments)]
 pub fn render_pin(
     buffer: &mut [u32],
     width: u32,
@@ -77,6 +83,10 @@ pub fn render_pin(
     theme: Theme,
     hover: Option<PinButton>,
     opacity: f32,
+    // 圆角半径（物理像素）。0 就是直角。
+    radius: f32,
+    // 是否画悬停控件（偏好里可关）。
+    show_buttons: bool,
 ) {
     if width == 0 || height == 0 {
         return;
@@ -106,6 +116,15 @@ pub fn render_pin(
     canvas.clear(skia_safe::Color::TRANSPARENT);
 
     let (sw, sh) = (frame.size.width as i32, frame.size.height as i32);
+    if radius > 0.0 {
+        // 圆角靠裁剪做：贴图本身是位图，只有剪掉四个角才真的透出桌面。
+        let rect = Rect::from_wh(width as f32, height as f32);
+        canvas.clip_rrect(
+            skia_safe::RRect::new_rect_xy(rect, radius, radius),
+            None,
+            true,
+        );
+    }
     if sw > 0 && sh > 0 {
         let src_info = ImageInfo::new((sw, sh), ColorType::RGBA8888, AlphaType::Unpremul, None);
         let data = Data::new_copy(&frame.rgba);
@@ -133,7 +152,7 @@ pub fn render_pin(
         &border,
     );
 
-    if hover.is_some() {
+    if show_buttons && hover.is_some() {
         // 缓冲是物理像素，控件按逻辑点布局，得把 scale 传进来。
         draw_controls(canvas, width, height, frame.scale, hover, opacity);
     }
@@ -262,14 +281,20 @@ mod tests {
             )
         };
         assert_eq!(
-            hit_controls(size, center(controls.close)),
+            hit_controls(size, center(controls.close), true),
             Some(PinButton::Close)
         );
         assert_eq!(
-            hit_controls(size, center(controls.opacity.unwrap())),
+            hit_controls(size, center(controls.opacity.unwrap()), true),
             Some(PinButton::Opacity)
         );
-        assert_eq!(hit_controls(size, Point::new(10.0, 10.0)), None);
+        assert_eq!(hit_controls(size, Point::new(10.0, 10.0), true), None);
+        // 关掉窗口按钮后，原来按钮的位置也当拖动（否则那里会变成死区）。
+        assert_eq!(
+            hit_controls(size, center(controls.close), false),
+            None,
+            "按钮关掉后不该再吃掉点击"
+        );
     }
 
     #[test]
@@ -277,6 +302,6 @@ mod tests {
         let size = Size::new(50.0, 40.0);
         let controls = controls(size);
         let probe = Point::new(controls.close.left() - BTN_GAP - BTN_SIZE / 2.0, 18.0);
-        assert_eq!(hit_controls(size, probe), None);
+        assert_eq!(hit_controls(size, probe, true), None);
     }
 }

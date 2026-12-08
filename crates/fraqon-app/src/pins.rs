@@ -22,6 +22,21 @@ use winit::window::{Window, WindowAttributes, WindowLevel};
 
 use crate::present::Presenter;
 
+/// 新贴图窗的初始外观，全部来自偏好。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PinOptions {
+    /// 显示关闭/透明度按钮。
+    pub(crate) buttons: bool,
+    /// 双击左键关闭。
+    pub(crate) double_click: bool,
+    /// 只留在创建时的桌面。
+    pub(crate) single_space: bool,
+    /// 圆角（逻辑点）。
+    pub(crate) corner: f32,
+    /// 不透明度 0.0–1.0。
+    pub(crate) opacity: f32,
+}
+
 pub(crate) struct PinWindow {
     pub(crate) window: Arc<Window>,
     presenter: Presenter,
@@ -31,7 +46,14 @@ pub(crate) struct PinWindow {
     hover: Option<PinButton>,
     /// 最近一次光标位置（物理像素）。按下事件本身不带坐标，得记上一次的。
     cursor: winit::dpi::PhysicalPosition<f64>,
+    options: PinOptions,
+    /// 上一次左键按下的时刻与位置，用来认双击。
+    last_press: Option<(Instant, winit::dpi::PhysicalPosition<f64>)>,
 }
+
+/// 双击判定窗口：0.45 秒内、同一处 5pt 以内。
+const DOUBLE_CLICK_MS: u64 = 450;
+const DOUBLE_CLICK_SLOP: f64 = 5.0;
 
 impl PinWindow {
     /// 在屏幕 `origin`（逻辑点）处钉一张图。尺寸按帧的物理像素和抓帧比例算，
@@ -40,8 +62,10 @@ impl PinWindow {
         event_loop: &ActiveEventLoop,
         frame: Frame,
         origin: Point<Logical>,
+        options: PinOptions,
     ) -> Option<Self> {
-        let state = PinState::new(origin);
+        let mut state = PinState::new(origin);
+        state.set_opacity(options.opacity.max(fraqon_pin::MIN_OPACITY));
         let logical = state.window_size(frame.size, frame.scale);
         let attrs: WindowAttributes = Window::default_attributes()
             .with_title("Fraqon Pin")
@@ -64,7 +88,10 @@ impl PinWindow {
             state,
             hover: None,
             cursor: winit::dpi::PhysicalPosition::new(0.0, 0.0),
+            options,
+            last_press: None,
         };
+        pin.apply_space_behavior(options.single_space);
         pin.render();
         Some(pin)
     }
@@ -84,6 +111,8 @@ impl PinWindow {
             Theme::DARK,
             self.hover,
             self.state.opacity(),
+            self.options.corner * self.frame.scale as f32,
+            self.options.buttons,
         );
         self.presenter.present();
         tracing::debug!(
@@ -120,6 +149,7 @@ impl PinWindow {
                 f64::from(size.height) / scale,
             ),
             at,
+            self.options.buttons,
         );
         self.set_hover(next)
     }
@@ -146,7 +176,58 @@ impl PinWindow {
                 f64::from(size.height) / scale,
             ),
             Point::new(self.cursor.x / scale, self.cursor.y / scale),
+            self.options.buttons,
         )
+    }
+
+    /// 这一次左键按下算不算双击（0.45 s 内、原地）。算就清掉标记，只认一次。
+    pub(crate) fn take_double_click(&mut self) -> bool {
+        if !self.options.double_click {
+            return false;
+        }
+        let now = Instant::now();
+        let near = self.last_press.is_some_and(|(at, pos)| {
+            now.duration_since(at).as_millis() as u64 <= DOUBLE_CLICK_MS
+                && (pos.x - self.cursor.x).abs() <= DOUBLE_CLICK_SLOP
+                && (pos.y - self.cursor.y).abs() <= DOUBLE_CLICK_SLOP
+        });
+        if near {
+            self.last_press = None;
+            return true;
+        }
+        self.last_press = Some((now, self.cursor));
+        false
+    }
+
+    /// 「固定在单个桌面上」：`CanJoinAllSpaces` 会跟着切桌面走，去掉它就留在原桌面。
+    fn apply_space_behavior(&self, single_space: bool) {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSWindowCollectionBehavior;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let Ok(handle) = self.window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return;
+        };
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        // SAFETY: ns_view 由 winit 提供，窗口在本调用期间存活，调用都在主线程。
+        unsafe {
+            let view = &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>();
+            let Some(ns_window) = view.window() else {
+                return;
+            };
+            let behavior = ns_window.collectionBehavior();
+            let next = if single_space {
+                behavior - NSWindowCollectionBehavior::CanJoinAllSpaces
+            } else {
+                behavior | NSWindowCollectionBehavior::CanJoinAllSpaces
+            };
+            ns_window.setCollectionBehavior(next);
+        }
     }
 
     /// 点一下透明度按钮：按 10% 一档往下走，到底了回到 100%。

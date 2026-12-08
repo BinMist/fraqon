@@ -176,6 +176,80 @@ pub(crate) fn append_png(png: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// 从剪贴板读一张图，给「⌥S 贴图」用。
+///
+/// 只用系统给的 PNG / TIFF：截图工具、浏览器、系统截图放进剪贴板的都是这两种，
+/// 去猜其它格式（HEIC、PDF 之类）不如让用户自己另存成图再复制。
+pub(crate) fn read_clipboard_image() -> Result<Frame, String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+
+    // SAFETY: 主线程调用；`NSData` 在本次调用期间存活，字节随即拷进 Rust 缓冲。
+    let bytes = unsafe {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let mut found: Option<Vec<u8>> = None;
+        for ty in [NSPasteboardTypePNG, NSPasteboardTypeTIFF] {
+            if let Some(data) = pasteboard.dataForType(ty) {
+                found = Some(data.to_vec());
+                break;
+            }
+        }
+        found.ok_or("剪贴板里没有图片")?
+    };
+
+    let data = skia_safe::Data::new_copy(&bytes);
+    let image = skia_safe::Image::from_encoded(data).ok_or("剪贴板里的图片解不开")?;
+    let (w, h) = (image.width(), image.height());
+    if w <= 0 || h <= 0 {
+        return Err("剪贴板图片尺寸为 0".into());
+    }
+    let info = skia_safe::ImageInfo::new(
+        (w, h),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Unpremul,
+        None,
+    );
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    if !image.read_pixels(
+        &info,
+        &mut rgba,
+        w as usize * 4,
+        (0, 0),
+        skia_safe::image::CachingHint::Allow,
+    ) {
+        return Err("剪贴板图片读不出像素".into());
+    }
+
+    Ok(Frame {
+        rgba: rgba.into(),
+        size: fraqon_core::Size::new(f64::from(w), f64::from(h)),
+        // 剪贴板图不知道来自哪块屏，按主屏倍率当物理像素，贴出来大小才不离谱。
+        scale: main_screen_scale(),
+    })
+}
+
+/// 主屏 backing scale（Retina 是 2，外接普通屏是 1）。
+pub(crate) fn main_screen_scale() -> f64 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 2.0;
+    };
+    NSScreen::mainScreen(mtm).map_or(2.0, |screen| screen.backingScaleFactor())
+}
+
+/// 光标位置（逻辑点，左上原点）。剪贴板贴图落在这里。
+pub(crate) fn cursor_position() -> (f64, f64) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSScreen};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return (0.0, 0.0);
+    };
+    let at = NSEvent::mouseLocation();
+    // AppKit 的 y 从主屏左下往上，换成左上原点。
+    let height = NSScreen::mainScreen(mtm).map_or(0.0, |screen| screen.frame().size.height);
+    (at.x, height - at.y)
+}
+
 /// 写盘；同一秒内连拍两张时自动加 `-2`、`-3` 后缀，不覆盖上一张。
 /// 目录与格式都来自偏好设置。
 pub(crate) fn save(bytes: &[u8], settings: &Settings) -> Result<SavedShot, String> {
