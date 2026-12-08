@@ -197,6 +197,8 @@ pub enum PrefsItem {
     OpenPluginsDir,
     /// 插件页：卸载第 n 个插件（第一次点变「确认」，第二次才删）。
     PluginRemove(usize),
+    /// 插件页：展开 / 收起第 n 个插件的命令清单。
+    PluginExpand(usize),
 }
 
 /// 行里控件的类型。
@@ -221,6 +223,8 @@ pub enum RowKind {
     },
     /// 紧凑行里的按钮：右边一个描边小按钮，文案见 `row.label` 的补充。
     Action,
+    /// 纯文字行：没有控件，点了也不做事（插件命令清单用）。
+    Label,
 }
 
 /// 插件页要显示的一个插件（由 app 层扫描结果转换而来）。
@@ -233,6 +237,8 @@ pub struct PluginInfo {
     pub description: String,
     /// 清单里声明的命令条数，插件页副标题用。
     pub commands: usize,
+    /// 命令标题，展开时缩进列出来。
+    pub command_titles: Vec<String>,
 }
 
 /// 一行（标签在左、控件在右）。
@@ -256,6 +262,8 @@ pub struct Row {
     pub extra: Option<(Rect, PrefsItem)>,
     /// 行底下那行小字（插件页放描述和命令条数），和 `hint` 二选一。
     pub note: Option<String>,
+    /// 点整行（控件之外）时返回的条目；插件行用它来展开命令清单。
+    pub label_hit: Option<PrefsItem>,
 }
 
 /// 一次布局的全部几何。
@@ -777,6 +785,10 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
                 right - 16.0 - 30.0 - w - 12.0,
             )
         }
+        RowKind::Label => (
+            Rect::from_xywh(right - 16.0, cy - 1.0, 0.0, 0.0),
+            right - 28.0,
+        ),
         RowKind::KeyChip { .. } => {
             // 整宽行给 92 pt 放得下「Shift+Cmd+Z」；两列排布时收窄到 78，别顶掉标题。
             let w = if row.width() < 300.0 { 78.0 } else { 92.0 };
@@ -798,16 +810,21 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
         value_right,
         extra: None,
         note: None,
+        label_hit: None,
     }
 }
 
 #[allow(unused_assignments)]
 pub fn layout(tab: PrefsTab) -> Layout {
-    layout_with_plugins(tab, &[])
+    layout_with_plugins(tab, &[], None)
 }
 
 #[allow(unused_assignments)]
-pub fn layout_with_plugins(tab: PrefsTab, plugins: &[PluginInfo]) -> Layout {
+pub fn layout_with_plugins(
+    tab: PrefsTab,
+    plugins: &[PluginInfo],
+    expanded: Option<usize>,
+) -> Layout {
     let mut tabs = Vec::with_capacity(PrefsTab::ALL.len());
     for (index, t) in PrefsTab::ALL.iter().enumerate() {
         let y = TABS_TOP + index as f32 * (TAB_H + TAB_GAP);
@@ -908,9 +925,32 @@ pub fn layout_with_plugins(tab: PrefsTab, plugins: &[PluginInfo]) -> Layout {
                     24.0,
                 );
                 built.extra = Some((rect, PrefsItem::PluginRemove(index)));
+                built.label_hit = Some(PrefsItem::PluginExpand(index));
                 rows.push(built);
                 top += h;
                 rows_end = top;
+                // 展开时把命令清单缩进挂在插件下面。
+                if expanded == Some(index) {
+                    for command in &plugin.command_titles {
+                        let ch = 30.0;
+                        let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, ch);
+                        let mut cmd = build_row(
+                            RowSpec {
+                                item: PrefsItem::PluginExpand(index),
+                                label: "",
+                                hint: None,
+                                kind: RowKind::Label,
+                            },
+                            row,
+                            ch,
+                            content_right,
+                        );
+                        cmd.label = format!("    ·  {}", command);
+                        rows.push(cmd);
+                        top += ch;
+                        rows_end = top;
+                    }
+                }
             }
         }
     }
@@ -947,6 +987,14 @@ pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<Prefs
             if inside(rect, p.0, p.1) {
                 return Some(item);
             }
+        }
+        if let Some(item) = row.label_hit {
+            if !inside(row.control, p.0, p.1) {
+                return Some(item);
+            }
+        }
+        if matches!(row.kind, RowKind::Label) {
+            continue;
         }
         // 置灰的行点了也没意义，直接不给命中。
         if is_disabled(row.item, settings) {
@@ -1101,6 +1149,8 @@ pub struct PrefsScene<'a> {
     pub plugins: &'a [PluginInfo],
     /// 正在等第二次确认的卸载下标（插件页）。
     pub remove_confirm: Option<usize>,
+    /// 展开着命令清单的插件下标。
+    pub expanded_plugin: Option<usize>,
 }
 
 /// 把一帧偏好界面画进 BGRA 呈现缓冲。
@@ -1122,7 +1172,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         return;
     };
 
-    let layout = layout_with_plugins(scene.tab, scene.plugins);
+    let layout = layout_with_plugins(scene.tab, scene.plugins, scene.expanded_plugin);
     let canvas = surface.canvas();
     // 同上：半透明材质下必须每帧清底，避免残影。
     canvas.clear(skia_safe::Color::TRANSPARENT);
@@ -1461,6 +1511,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
                 theme,
             );
         }
+        RowKind::Label => {}
         RowKind::Slider => {
             let value = slider_value(row.item, settings);
             let suffix = match row.item {

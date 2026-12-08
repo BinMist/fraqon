@@ -28,6 +28,8 @@ pub(crate) struct PrefsWindow {
     pub(crate) plugins: Vec<PluginInfo>,
     /// 插件页里点了「卸载」、还差一次确认的那个下标。
     pub(crate) remove_confirm: Option<usize>,
+    /// 展开命令清单的插件下标。
+    pub(crate) expanded_plugin: Option<usize>,
     pub(crate) hover: Option<PrefsItem>,
     /// 正在拖的控件（目前只有质量滑杆）。
     pub(crate) dragging: Option<PrefsItem>,
@@ -83,6 +85,7 @@ impl PrefsWindow {
             tab,
             plugins,
             remove_confirm: None,
+            expanded_plugin: None,
             hover: None,
             dragging: None,
             capturing: None,
@@ -128,14 +131,20 @@ impl PrefsWindow {
         position: PhysicalPosition<f64>,
     ) -> Option<PrefsItem> {
         let (x, y) = self.logical(position);
-        prefs::hit(&prefs::layout_with_plugins(self.tab, &self.plugins), settings, x, y)
+        prefs::hit(
+            &prefs::layout_with_plugins(self.tab, &self.plugins, self.expanded_plugin),
+            settings,
+            x,
+            y,
+        )
     }
 
     /// 拖滑杆：某个物理横坐标在 `item` 这条滑杆上的取值。
     ///
     /// 找不到那一行就返回当前值，调用方据此判断「没变化」。
     pub(crate) fn slider_at(&self, item: PrefsItem, x_physical: f64) -> Option<u8> {
-        let layout = prefs::layout_with_plugins(self.tab, &self.plugins);
+        let layout =
+            prefs::layout_with_plugins(self.tab, &self.plugins, self.expanded_plugin);
         let row = layout.rows.iter().find(|row| row.item == item)?;
         let x = (x_physical / self.scale) as f32;
         Some(prefs::slider_at(item, row.control, x))
@@ -154,6 +163,7 @@ impl PrefsWindow {
             scale: self.scale as f32,
             plugins: &self.plugins,
             remove_confirm: self.remove_confirm,
+            expanded_plugin: self.expanded_plugin,
         };
         prefs::render(
             self.presenter.buffer_mut(),

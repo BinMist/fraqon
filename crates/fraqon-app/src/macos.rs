@@ -4112,6 +4112,12 @@ impl App {
                 version: plugin.manifest.version.clone(),
                 description: plugin.manifest.description.clone(),
                 commands: plugin.manifest.commands.len(),
+                command_titles: plugin
+                    .manifest
+                    .commands
+                    .iter()
+                    .map(|command| command.title.clone())
+                    .collect(),
                 enabled: !self
                     .settings
                     .disabled_plugins
@@ -4382,6 +4388,15 @@ impl App {
                     prefs.plugins = self.prefs_plugins();
                     prefs.render(&self.settings, self.panel_theme());
                 }
+                return;
+            }
+            I::PluginExpand(index) => {
+                prefs.expanded_plugin = if prefs.expanded_plugin == Some(index) {
+                    None
+                } else {
+                    Some(index)
+                };
+                prefs.render(&self.settings, self.panel_theme());
                 return;
             }
             I::PluginRemove(index) => {

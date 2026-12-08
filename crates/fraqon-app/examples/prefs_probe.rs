@@ -78,6 +78,7 @@ fn main() {
                     scale,
                     plugins: &[],
                     remove_confirm: None,
+                    expanded_plugin: None,
                 },
             );
 

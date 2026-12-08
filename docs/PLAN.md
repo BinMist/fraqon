@@ -1379,3 +1379,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 副标题用 `hint` 的空串占位，保持标签上移 4pt 的两行基线，避免和原来的说明行打架。
 - 验证：`FRAQON_AUTOPREFS=8` → 市场示例「1 条命令」、示例插件「验证清单扫描与隔离执行 · 2 条命令」。截图 `/tmp/fq/prefs-desc.png`。
 - 未做：展开查看每条命令名、插件页直接执行命令。
+
+## §55 插件页：展开命令清单
+
+- 点插件行（开关与「卸载」之外的整块区域）展开 / 收起该插件的命令清单；再点一次收起。`Row.label_hit` 承载这个命中，`PrefsItem::PluginExpand(i)`。
+- 展开时按 `RowKind::Label` 追加缩进行：「· 命令标题」，30pt 一行；`PluginInfo.command_titles` 由清单填入。
+- 状态在 `PrefsWindow.expanded_plugin`，切页不重置；渲染与布局都按同一份状态算，命中不会错位。
+- 验证：`FRAQON_AUTOPREFS=8` 点「市场示例」行 → 下面出现「· 市场装的插件打招呼」，再点收起。截图 `/tmp/fq/prefs-expand.png`。
+- 未做：在设置页直接执行插件命令、展开时显示命令 id。
