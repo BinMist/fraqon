@@ -8,7 +8,10 @@
 //! 物理像素由 `scale` 统一放大；窗口不可缩放，所以布局不随尺寸变化。
 
 use crate::annotate::ui_font;
-use fraqon_config::{DefaultTool, MAX_QUALITY, MIN_QUALITY, SaveFormat, Settings, ThemeMode};
+use fraqon_config::{
+    DefaultTool, MAX_CORNER, MAX_QUALITY, MAX_SHADOW, MIN_QUALITY, SaveFormat, Settings,
+    ShadowColor, ThemeMode,
+};
 use fraqon_ui::{Color, Radius, Theme};
 use skia_safe::{AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, RRect, Rect};
 
@@ -40,15 +43,17 @@ const CARD_PAD: f32 = 6.0;
 pub enum PrefsTab {
     General,
     Capture,
+    Effects,
     Output,
     Annotate,
     About,
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 5] = [
+    pub const ALL: [PrefsTab; 6] = [
         PrefsTab::General,
         PrefsTab::Capture,
+        PrefsTab::Effects,
         PrefsTab::Output,
         PrefsTab::Annotate,
         PrefsTab::About,
@@ -58,6 +63,7 @@ impl PrefsTab {
         match self {
             PrefsTab::General => "通用",
             PrefsTab::Capture => "截图",
+            PrefsTab::Effects => "效果",
             PrefsTab::Output => "输出",
             PrefsTab::Annotate => "标注",
             PrefsTab::About => "关于",
@@ -68,6 +74,7 @@ impl PrefsTab {
         match self {
             PrefsTab::General => "通用",
             PrefsTab::Capture => "截图",
+            PrefsTab::Effects => "效果",
             PrefsTab::Output => "输出",
             PrefsTab::Annotate => "标注",
             PrefsTab::About => "关于 Fraqon",
@@ -77,7 +84,8 @@ impl PrefsTab {
     const fn hint(self) -> &'static str {
         match self {
             PrefsTab::General => "外观、快捷键与启动行为",
-            PrefsTab::Capture => "框选时的辅助能力",
+            PrefsTab::Capture => "框选时取哪些东西、给哪些辅助",
+            PrefsTab::Effects => "成品图的圆角与投影，只作用于保存/复制的那张",
             PrefsTab::Output => "截图落到哪里、存成什么格式",
             PrefsTab::Annotate => "进入标注态后的默认状态",
             PrefsTab::About => "版本、许可与参考项目",
@@ -95,6 +103,13 @@ pub enum PrefsItem {
     CopyAfter,
     Snap,
     Magnifier,
+    Crosshair,
+    CaptureCursor,
+    Sound,
+    Shadow,
+    ShadowSize,
+    ShadowColor(usize),
+    Corner,
     AutoSave,
     ChooseDir,
     Format(usize),
@@ -188,6 +203,50 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 label: "像素放大镜",
                 hint: Some("10× 放大，光标处显示 #RRGGBB 色值"),
                 kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::Crosshair,
+                label: "十字辅助线",
+                hint: Some("从光标拉出贯穿全屏的细线，对齐边缘用"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::CaptureCursor,
+                label: "截取鼠标指针",
+                hint: Some("把指针一起截进画面，讲操作步骤时有用"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::Sound,
+                label: "截图音效",
+                hint: Some("抓帧完成时播一声，确认已经抓到了"),
+                kind: Toggle,
+            },
+        ],
+        PrefsTab::Effects => vec![
+            RowSpec {
+                item: PrefsItem::Shadow,
+                label: "添加阴影",
+                hint: Some("成品四周留出透明边，压一层投影"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::ShadowSize,
+                label: "阴影大小",
+                hint: Some("0–40 pt，越大越虚"),
+                kind: Slider,
+            },
+            RowSpec {
+                item: PrefsItem::ShadowColor(0),
+                label: "阴影颜色",
+                hint: Some("只是背景装饰，不必配得跟主题一致"),
+                kind: Segment { count: 3 },
+            },
+            RowSpec {
+                item: PrefsItem::Corner,
+                label: "增加圆角",
+                hint: Some("0 pt 就是直角，最多 40 pt"),
+                kind: Slider,
             },
         ],
         PrefsTab::Output => vec![
@@ -345,8 +404,8 @@ pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<Prefs
         if !inside(row.row, p.0, p.1) {
             continue;
         }
-        // 质量滑杆在 PNG 下置灰：点了也没意义，直接不给命中。
-        if row.item == PrefsItem::Quality && !settings.format.is_lossy() {
+        // 置灰的行点了也没意义，直接不给命中。
+        if is_disabled(row.item, settings) {
             return None;
         }
         if let RowKind::Segment { count } = row.kind {
@@ -380,6 +439,7 @@ fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
         PrefsItem::Hotkey(_) => PrefsItem::Hotkey(index),
         PrefsItem::Format(_) => PrefsItem::Format(index),
         PrefsItem::Tool(_) => PrefsItem::Tool(index),
+        PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
         other => other,
     }
 }
@@ -389,18 +449,52 @@ fn segment_width(count: usize) -> f32 {
     (total - 8.0) / count as f32
 }
 
-/// 滑杆的取值：按横坐标换算成 `MIN_QUALITY..=MAX_QUALITY`。
-pub fn quality_at(rect: Rect, x: f32) -> u8 {
+/// 每个滑杆的取值范围。新增滑杆只要在这里登记，命中、绘制、换算全都跟着走。
+pub fn slider_range(item: PrefsItem) -> (u8, u8) {
+    match item {
+        PrefsItem::ShadowSize => (0, MAX_SHADOW),
+        PrefsItem::Corner => (0, MAX_CORNER),
+        _ => (MIN_QUALITY, MAX_QUALITY),
+    }
+}
+
+/// 滑杆当前值。
+pub fn slider_value(item: PrefsItem, settings: &Settings) -> u8 {
+    match item {
+        PrefsItem::ShadowSize => settings.shadow_size,
+        PrefsItem::Corner => settings.corner_radius,
+        _ => settings.quality,
+    }
+}
+
+/// 滑杆的取值：按横坐标换算成该滑杆自己的区间。
+pub fn slider_at(item: PrefsItem, rect: Rect, x: f32) -> u8 {
+    let (min, max) = slider_range(item);
     let t = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-    let range = f32::from(MAX_QUALITY - MIN_QUALITY);
-    MIN_QUALITY + (t * range).round() as u8
+    let span = f32::from(max - min);
+    min + (t * span).round() as u8
 }
 
 /// 滑杆端点位置（画填充与圆点用）。
-fn quality_pos(rect: Rect, value: u8) -> f32 {
-    let t = (f32::from(value.clamp(MIN_QUALITY, MAX_QUALITY) - MIN_QUALITY))
-        / f32::from(MAX_QUALITY - MIN_QUALITY);
+fn slider_pos(item: PrefsItem, rect: Rect, value: u8) -> f32 {
+    let (min, max) = slider_range(item);
+    let span = f32::from(max - min);
+    if span <= 0.0 {
+        return rect.left();
+    }
+    let t = f32::from(value.clamp(min, max) - min) / span;
     rect.left() + t * rect.width()
+}
+
+/// 这一行现在点不点得动。置灰的两条规则：
+/// 1. 质量滑杆只在有损格式下有效；
+/// 2. 阴影大小/颜色只在「添加阴影」打开时可调。
+pub fn is_disabled(item: PrefsItem, settings: &Settings) -> bool {
+    match item {
+        PrefsItem::Quality => !settings.format.is_lossy(),
+        PrefsItem::ShadowSize | PrefsItem::ShadowColor(_) => !settings.shadow,
+        _ => false,
+    }
 }
 
 /// 绘制所需的全部状态。
@@ -568,8 +662,8 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
     let settings = scene.settings;
     let cy = row.row.top() + ROW_H / 2.0;
 
-    // 置灰：PNG 下质量滑杆整体降透明度，暗示「现在不生效」。
-    let disabled = row.item == PrefsItem::Quality && !settings.format.is_lossy();
+    // 置灰：整体降透明度，暗示「现在不生效」。
+    let disabled = is_disabled(row.item, settings);
     if disabled {
         let _ = canvas.save_layer_alpha(None, 110);
     }
@@ -666,7 +760,13 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             draw_button(canvas, row.control, "更改…", hovered, theme);
         }
         RowKind::Slider => {
-            draw_slider(canvas, row, settings.quality, theme, hovered);
+            let value = slider_value(row.item, settings);
+            let suffix = if row.item == PrefsItem::Quality {
+                ""
+            } else {
+                " pt"
+            };
+            draw_slider(canvas, row, value, suffix, theme, hovered);
         }
     }
 
@@ -681,6 +781,10 @@ fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
         PrefsItem::CopyAfter => settings.copy_after_capture,
         PrefsItem::Snap => settings.snap_windows,
         PrefsItem::Magnifier => settings.magnifier,
+        PrefsItem::Crosshair => settings.crosshair,
+        PrefsItem::CaptureCursor => settings.capture_cursor,
+        PrefsItem::Sound => settings.sound,
+        PrefsItem::Shadow => settings.shadow,
         PrefsItem::AutoSave => settings.auto_save,
         _ => false,
     }
@@ -701,6 +805,11 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
                 .iter()
                 .position(|t| *t == settings.default_tool),
         ),
+        PrefsItem::ShadowColor(_) => pick(
+            ShadowColor::ALL
+                .iter()
+                .position(|c| *c == settings.shadow_color),
+        ),
         _ => 0,
     }
 }
@@ -714,6 +823,7 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
             .collect(),
         PrefsItem::Format(_) => SaveFormat::ALL.iter().map(|f| f.label()).collect(),
         PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
+        PrefsItem::ShadowColor(_) => ShadowColor::ALL.iter().map(|c| c.label()).collect(),
         _ => Vec::new(),
     }
 }
@@ -789,9 +899,16 @@ fn draw_button(canvas: &Canvas, rect: Rect, label: &str, hovered: bool, theme: T
     text_center(canvas, label, rect, 12.0, false, theme.text_primary);
 }
 
-fn draw_slider(canvas: &Canvas, row: &Row, value: u8, theme: Theme, hovered: bool) {
+fn draw_slider(
+    canvas: &Canvas,
+    row: &Row,
+    value: u8,
+    suffix: &str,
+    theme: Theme,
+    hovered: bool,
+) {
     let rect = row.control;
-    let knob_x = quality_pos(rect, value);
+    let knob_x = slider_pos(row.item, rect, value);
     let cy = rect.top() + rect.height() / 2.0;
     let track = Rect::from_ltrb(rect.left(), cy - 2.0, rect.right(), cy + 2.0);
     fill_rect(canvas, track, theme.border.with_alpha(150), 2.0);
@@ -816,8 +933,8 @@ fn draw_slider(canvas: &Canvas, row: &Row, value: u8, theme: Theme, hovered: boo
     // 数值贴在滑杆右侧，固定宽度对齐。
     text_right(
         canvas,
-        &value.to_string(),
-        rect.right() + 26.0,
+        &format!("{value}{suffix}"),
+        rect.right() + 34.0,
         cy + 4.0,
         11.0,
         theme.text_secondary,
@@ -997,6 +1114,10 @@ mod tests {
                 let RowKind::Segment { count } = row.kind else {
                     continue;
                 };
+                // 置灰的分段（阴影颜色在「添加阴影」关闭时）点不中，跳过。
+                if is_disabled(row.item, &settings) {
+                    continue;
+                }
                 let seg = segment_width(count);
                 for index in 0..count {
                     let x = row.control.left() + 4.0 + seg * (index as f32 + 0.5);
@@ -1035,6 +1156,37 @@ mod tests {
 
         png.format = SaveFormat::Webp;
         assert_eq!(hit(&layout, &png, x, y), Some(PrefsItem::Quality));
+    }
+
+    /// 阴影相关的三行跟着「添加阴影」一起启用/置灰。
+    #[test]
+    fn shadow_controls_follow_the_toggle() {
+        let layout = layout(PrefsTab::Effects);
+        let settings = Settings::default();
+        for item in [PrefsItem::ShadowSize, PrefsItem::ShadowColor(0)] {
+            let row = layout
+                .rows
+                .iter()
+                .find(|row| row.item == item)
+                .expect("效果页应该有这一行");
+            let (x, y) = (
+                (row.control.left() + row.control.right()) / 2.0,
+                (row.control.top() + row.control.bottom()) / 2.0,
+            );
+            assert_eq!(hit(&layout, &settings, x, y), None, "关掉阴影时不该可点");
+        }
+        let mut on = settings;
+        on.shadow = true;
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::ShadowSize)
+            .unwrap();
+        let (x, y) = (
+            (row.control.left() + row.control.right()) / 2.0,
+            (row.control.top() + row.control.bottom()) / 2.0,
+        );
+        assert_eq!(hit(&layout, &on, x, y), Some(PrefsItem::ShadowSize));
     }
 
     /// 链接整行可点，不用非得压在那几个字上。
@@ -1087,19 +1239,20 @@ mod tests {
             .iter()
             .find(|row| row.item == PrefsItem::Quality)
             .expect("输出页应该有质量行");
-        assert_eq!(quality_at(row.control, row.control.left()), MIN_QUALITY);
-        assert_eq!(quality_at(row.control, row.control.right()), MAX_QUALITY);
+        let item = PrefsItem::Quality;
+        assert_eq!(slider_at(item, row.control, row.control.left()), MIN_QUALITY);
+        assert_eq!(slider_at(item, row.control, row.control.right()), MAX_QUALITY);
         assert_eq!(
-            quality_at(row.control, row.control.left() - 40.0),
+            slider_at(item, row.control, row.control.left() - 40.0),
             MIN_QUALITY
         );
         assert_eq!(
-            quality_at(row.control, row.control.right() + 40.0),
+            slider_at(item, row.control, row.control.right() + 40.0),
             MAX_QUALITY
         );
 
         let middle = (row.control.left() + row.control.right()) / 2.0;
-        let value = quality_at(row.control, middle);
+        let value = slider_at(item, row.control, middle);
         let span = MAX_QUALITY - MIN_QUALITY;
         assert!((i32::from(value) - i32::from(MIN_QUALITY)).abs() <= i32::from(span) / 2 + 1);
     }

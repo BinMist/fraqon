@@ -116,6 +116,9 @@ struct CachedCapture {
 /// macOS 捕获后端。构造即完成权限检查与显示器枚举。
 pub struct MacCapture {
     displays: Vec<DisplayEntry>,
+    /// 抓帧时是否把鼠标指针一起截进来（SCK 的 `showsCursor`）。
+    /// 构造时定死：config 是缓存复用的，中途改值会让缓存里的 config 全部失效。
+    shows_cursor: bool,
     /// `filter + config` 复用缓存。两个理由：
     /// 1. SCK 每新建一套 config 都会在内部挂一份 IOSurface 尺寸的资源池，
     ///    实测每次新建后 RSS 永久 +24 MB（正好一帧整屏）；复用后不再增长。
@@ -138,6 +141,11 @@ impl MacCapture {
     /// 枚举显示器。没有录屏权限时直接返回 [`CaptureError::PermissionDenied`]，
     /// 不去试探性抓取——SCK 在未授权时会给空帧而不是报错，静默错误更难查。
     pub fn new() -> Result<Self, CaptureError> {
+        Self::new_with_cursor(false)
+    }
+
+    /// 指定要不要把鼠标指针截进画面。
+    pub fn new_with_cursor(shows_cursor: bool) -> Result<Self, CaptureError> {
         if !permission::preflight() {
             return Err(CaptureError::PermissionDenied);
         }
@@ -171,8 +179,14 @@ impl MacCapture {
             .collect();
         Ok(Self {
             displays,
+            shows_cursor,
             cache: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// 当前是否截取鼠标指针。
+    pub fn shows_cursor(&self) -> bool {
+        self.shows_cursor
     }
 
     pub fn displays(&self) -> Vec<DisplayInfo> {
@@ -262,7 +276,8 @@ impl MacCapture {
                     .with_excluding_windows(&[])
                     .build()
                     .map_err(|e| CaptureError::Backend(format!("建 SCContentFilter 失败：{e}")))?;
-                let mut config = SCStreamConfiguration::new().with_shows_cursor(false);
+                let mut config =
+                    SCStreamConfiguration::new().with_shows_cursor(self.shows_cursor);
                 config = match source_rect {
                     Some((rect, px, py)) => config
                         .with_source_rect(CGRect::new(
@@ -336,6 +351,7 @@ mod tests {
     fn out_of_range_display_is_rejected() {
         let capture = MacCapture {
             displays: Vec::new(),
+            shows_cursor: false,
             cache: Mutex::new(HashMap::new()),
         };
         assert_eq!(capture.display_count(), 0);

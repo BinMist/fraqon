@@ -212,3 +212,22 @@ pub(crate) fn reveal_dir(settings: &Settings) {
 pub(crate) fn open_url(url: &str) {
     let _ = std::process::Command::new("open").arg(url).spawn();
 }
+
+/// 抓帧完成时播一声系统音效。
+///
+/// 用 `NSSound` 的具名音效（"Tink"，即 macOS 截图音那样的一声短促提示）：
+/// 不需要自带音频文件，也不占启动时间。拿不到就静默跳过——音效是锦上添花，
+/// 不该因为它没响就影响截图。
+pub(crate) fn play_capture_sound() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSSound;
+    use objc2_foundation::NSString;
+
+    // 播放要在主线程；NSSound 自己把声音交给系统音频服务，不阻塞。
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    if let Some(sound) = NSSound::soundNamed(&NSString::from_str("Tink")) {
+        sound.play();
+    }
+}

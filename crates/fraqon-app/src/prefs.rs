@@ -114,18 +114,14 @@ impl PrefsWindow {
         prefs::hit(&prefs::layout(self.tab), settings, x, y)
     }
 
-    /// 质量滑杆在某个物理横坐标上的取值。
-    pub(crate) fn quality_at(&self, x_physical: f64) -> u8 {
+    /// 拖滑杆：某个物理横坐标在 `item` 这条滑杆上的取值。
+    ///
+    /// 找不到那一行就返回当前值，调用方据此判断「没变化」。
+    pub(crate) fn slider_at(&self, item: PrefsItem, x_physical: f64) -> Option<u8> {
         let layout = prefs::layout(self.tab);
-        let Some(row) = layout
-            .rows
-            .iter()
-            .find(|row| row.item == PrefsItem::Quality)
-        else {
-            return 100;
-        };
+        let row = layout.rows.iter().find(|row| row.item == item)?;
         let x = (x_physical / self.scale) as f32;
-        prefs::quality_at(row.control, x)
+        Some(prefs::slider_at(item, row.control, x))
     }
 
     /// 画一帧并上屏。

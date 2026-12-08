@@ -14,11 +14,13 @@
 pub struct Overlay;
 
 pub mod annotate;
+pub mod export;
 pub mod pin;
 pub mod prefs;
 pub mod renderer;
 
 pub use annotate::{AnnotateView, ToolbarButton};
+pub use export::{decorate, Decoration};
 pub use pin::render_pin;
 pub use prefs::{PrefsItem, PrefsScene, PrefsTab};
 pub use renderer::{Backdrop, OverlayRenderer, OverlayScene};

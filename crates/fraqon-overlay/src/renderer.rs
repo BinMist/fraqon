@@ -50,6 +50,8 @@ pub struct OverlayScene {
     pub snap: Option<Rect>,
     /// 放大镜落位（逻辑点）。拖拽或悬停时才有值。
     pub magnifier: Option<Magnifier>,
+    /// 是否从光标拉出十字辅助线（跟随偏好 `crosshair`）。
+    pub crosshair: bool,
 }
 
 impl OverlayScene {
@@ -72,6 +74,7 @@ impl OverlayScene {
             scale: 2.0,
             snap: None,
             magnifier: None,
+            crosshair: true,
         }
     }
 }
@@ -201,7 +204,9 @@ impl OverlayRenderer {
         if let Some(snap) = scene.snap {
             draw_snap(canvas, snap, scene.theme, scene.scale);
         }
-        draw_crosshair(canvas, w, h, scene);
+        if scene.crosshair {
+            draw_crosshair(canvas, w, h, scene);
+        }
         if let Some(magnifier) = scene.magnifier {
             draw_magnifier(
                 canvas,

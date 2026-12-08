@@ -57,6 +57,8 @@ pub(crate) enum AppEvent {
     Warm(Arc<fraqon_capture_mac::MacCapture>),
     /// 后台编好的 PNG，回主线程追加到剪贴板（`NSPasteboard` 只能在主线程动）。
     Encoded(Vec<u8>),
+    /// 自动化钩子：直接打开某个页签的偏好设置。
+    OpenPrefs(PrefsTab),
 }
 
 pub(crate) fn run() {
@@ -136,6 +138,7 @@ impl App {
                 scale: 1.0,
                 snap: None,
                 magnifier: None,
+                crosshair: true,
             },
             selection: SelectionMachine::new(),
             size: PhysicalSize::new(1, 1),
@@ -235,6 +238,21 @@ impl App {
             tracing::info!("自动化钩子已装：{ms} ms 后自动抓帧");
         }
 
+        // 4.1 自动化钩子：`FRAQON_AUTOPREFS=1` 启动后直接打开设置窗。
+        //     托盘菜单点不到时，用它给脚本和截图留一条入口。
+        if let Some(code) = std::env::var("FRAQON_AUTOPREFS").ok() {
+            let tab = code
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| PrefsTab::ALL.get(index).copied())
+                .unwrap_or(PrefsTab::General);
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let _ = proxy.send_event(AppEvent::OpenPrefs(tab));
+            });
+        }
+
         // 5. 托盘。
         match crate::tray::build(self.proxy.clone()) {
             Ok(tray) => {
@@ -267,6 +285,7 @@ impl App {
         self.display_origin = origin;
         self.snap_rect = None;
         self.snap_checked = None;
+        self.scene.crosshair = self.settings.crosshair;
         self.display_index = self
             .capture
             .as_ref()
@@ -369,8 +388,9 @@ impl App {
         let proxy = self.proxy.clone();
         let warm = self.capture.clone();
         let display = self.display_index;
+        let shows_cursor = self.settings.capture_cursor;
         std::thread::spawn(move || {
-            let result = capture_once(warm, display).map_err(|e| e.to_string());
+            let result = capture_once(warm, display, shows_cursor).map_err(|e| e.to_string());
             let _ = proxy.send_event(AppEvent::Frame(result));
         });
     }
@@ -403,6 +423,9 @@ impl App {
                 if let Some(window) = self.window.as_ref() {
                     window.set_visible(true);
                     tracing::info!("窗口上屏 visible={:?}", window.is_visible());
+                }
+                if self.settings.sound {
+                    crate::output::play_capture_sound();
                 }
                 self.redraw();
             }
@@ -717,7 +740,8 @@ impl App {
     }
 
     /// 松手：裁剪 → 剪贴板 → 落 PNG → 收起窗口。
-    /// 按选区裁剪并把标注烧进成品。没有标注就复用原帧，不做多余合成。
+    /// 按选区裁剪并把标注烧进成品，最后套上偏好里的圆角与阴影。
+    /// 没有标注、也没有装饰时直接复用裁剪帧，不做多余合成。
     fn composed_frame(&self, rect: Rect<Logical>) -> Option<Frame> {
         let frame = self.frame.as_ref()?;
         let cropped = frame.crop(RectInPixels::new(
@@ -726,20 +750,46 @@ impl App {
             rect.size.width * self.scale,
             rect.size.height * self.scale,
         ))?;
-        if self.annotator.shapes().is_empty() {
-            return Some(cropped);
+        let composed = if self.annotator.shapes().is_empty() {
+            cropped
+        } else {
+            let shapes = self.annotator.shapes().to_vec();
+            match fraqon_overlay::annotate::compose_export(
+                &cropped,
+                &shapes,
+                self.scale as f32,
+                self.scene.theme,
+            ) {
+                Some(composed) => composed,
+                None => {
+                    tracing::warn!("标注合成失败，回退到未标注版本");
+                    cropped
+                }
+            }
+        };
+        Some(self.decorate(composed))
+    }
+
+    /// 圆角 + 阴影。两者都关掉时原样返回，不多花一毫秒。
+    fn decorate(&self, frame: Frame) -> Frame {
+        let deco = fraqon_overlay::Decoration {
+            radius: f32::from(self.settings.corner_radius),
+            shadow: if self.settings.shadow {
+                f32::from(self.settings.shadow_size)
+            } else {
+                0.0
+            },
+            shadow_rgb: self.settings.shadow_color.rgb(),
+            scale: self.scale as f32,
+        };
+        if deco.is_identity() {
+            return frame;
         }
-        let shapes = self.annotator.shapes().to_vec();
-        match fraqon_overlay::annotate::compose_export(
-            &cropped,
-            &shapes,
-            self.scale as f32,
-            self.scene.theme,
-        ) {
-            Some(composed) => Some(composed),
+        match fraqon_overlay::decorate(&frame, deco) {
+            Some(decorated) => decorated,
             None => {
-                tracing::warn!("标注合成失败，回退到未标注版本");
-                Some(cropped)
+                tracing::warn!("成品装饰失败，回退到未装饰版本");
+                frame
             }
         }
     }
@@ -1124,6 +1174,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
+            AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
             AppEvent::Frame(result) => self.handle_frame(result),
             AppEvent::Warm(capture) => {
@@ -1200,6 +1251,17 @@ impl App {
     /// 当前该用的主题：偏好 + 系统明暗一起算。
     fn theme(&self) -> Theme {
         Theme::by_dark_mode(self.settings.theme.resolve(self.system_dark))
+    }
+
+    /// 把滑杆的新值写进设置。`Quality` 之外的两条都只影响导出。
+    fn set_slider(&mut self, item: fraqon_overlay::PrefsItem, value: u8) {
+        use fraqon_overlay::PrefsItem as I;
+        match item {
+            I::Quality => self.settings.quality = value,
+            I::ShadowSize => self.settings.shadow_size = value,
+            I::Corner => self.settings.corner_radius = value,
+            _ => {}
+        }
     }
 
     fn persist(&self) {
@@ -1296,13 +1358,12 @@ impl App {
                     prefs.hover = hover;
                     dirty = true;
                 }
-                if prefs.dragging == Some(fraqon_overlay::PrefsItem::Quality) {
-                    let value = prefs.quality_at(position.x);
-                    if value != self.settings.quality {
-                        self.settings.quality = value;
-                        self.persist();
-                        dirty = true;
-                    }
+                if let Some(item) = prefs.dragging
+                    && let Some(value) = prefs.slider_at(item, position.x)
+                {
+                    self.set_slider(item, value);
+                    self.persist();
+                    dirty = true;
                 }
             }
             WindowEvent::MouseInput {
@@ -1312,9 +1373,16 @@ impl App {
             } => {
                 let cursor = prefs.cursor();
                 if let Some(item) = prefs.hit(&self.settings, cursor) {
-                    if item == fraqon_overlay::PrefsItem::Quality {
+                    if matches!(
+                        item,
+                        fraqon_overlay::PrefsItem::Quality
+                            | fraqon_overlay::PrefsItem::ShadowSize
+                            | fraqon_overlay::PrefsItem::Corner
+                    ) {
                         prefs.dragging = Some(item);
-                        self.settings.quality = prefs.quality_at(cursor.x);
+                        if let Some(value) = prefs.slider_at(item, cursor.x) {
+                            self.set_slider(item, value);
+                        }
                         self.persist();
                     } else {
                         self.apply_prefs_item(&mut prefs, item);
@@ -1400,6 +1468,26 @@ impl App {
             }
             I::Snap => self.settings.snap_windows = !self.settings.snap_windows,
             I::Magnifier => self.settings.magnifier = !self.settings.magnifier,
+            I::Crosshair => {
+                self.settings.crosshair = !self.settings.crosshair;
+                self.scene.crosshair = self.settings.crosshair;
+            }
+            I::CaptureCursor => {
+                self.settings.capture_cursor = !self.settings.capture_cursor;
+                // 抓帧端的 `showsCursor` 是在建后端时定死的，改了就得重建。
+                self.capture = None;
+            }
+            I::Sound => self.settings.sound = !self.settings.sound,
+            I::Shadow => {
+                self.settings.shadow = !self.settings.shadow;
+                // 关掉阴影时把大小留在原值，重新打开还是上次那样。
+            }
+            I::ShadowColor(index) => {
+                if let Some(color) = fraqon_config::ShadowColor::ALL.get(index) {
+                    self.settings.shadow_color = *color;
+                }
+            }
+            I::ShadowSize | I::Corner => {}
             I::AutoSave => self.settings.auto_save = !self.settings.auto_save,
             I::ChooseDir => {
                 if let Some(dir) = crate::prefs::choose_directory(Some(&self.settings.target_dir()))
@@ -1503,17 +1591,21 @@ fn system_is_dark() -> bool {
 fn capture_once(
     warm: Option<Arc<fraqon_capture_mac::MacCapture>>,
     display: usize,
+    shows_cursor: bool,
 ) -> Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), fraqon_capture::CaptureError> {
     use fraqon_capture::ScreenCapture;
 
     if !MacSystem::has_screen_permission() {
         return Err(fraqon_capture::CaptureError::PermissionDenied);
     }
+    // 指针设置变了就得换后端：`showsCursor` 是在建 config 时定死的。
     let capture = match warm {
-        Some(capture) => capture,
-        None => {
+        Some(capture) if capture.shows_cursor() == shows_cursor => capture,
+        _ => {
             let started = Instant::now();
-            let capture = Arc::new(fraqon_capture_mac::MacCapture::new()?);
+            let capture = Arc::new(fraqon_capture_mac::MacCapture::new_with_cursor(
+                shows_cursor,
+            )?);
             tracing::debug!("枚举显示器 {:?}", started.elapsed());
             capture
         }

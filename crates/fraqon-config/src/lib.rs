@@ -123,6 +123,38 @@ impl HotkeyPreset {
     }
 }
 
+/// 阴影颜色。只给三档而不是调色盘：阴影是背景装饰，几乎没人真的需要一个
+/// 自定义色；给出三档既省掉一个取色面板，也不会有人调出「荧光绿阴影」。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadowColor {
+    #[default]
+    Black,
+    Gray,
+    Blue,
+}
+
+impl ShadowColor {
+    pub const ALL: [ShadowColor; 3] = [ShadowColor::Black, ShadowColor::Gray, ShadowColor::Blue];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ShadowColor::Black => "黑",
+            ShadowColor::Gray => "灰",
+            ShadowColor::Blue => "蓝",
+        }
+    }
+
+    /// 阴影的 RGB。透明度由渲染层按距离衰减，不在这里定。
+    pub const fn rgb(self) -> (u8, u8, u8) {
+        match self {
+            ShadowColor::Black => (0, 0, 0),
+            ShadowColor::Gray => (90, 90, 96),
+            ShadowColor::Blue => (46, 96, 200),
+        }
+    }
+}
+
 /// 全部偏好。字段都带 `#[serde(default)]`，所以旧版本配置里缺的键会取默认值，
 /// 不会因为「多了一个字段」就整份读不出来。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +170,12 @@ pub struct Settings {
     pub snap_windows: bool,
     /// 10× 像素放大镜与色值显示。
     pub magnifier: bool,
+    /// 框选时从光标拉出贯穿全屏的十字辅助线。
+    pub crosshair: bool,
+    /// 抓帧时把鼠标指针一起截进画面（SCK 的 `showsCursor`）。
+    pub capture_cursor: bool,
+    /// 抓帧完成时播一声系统音效。
+    pub sound: bool,
     /// 截图自动落盘。
     pub auto_save: bool,
     /// 保存目录。`None` 表示用默认目录 `~/Pictures/Fraqon`。
@@ -146,6 +184,13 @@ pub struct Settings {
     /// 有损格式的质量，30–100。
     pub quality: u8,
     pub default_tool: DefaultTool,
+    /// 成品四周加圆角（0 表示不加）。
+    pub corner_radius: u8,
+    /// 成品四周加投影。
+    pub shadow: bool,
+    /// 阴影大小（模糊半径），0–40 pt。
+    pub shadow_size: u8,
+    pub shadow_color: ShadowColor,
 }
 
 impl Default for Settings {
@@ -157,11 +202,18 @@ impl Default for Settings {
             copy_after_capture: true,
             snap_windows: true,
             magnifier: true,
+            crosshair: true,
+            capture_cursor: false,
+            sound: true,
             auto_save: true,
             save_dir: None,
             format: SaveFormat::Png,
             quality: 92,
             default_tool: DefaultTool::Rect,
+            corner_radius: 0,
+            shadow: false,
+            shadow_size: 24,
+            shadow_color: ShadowColor::Black,
         }
     }
 }
@@ -169,11 +221,17 @@ impl Default for Settings {
 /// 质量滑块的最低值：再低就糊成缩略图，不如不给。
 pub const MIN_QUALITY: u8 = 30;
 pub const MAX_QUALITY: u8 = 100;
+/// 阴影大小上限：再大就成了一张糊掉的描边，主体反而变小。
+pub const MAX_SHADOW: u8 = 40;
+/// 圆角上限。40 pt 已经把 13 英寸屏上的一张全屏截图磨成胶囊了。
+pub const MAX_CORNER: u8 = 40;
 
 impl Settings {
     /// 收敛到合法范围。读盘与写盘前各调一次，避免手改 JSON 写出越界值。
     pub fn sanitized(mut self) -> Self {
         self.quality = self.quality.clamp(MIN_QUALITY, MAX_QUALITY);
+        self.shadow_size = self.shadow_size.min(MAX_SHADOW);
+        self.corner_radius = self.corner_radius.min(MAX_CORNER);
         if let Some(dir) = self.save_dir.as_ref()
             && dir.trim().is_empty()
         {
@@ -329,8 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn blank_save_dir_becomes_default() {
-        let settings = Settings {
+    fn blank_save_dir_becomes_default() {        let settings = Settings {
             save_dir: Some("   ".into()),
             ..Settings::default()
         };
@@ -363,5 +420,43 @@ mod tests {
         assert!(!SaveFormat::Png.is_lossy());
         assert!(SaveFormat::Jpeg.is_lossy());
         assert!(SaveFormat::Webp.is_lossy());
+    }
+
+    #[test]
+    fn capture_options_default_to_sensible_states() {
+        let settings = Settings::default();
+        // 十字线默认开：它是「对齐」的辅助，不想要的人会去关。
+        assert!(settings.crosshair);
+        // 光标默认不截：多数截图不希望指针压在内容上。
+        assert!(!settings.capture_cursor);
+        assert!(settings.sound);
+        assert!(!settings.shadow);
+        assert_eq!(settings.corner_radius, 0);
+        assert_eq!(settings.shadow_size, 24);
+        assert_eq!(settings.shadow_color, ShadowColor::Black);
+    }
+
+    #[test]
+    fn shadow_and_corner_are_clamped() {
+        let settings = Settings {
+            corner_radius: 200,
+            shadow_size: 90,
+            ..Settings::default()
+        };
+        let clean = settings.sanitized();
+        assert_eq!(clean.corner_radius, MAX_CORNER);
+        assert_eq!(clean.shadow_size, MAX_SHADOW);
+    }
+
+    #[test]
+    fn old_config_without_new_keys_still_loads() {
+        let path = temp_path("legacy-capture-opts");
+        // 模拟 M10 时代的配置文件：没有 capture_cursor / shade 相关键。
+        std::fs::write(&path, r#"{"format":"webp","quality":80}"#).unwrap();
+        let settings = load_from(&path);
+        assert_eq!(settings.format, SaveFormat::Webp);
+        assert!(settings.crosshair, "缺的键取默认值");
+        assert!(!settings.capture_cursor);
+        let _ = std::fs::remove_file(path);
     }
 }

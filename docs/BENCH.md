@@ -388,3 +388,15 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 | 真机 | 点中文字进编辑态、光标出现；键盘注入受限于前台窗口，未跑通自动打字 |
 
 注：本轮构建环境遇到 App Store 正在安装 Xcode 导致 `cc` 要求接受 Xcode 许可（`sudo xcodebuild -license accept`），改用 `DEVELOPER_DIR=/Library/Developer/CommandLineTools` 打包绕开，工具链本身无需改动。
+
+## M11 截图选项与成品效果
+
+| 项 | 结果 |
+|---|---|
+| `cargo test --workspace` | 110 通过（config 13 / core 41 / overlay 34 / ui 7 / pin 6 / 其它 9） |
+| `clippy --all-targets` | 零告警 |
+| 成品装饰耗时（480×300@2x，圆角 12 + 阴影 28） | 3.1 ms |
+| 成品尺寸变化 | `w+2×(1.5×shadow+2)`，随 `Frame.size` 一起走，落盘正确 |
+| 设置页离屏样张 | `examples/prefs_probe` → `/tmp/prefs-*-{light,dark}.png` |
+| 真机 | `FRAQON_AUTOPREFS=2` 截图确认「效果」页签布局与置灰态 |
+| 截取光标 | `showsCursor` 随偏好重建后端，未做真机逐项比对 |
