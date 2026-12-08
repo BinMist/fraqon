@@ -96,7 +96,7 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
         let cx = left + (cw + gap) * index as f32 + cw / 2.0;
         let angle = tilt(index);
         // 卡片挂在绳下：夹子高度 14，卡片中心再往下半个卡高。
-        let cy = rope_y(lw, cx) + 18.0 + ch / 2.0;
+        let cy = rope_y(lw, cx) + 10.0 + ch / 2.0;
         cards.push(Card {
             rect: Rect::from_xywh(cx - cw / 2.0, cy - ch / 2.0, cw, ch),
             center: (cx, cy),
@@ -309,10 +309,10 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             }
 
             // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
-            let clip_w = 16.0;
-            let clip_h = 28.0;
-            // 夹子跨在绳上：绳比照片上沿高 18px，夹子拉长到 44 才像真夹子那样探出绳头、咬住相框。
-            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 28.0, clip_w, clip_h + 16.0);
+            let clip_w = 12.0;
+            let clip_h = 34.0;
+            // 照片离绳只有 10px，夹子 34 高、从相框上方 18px 起，正好把绳穿在中间。
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 18.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
@@ -357,9 +357,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 );
             }
             // 夹子同款，只是不压相框。
-            let clip_w = 16.0;
-            let clip_h = 28.0;
-            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 28.0, clip_w, clip_h + 16.0);
+            let clip_w = 12.0;
+            let clip_h = 34.0;
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 18.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
