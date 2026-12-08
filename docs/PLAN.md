@@ -1474,3 +1474,10 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 四个 `PrefsItem::{AboutVersion,AboutBuild,AboutFeed,AboutPlugins}` 为只读，`apply_prefs_item` 直接返回，`hit` 走 `RowKind::Label` 分支不产生动作。
 - 测试：新增 `about_panel_fills_release_info` 校验四行文案与只读；`control_center_routes_to_its_item` 跳过 Label 行（纯文字行本就不该可点）。
 - 真机截图 `/tmp/fq/about-panel.png`：版本、构建、清单、插件统计与原有参考项目/检查更新/许可同卡片展示。
+
+## §66 关于页移除参考项目
+
+- 去掉 `PrefsItem::LinkSnipLite` / `LinkTendedero` 两行与对应 `open_url` 分支，关于页只剩发布信息、检查更新与许可。
+- 同步 i18n `HintAbout`：由「版本、许可与参考项目」改为「版本、发布信息与许可」（八语言）。
+- 删除已无对应行的链接整行点击测试；其余关于页/路由测试全绿。
+- 真机截图 `/tmp/fq/about-panel5.png`。

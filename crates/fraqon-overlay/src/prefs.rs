@@ -173,8 +173,6 @@ pub enum PrefsItem {
     /// 只存在于界面上：`pin_alpha` 是不透明度，界面给的是「透明度」= 100 − alpha。
     PinAlpha,
     ResetPin,
-    LinkSnipLite,
-    LinkTendedero,
     /// 检查更新（比官网清单的版本号，不自动下载）。
     CheckUpdate,
     /// 记录复制的文字。
@@ -685,18 +683,6 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 label: fraqon_i18n::tr("插件"),
                 hint: None,
                 kind: Label,
-            },
-            RowSpec {
-                item: PrefsItem::LinkSnipLite,
-                label: fraqon_i18n::tr("SnipLite"),
-                hint: Some(fraqon_i18n::tr("Windows · C# · MIT · 功能全集参考")),
-                kind: Link,
-            },
-            RowSpec {
-                item: PrefsItem::LinkTendedero,
-                label: fraqon_i18n::tr("Tendedero"),
-                hint: Some(fraqon_i18n::tr("macOS · Swift · MIT · 交互与面板参考")),
-                kind: Link,
             },
             RowSpec {
                 item: PrefsItem::CheckUpdate,
@@ -2577,24 +2563,6 @@ mod tests {
     }
 
     /// 链接整行可点，不用非得压在那几个字上。
-    #[test]
-    fn link_row_is_clickable_anywhere() {
-        let settings = Settings::default();
-        let layout = layout(PrefsTab::About);
-        let row = layout
-            .rows
-            .iter()
-            .find(|row| row.item == PrefsItem::LinkSnipLite)
-            .expect("关于页应该有 SnipLite 链接");
-        let y = (row.row.top() + row.row.bottom()) / 2.0;
-        assert_eq!(
-            hit(&layout, &settings, row.row.left() + 20.0, y),
-            Some(PrefsItem::LinkSnipLite)
-        );
-        // 行外就不认了，免得连卡片外边距都能打开网页。
-        assert_eq!(hit(&layout, &settings, row.row.left() - 8.0, y), None);
-    }
-
     #[test]
     fn tab_strip_routes_to_its_tab() {
         let settings = Settings::default();

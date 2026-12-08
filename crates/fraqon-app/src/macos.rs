@@ -5137,12 +5137,6 @@ impl App {
                     self.settings.default_tool = *tool;
                 }
             }
-            I::LinkSnipLite => {
-                crate::output::open_url("https://github.com/GxDongV/SnipLite");
-            }
-            I::LinkTendedero => {
-                crate::output::open_url("https://github.com/alejandroBUJAN/tendedero");
-            }
             I::CheckUpdate => {
                 let _ = self.proxy.send_event(AppEvent::CheckUpdate);
             }

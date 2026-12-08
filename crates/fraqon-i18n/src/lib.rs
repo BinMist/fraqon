@@ -169,7 +169,7 @@ keys! {
     HintOutput       => ["截图落到哪里、存成什么格式", "Where captures land and in what format", "保存先と形式", "截圖存到哪裡、存成什麼格式", "저장 위치와 형식", "Destination et format", "Speicherort und Format", "Dónde y en qué formato"],
     HintAnnotate       => ["进入标注态后的默认状态", "Defaults once annotation starts", "注釈開始時の初期状態", "進入標註後的預設狀態", "주석 시작 시 기본값", "État par défaut en annotation", "Voreinstellungen beim Anmerken", "Estado inicial al anotar"],
     HintPin       => ["贴图的快捷键与新建时的默认外观", "Pin hotkeys and default look", "ピンのショートカットと既定の見た目", "貼圖的快速鍵與新建預設外觀", "고정 단축키와 기본 모양", "Raccourcis et apparence des épingles", "Tastenkürzel und Standardaussehen", "Atajos y aspecto de los fijados"],
-    HintAbout       => ["版本、许可与参考项目", "Version, license and credits", "バージョン・ライセンス・参考", "版本、授權與參考專案", "버전, 라이선스, 참고", "Version, licence et crédits", "Version, Lizenz und Danksagung", "Versión, licencia y créditos"],
+    HintAbout       => ["版本、发布信息与许可", "Version, release info and license", "バージョン・リリース情報・ライセンス", "版本、發佈資訊與授權", "버전, 릴리스 정보, 라이선스", "Version, publication et licence", "Version, Release und Lizenz", "Versión, publicación y licencia"],
 }
 
 /// 取一条文案。没有对应翻译时回落到简体中文（表里第 0 列）。
