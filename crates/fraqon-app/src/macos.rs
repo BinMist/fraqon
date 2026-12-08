@@ -2025,6 +2025,15 @@ impl App {
         match action {
             crate::panels::Action::None => {}
             crate::panels::Action::Close => self.close_panel(),
+            crate::panels::Action::ShelfRemove(index) => {
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.remove_shelf(index);
+                }
+                // 摘光了她自己收起来，别留一条空绳子挂在屏上。
+                if self.panel.as_ref().is_some_and(|panel| panel.shelf_empty()) {
+                    self.close_panel();
+                }
+            }
             crate::panels::Action::Raise(index) => {
                 self.close_panel();
                 if let Some(pin) = self.pins.get(index) {

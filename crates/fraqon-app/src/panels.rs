@@ -71,6 +71,8 @@ pub(crate) enum Action {
     Copy(usize),
     /// 删掉第 n 张贴图。
     Delete(usize),
+    /// 把晾衣绳上的第 n 张摘下来（不动历史，只重排绳）。
+    ShelfRemove(usize),
     /// 复制文字窗的全部内容。
     CopyText,
     /// 按当前裁剪框 + 压缩档导出。
@@ -738,6 +740,21 @@ impl Panel {
     }
 
     /// 晾衣绳要整窗透明，不能铺毛玻璃底。
+    /// 从绳上摘掉一张：图、标签、原始字节三份对齐着删，然后重排。
+    pub(crate) fn remove_shelf(&mut self, index: usize) {
+        if !self.is_shelf() || index >= self.images.len() {
+            return;
+        }
+        self.images.remove(index);
+        self.labels.remove(index);
+        if index < self.shelf_meta.len() {
+            self.shelf_meta.remove(index);
+        }
+        self.hover = None;
+        self.selected = None;
+        self.window.request_redraw();
+    }
+
     /// 主线程轮询喂进来的光标位置（屏幕逻辑点）。返回 `true` 表示光标已经
     /// 往下走出面板，该收起来了。
     pub(crate) fn shelf_pointer(&mut self, x: f32, y: f32) -> bool {
@@ -758,6 +775,11 @@ impl Panel {
             self.window.request_redraw();
         }
         false
+    }
+
+    /// 绳上还有没有照片（摘光了就该收）。
+    pub(crate) fn shelf_empty(&self) -> bool {
+        self.is_shelf() && self.images.is_empty()
     }
 
     pub(crate) fn is_shelf(&self) -> bool {
@@ -889,6 +911,9 @@ impl Panel {
             }
             Kind::Shelf => {
                 let layout = fraqon_overlay::shelfview::layout(self.lw(), self.lh(), self.images.len());
+                if let Some(index) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
+                    return Action::ShelfRemove(index);
+                }
                 let Some(index) = fraqon_overlay::shelfview::hit(&layout, x, y) else {
                     self.selected = None;
                     return Action::None;

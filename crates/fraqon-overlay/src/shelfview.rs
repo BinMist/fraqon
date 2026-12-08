@@ -18,6 +18,9 @@ const CARD_H: f32 = 108.0;
 /// 白边宽度。
 const FRAME: f32 = 6.0;
 /// 左右留白。
+/// 悬停时左上角那个叉号按钮的半径与内缩。
+const CLOSE_R: f32 = 9.5;
+const CLOSE_INSET: f32 = 13.0;
 const MARGIN: f32 = 26.0;
 
 /// 一张挂上来的截图。
@@ -110,6 +113,23 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
         let ly = dx * angle.sin() + dy * angle.cos();
         let (w, h) = (card.rect.width(), card.rect.height());
         if lx.abs() <= w / 2.0 + 2.0 && ly.abs() <= h / 2.0 + 6.0 {
+            Some(card.index)
+        } else {
+            None
+        }
+    })
+}
+
+/// 命中叉号：只在卡片悬停时才画，所以点它也必须落在悬停的那张上。
+pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+    layout.cards.iter().find_map(|card| {
+        let angle = -card.angle.to_radians();
+        let (dx, dy) = (x - card.center.0, y - card.center.1);
+        let lx = dx * angle.cos() - dy * angle.sin();
+        let ly = dx * angle.sin() + dy * angle.cos();
+        let (w, h) = (card.rect.width(), card.rect.height());
+        let (cxx, cyy) = (-w / 2.0 + CLOSE_INSET, -h / 2.0 + CLOSE_INSET);
+        if (lx - cxx).hypot(ly - cyy) <= CLOSE_R + 3.0 {
             Some(card.index)
         } else {
             None
@@ -213,13 +233,18 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
 
     for (item, card) in scene.items.iter().zip(layout.cards.iter()) {
         let hovered = scene.hover == Some(card.index);
-        let lift = if hovered { 3.0 } else { 0.0 };
-        canvas.save();
-        let (dx, dangle) = sway(card.index);
-        canvas.translate((card.center.0 + dx, card.center.1 - lift));
-        canvas.rotate(card.angle + dangle, None);
         let cw = card.rect.width();
         let ch = card.rect.height();
+        canvas.save();
+        // 悬停只改投影和叉号，不动位置：照片永远沿着绳左右慢慢摇，不会上下跳。
+        let (dx, dangle) = sway(card.index);
+        // 卡片跟着绳的横漂一起上下微调，夹子才不会脱绳。
+        let dy = rope_y(lw, card.center.0 + drift) - rope_y(lw, card.center.0);
+        let pivot_y = -ch / 2.0 - 10.0;
+        canvas.translate((card.center.0 + dx, card.center.1 + dy + pivot_y));
+        // 绕夹子摆动：上端钉住，照片像钟摆一样在下面左右摇。
+        canvas.rotate(card.angle + dangle, None);
+        canvas.translate((0.0, -pivot_y));
         let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
 
         // 投影：悬停时更重、更散。
@@ -324,6 +349,22 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         };
         let tw = font.measure_str(&shown, None).0;
         text_at(canvas, &shown, &font, -tw / 2.0, ch / 2.0 + 16.0, &label);
+
+        // 悬停时左上角冒出叉号：删掉这张、绳上重排。
+        if hovered {
+            let (cxx, cyy) = (-cw / 2.0 + CLOSE_INSET, -ch / 2.0 + CLOSE_INSET);
+            let mut disc = Paint::default();
+            disc.set_anti_alias(true);
+            disc.set_color(Color::from_argb(200, 28, 28, 32));
+            canvas.draw_circle((cxx, cyy), CLOSE_R, &disc);
+            let mut cross = Paint::default();
+            cross.set_anti_alias(true);
+            cross.set_color(Color::from_argb(240, 255, 255, 255));
+            cross.set_stroke_width(1.8);
+            let d = 4.0;
+            canvas.draw_line((cxx - d, cyy - d), (cxx + d, cyy + d), &cross);
+            canvas.draw_line((cxx - d, cyy + d), (cxx + d, cyy - d), &cross);
+        }
         canvas.restore();
     }
 
