@@ -762,11 +762,35 @@ impl App {
                 self.modifiers = modifiers.state();
             }
             WindowEvent::RedrawRequested => self.pins[index].render(),
+            WindowEvent::CursorMoved { position, .. } => {
+                if self.pins[index].hover_at(position) {
+                    self.pins[index].render();
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if self.pins[index].clear_hover() {
+                    self.pins[index].render();
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
+                // 悬停按钮优先级高于拖动：不然点「关闭」会把整张贴图拖着走。
+                match self.pins[index].hit_current() {
+                    Some(fraqon_overlay::pin::PinButton::Close) => {
+                        self.pins.remove(index);
+                        return;
+                    }
+                    Some(fraqon_overlay::pin::PinButton::Opacity) => {
+                        if self.pins[index].cycle_opacity() {
+                            self.pins[index].render();
+                        }
+                        return;
+                    }
+                    None => {}
+                }
                 // 整块窗口都能拖：无边框窗口没有标题栏，拖拽得自己发起。
                 if let Err(err) = self.pins[index].window.drag_window() {
                     tracing::warn!("贴图窗拖动失败：{err}");
@@ -777,12 +801,26 @@ impl App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 40.0,
                 };
-                self.pins[index].zoom(steps);
+                // ⌥+滚轮调透明度：滚上更不透明，滚下更透。
+                if self.modifiers.alt_key() {
+                    if self.pins[index].opacity_by_step(steps) {
+                        self.pins[index].render();
+                    }
+                } else {
+                    self.pins[index].zoom(steps);
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
                         self.pins.remove(index);
+                    }
+                    // `[` / `]` 微调透明度，和 ⌥+滚轮同一档步长。
+                    Key::Character(ch) if ch == "[" || ch == "]" => {
+                        let steps = if ch == "]" { 1.0 } else { -1.0 };
+                        if self.pins[index].opacity_by_step(steps) {
+                            self.pins[index].render();
+                        }
                     }
                     Key::Character(ch)
                         if self.modifiers.super_key() && ch.eq_ignore_ascii_case("c") =>

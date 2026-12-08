@@ -14,6 +14,11 @@ pub const MAX_ZOOM: f32 = 4.0;
 /// 一次滚轮缩放的比例。
 pub const ZOOM_STEP: f32 = 1.1;
 
+/// 透明度下限。再低就基本看不见了，留个「几乎透明但能找回来」的档位。
+pub const MIN_OPACITY: f32 = 0.2;
+/// 一次透明度调整的步长（`[` / `]` 键、⌥+滚轮、点按钮都走它）。
+pub const OPACITY_STEP: f32 = 0.1;
+
 /// 贴图坐标（逻辑点）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Logical;
@@ -23,7 +28,7 @@ pub struct Logical;
 pub struct PinState {
     /// 显示缩放，1.0 表示按逻辑点 1:1。
     zoom: f32,
-    /// 不透明度，预留给后续的「半透明贴图」。
+    /// 不透明度，1.0 = 完全不透明。
     opacity: f32,
     /// 屏幕坐标（左上原点、全局逻辑点）。
     origin: Point<Logical>,
@@ -52,6 +57,21 @@ impl PinState {
 
     pub fn set_origin(&mut self, origin: Point<Logical>) {
         self.origin = origin;
+    }
+
+    /// 设一个绝对不透明度，夹到 `[MIN_OPACITY, 1.0]`；值没变就不必重绘。
+    pub fn set_opacity(&mut self, opacity: f32) -> bool {
+        let next = opacity.clamp(MIN_OPACITY, 1.0);
+        if (next - self.opacity).abs() < 0.001 {
+            return false;
+        }
+        self.opacity = next;
+        true
+    }
+
+    /// 按步长增减透明度，返回是否真的变了。`steps` 为负就是往透明走。
+    pub fn opacity_by_step(&mut self, steps: f32) -> bool {
+        self.set_opacity(self.opacity + steps * OPACITY_STEP)
     }
 
     /// 按滚轮方向缩放，返回是否真的变了（到边界就不必重绘）。
@@ -136,6 +156,27 @@ mod tests {
         // 1001 / 2.0 * 1.1 * 2.0 = 1101.1 → 向上取整
         let (w, _) = pin.buffer_size(Size::new(1001.0, 10.0), 2.0);
         assert_eq!(w, 1102);
+    }
+
+    #[test]
+    fn opacity_clamps_at_both_ends() {
+        let mut pin = PinState::new(origin());
+        assert!(pin.set_opacity(0.0));
+        assert!((pin.opacity() - MIN_OPACITY).abs() < f32::EPSILON);
+        assert!(pin.set_opacity(2.0));
+        assert!((pin.opacity() - 1.0).abs() < f32::EPSILON);
+        assert!(!pin.set_opacity(1.0), "没变就不该说要重绘");
+    }
+
+    #[test]
+    fn opacity_steps_accumulate_and_stop_at_the_floor() {
+        let mut pin = PinState::new(origin());
+        for _ in 0..20 {
+            pin.opacity_by_step(-1.0);
+        }
+        assert!((pin.opacity() - MIN_OPACITY).abs() < f32::EPSILON);
+        assert!(!pin.opacity_by_step(-1.0), "已经到底，不该再变");
+        assert!(pin.opacity_by_step(1.0));
     }
 
     #[test]

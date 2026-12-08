@@ -83,6 +83,11 @@ impl Presenter {
         self.layer.setFrame(self.root.bounds());
     }
 
+    /// 整层不透明度。贴图窗用它做「半透明贴纸」：一次设置，不用逐像素乘 alpha。
+    pub(crate) fn set_opacity(&self, opacity: f32) {
+        self.layer.setOpacity(opacity.clamp(0.0, 1.0));
+    }
+
     pub(crate) fn buffer_mut(&mut self) -> &mut [u32] {
         &mut self.buffer
     }
