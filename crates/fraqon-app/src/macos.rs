@@ -154,6 +154,7 @@ pub(crate) enum AppEvent {
     /// 插件市场：某个插件装完了。
     MarketInstalled {
         name: String,
+        upgraded: bool,
         result: Result<String, String>,
     },
     /// 命令面板：插件子进程跑完了。
@@ -3140,10 +3141,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::MarketLoaded(result) => self.show_market(event_loop, result),
             AppEvent::MarketInstall(index) => self.install_market(index),
             AppEvent::MarketConfirm(index) => self.confirm_market(event_loop, index),
-            AppEvent::MarketInstalled { name, result } => match result {
+            AppEvent::MarketInstalled { name, upgraded, result } => match result {
                 Ok(path) => {
-                    tracing::info!("插件已安装：{name} -> {path}");
-                    notify("Fraqon", &format!("已安装插件：{name}"));
+                    let action = if upgraded { "已升级插件" } else { "已安装插件" };
+                    tracing::info!("{action}：{name} -> {path}");
+                    notify("Fraqon", &format!("{action}：{name}"));
                     self.rescan_plugins();
                 }
                 Err(err) => {
@@ -3801,14 +3803,21 @@ impl App {
         } else {
             format!(" v{}", entry.version)
         };
+        let installed = self
+            .all_plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == entry.id)
+            .map(|plugin| plugin.manifest.version.clone());
+        let (verb, detail) = match &installed {
+            None => (fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall), String::new()),
+            Some(local) if Self::compare_versions(local, &entry.version).is_lt() => {
+                (fraqon_i18n::t(fraqon_i18n::Key::ConfirmUpgrade), format!("（当前 v{local}）"))
+            }
+            Some(local) => (fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall), format!("（已装 v{local}）")),
+        };
         let rows = vec![
             clipview::Row {
-                text: format!(
-                    "{}「{}{}」",
-                    fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall),
-                    entry.name,
-                    version
-                ),
+                text: format!("{verb}「{}{}」{detail}", entry.name, version),
                 when: String::new(),
                 kind: clipview::Kind::Text,
                 thumb: None,
@@ -3840,17 +3849,51 @@ impl App {
         }
     }
 
+    /// 粗粒度的版本比较：按 `.` / `-` / `+` 切段，数字按数值比，其余按字典序；
+    /// 够用于「本地 0.2.0 vs 市场 0.3.0」这类判断，不追求完整 semver。
+    fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+        let split = |text: &str| {
+            text.split(|c: char| c == '.' || c == '-' || c == '+')
+                .map(|part| part.trim_start_matches('v').to_owned())
+                .collect::<Vec<_>>()
+        };
+        let left = split(a);
+        let right = split(b);
+        for (x, y) in left.iter().zip(right.iter()) {
+            let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                _ => x.cmp(y),
+            };
+            if order != std::cmp::Ordering::Equal {
+                return order;
+            }
+        }
+        left.len().cmp(&right.len())
+    }
+
     /// 装一个市场条目：下载 + 校验 + 解包都在线程里，回来再通知。
     fn install_market(&mut self, index: usize) {
         let Some(entry) = self.market.get(index).cloned() else {
             return;
         };
         let name = entry.name.clone();
+        let installed = self
+            .all_plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == entry.id)
+            .map(|plugin| plugin.manifest.version.clone());
+        let upgraded = installed
+            .as_deref()
+            .is_some_and(|old| Self::compare_versions(old, &entry.version) == std::cmp::Ordering::Less);
         self.close_panel();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let result = crate::market::install(&entry).map(|path| path.display().to_string());
-            let _ = proxy.send_event(AppEvent::MarketInstalled { name, result });
+            let _ = proxy.send_event(AppEvent::MarketInstalled {
+                name,
+                upgraded,
+                result,
+            });
         });
     }
 
@@ -3888,21 +3931,39 @@ impl App {
             .enumerate()
             .map(|(index, entry)| {
                 let installed = self
-                    .plugins
+                    .all_plugins
                     .iter()
-                    .any(|plugin| plugin.manifest.id == entry.id);
-                let state = if installed { "已安装" } else { "未安装" };
+                    .find(|plugin| plugin.manifest.id == entry.id)
+                    .map(|plugin| plugin.manifest.version.clone());
+                let market = if entry.version.is_empty() {
+                    String::new()
+                } else {
+                    format!("v{}", entry.version)
+                };
+                let state = match &installed {
+                    None if market.is_empty() => "未安装".to_owned(),
+                    None => format!("{market} · 未安装"),
+                    Some(local) => match Self::compare_versions(local, &entry.version) {
+                        std::cmp::Ordering::Less => {
+                            format!("可升级 v{local} → {market}")
+                        }
+                        std::cmp::Ordering::Equal => {
+                            if market.is_empty() {
+                                format!("已是最新 · v{local}")
+                            } else {
+                                format!("已是最新 · {market}")
+                            }
+                        }
+                        std::cmp::Ordering::Greater => format!("本地 v{local} · 市场 {market}"),
+                    },
+                };
                 fraqon_overlay::clipview::Row {
                     text: entry.name.clone(),
                     when: String::new(),
                     kind: fraqon_overlay::clipview::Kind::Text,
                     thumb: None,
                     index,
-                    source: if entry.version.is_empty() {
-                        state.to_owned()
-                    } else {
-                        format!("v{} · {state}", entry.version)
-                    },
+                    source: state,
                 }
             })
             .collect();
@@ -5620,6 +5681,15 @@ mod tests {
             match_display_in(&displays, (1920.0, 0.0), PhysicalSize::new(1920, 1080), 1.0),
             1
         );
+    }
+
+    #[test]
+    fn 版本比较按数值而不是字典序() {
+        use std::cmp::Ordering;
+        assert_eq!(App::compare_versions("0.2.0", "0.3.0"), Ordering::Less);
+        assert_eq!(App::compare_versions("0.10.0", "0.9.0"), Ordering::Greater);
+        assert_eq!(App::compare_versions("v1.0.0", "1.0.0"), Ordering::Equal);
+        assert_eq!(App::compare_versions("0.2.0", "0.2.0-beta"), Ordering::Less);
     }
 
     #[test]

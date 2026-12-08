@@ -129,6 +129,7 @@ keys! {
     ConfirmTitle      => ["安装插件", "Install plugin", "プラグインをインストール", "安裝外掛", "플러그인 설치", "Installer l'extension", "Plugin installieren", "Instalar plugin"],
     ConfirmEmpty      => ["确认后才会下载并启用", "Nothing downloaded until you confirm", "確認後にダウンロードします", "確認後才會下載", "확인 후 다운로드", "Rien n'est téléchargé avant confirmation", "Erst nach Bestätigung wird geladen", "No se descarga hasta confirmar"],
     ConfirmInstall    => ["安装", "Install", "インストール", "安裝", "설치", "Installer", "Installieren", "Instalar"],
+    ConfirmUpgrade    => ["升级", "Upgrade", "アップグレード", "升級", "업그레이드", "Mettre à jour", "Aktualisieren", "Actualizar"],
     ConfirmCancel     => ["取消", "Cancel", "キャンセル", "取消", "취소", "Annuler", "Abbrechen", "Cancelar"],
     GuideOpenSettings => ["打开系统设置", "Open System Settings", "システム設定を開く", "開啟系統設定", "시스템 설정 열기", "Ouvrir Réglages Système", "Systemeinstellungen öffnen", "Abrir Ajustes del Sistema"],
     GuideRecheck      => ["我已授权，重新检查", "I've granted it, re-check", "許可したので再確認", "已授權，重新檢查", "허용했으니 다시 확인", "Autorisé, revérifier", "Erteilt, erneut prüfen", "Ya lo autoricé, revisar"],
