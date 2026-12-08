@@ -446,7 +446,7 @@ fn draw_pin_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
         }
     }
     path.close();
-    fill(&canvas, &mut path, color);
+    fill(canvas, &mut path, color);
 }
 
 /// 撤销 / 重做图标：用户给的回环箭头轮廓，按 0..1 归一后填充绘制。
