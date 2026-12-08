@@ -111,7 +111,7 @@ impl MenuWindow {
         // 菜单不会往图标右边顶出去（右边本来就没地方）。
         let left = anchor.position.x;
         let top = anchor.position.y + anchor.size.height as f64 + 8.0;
-        let mut x = left - w;
+        let mut x = left - w + 12.0;
         let mut y = top;
         if let Some(monitor) = self.window.current_monitor() {
             let pos = monitor.position();
