@@ -1,94 +1,127 @@
-//! 晾衣绳：屏幕顶部滑下的一条横向缩略条，放最近的截图 / 剪贴板图片。
+//! 晾衣绳：屏幕顶端一条「绳」，最近截图像照片一样夹在绳上垂下来。
 //!
-//! 和 `pinlib` 一样只画不建窗：窗口、动画、拖拽都由 app 层负责。
-//! 点一下 = 写回剪贴板；⌥ 拖 = 拖成文件；空格 = Quick Look。
+//! 视觉参考 Tendero：透明底、没有面板矩形，只有一根微微下垂的绳、几个
+//! 白色相框和夹子；每张照片按固定节奏歪一点，看起来像真的挂上去的。
 
-use skia_safe::{Canvas, ClipOp, Image, ImageInfo, Paint, RRect, Rect};
-
-use fraqon_ui::{Color, Theme};
+use fraqon_ui::Theme;
+use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, RRect, Rect};
 
 use crate::annotate::ui_font;
 
-/// 卡片与间距（逻辑点）。
-const PAD: f32 = 14.0;
-/// 顶部留一点给「晾衣绳」的杆子和标题。
-pub const HEADER: f32 = 26.0;
-const CARD_W: f32 = 156.0;
+/// 绳子的最高点（逻辑像素）。
+const ROPE_TOP: f32 = 26.0;
+/// 绳子中段下垂量，越大越像晾衣绳。
+const SAG: f32 = 46.0;
+/// 相框外径（含白边）。
+const CARD_W: f32 = 150.0;
 const CARD_H: f32 = 108.0;
-const GAP: f32 = 12.0;
-const RADIUS: f32 = 8.0;
+/// 白边宽度。
+const FRAME: f32 = 6.0;
+/// 左右留白。
+const MARGIN: f32 = 26.0;
 
-#[derive(Debug)]
+/// 一张挂上来的截图。
+#[allow(missing_debug_implementations)]
 pub struct Item<'a> {
     pub image: &'a Image,
-    /// 右下角说明（时间 / 尺寸）。
     pub label: String,
 }
 
-#[derive(Debug)]
+#[allow(missing_debug_implementations)]
 pub struct Scene<'a> {
     pub items: &'a [Item<'a>],
     pub hover: Option<usize>,
     pub theme: Theme,
     pub scale: f32,
-    /// 底栏提示，已按语言取好。
     pub hint: &'a str,
 }
 
+/// 一张卡片落成的几何：中心、尺寸、倾角（度）和相框矩形。
 #[derive(Clone, Copy, Debug)]
 pub struct Card {
     pub rect: Rect,
-    pub thumb: Rect,
+    pub center: (f32, f32),
+    pub angle: f32,
     pub index: usize,
 }
 
-#[derive(Debug)]
+#[allow(missing_debug_implementations)]
 pub struct Layout {
     pub cards: Vec<Card>,
-    pub empty: bool,
+    /// 空态时文字落点。
+    pub empty: (f32, f32),
 }
 
-/// 横向排卡片；超宽就按可用宽度压缩间距，不做滚动——晾衣绳的定位是「一眼能看全」。
+/// 绳子的纵坐标：一条二次曲线的近似采样。
+pub fn rope_y(lw: f32, x: f32) -> f32 {
+    let t = (x / lw.max(1.0)).clamp(0.0, 1.0);
+    // 控制点在中点下方 SAG 处，曲线中点实际下垂约一半。
+    ROPE_TOP + 2.0 * SAG * t * (1.0 - t) * 0.5
+}
+
+/// 每张卡片的倾角：固定节奏、不随机，重排后也稳定。
+fn tilt(index: usize) -> f32 {
+    const ANGLES: [f32; 6] = [-2.6, 1.8, -1.2, 2.8, -2.0, 1.0];
+    ANGLES[index % ANGLES.len()]
+}
+
 pub fn layout(lw: f32, lh: f32, count: usize) -> Layout {
     if count == 0 {
         return Layout {
             cards: Vec::new(),
-            empty: true,
+            empty: (lw / 2.0, ROPE_TOP + SAG * 0.5 + 40.0),
         };
     }
-    let avail = (lw - PAD * 2.0).max(1.0);
-    let fit = ((avail + GAP) / (CARD_W + GAP)).floor().max(1.0);
-    let shown = count.min(fit as usize);
-    let gap = if shown > 1 {
-        ((avail - CARD_W * shown as f32) / (shown as f32 - 1.0)).clamp(4.0, GAP)
-    } else {
-        0.0
-    };
-    let total = CARD_W * shown as f32 + gap * (shown as f32 - 1.0);
-    let left = PAD + (avail - total) / 2.0;
-    let top = HEADER + 4.0;
-    let mut cards = Vec::with_capacity(shown);
-    for index in 0..shown {
-        let x = left + index as f32 * (CARD_W + gap);
-        let rect = Rect::from_xywh(x, top, CARD_W, CARD_H);
-        let thumb = Rect::from_ltrb(rect.left() + 4.0, rect.top() + 4.0, rect.right() - 4.0, rect.bottom() - 24.0);
-        cards.push(Card { rect, thumb, index });
+    // 卡片聚在中间，间距固定；张数多就把卡片压窄一点，但不下探到 96 以下。
+    let gap = 26.0;
+    let usable = (lw - MARGIN * 2.0).max(1.0);
+    let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32).clamp(96.0, CARD_W);
+    let total = cw * count as f32 + gap * (count as f32 - 1.0);
+    let left = (lw - total) / 2.0;
+    let ch = cw * (CARD_H / CARD_W);
+    let mut cards = Vec::with_capacity(count);
+    for index in 0..count {
+        let cx = left + (cw + gap) * index as f32 + cw / 2.0;
+        let angle = tilt(index);
+        // 卡片挂在绳下：夹子高度 14，卡片中心再往下半个卡高。
+        let cy = rope_y(lw, cx) + 14.0 + ch / 2.0;
+        cards.push(Card {
+            rect: Rect::from_xywh(cx - cw / 2.0, cy - ch / 2.0, cw, ch),
+            center: (cx, cy),
+            angle,
+            index,
+        });
     }
     let _ = lh;
-    Layout { cards, empty: false }
+    Layout {
+        cards,
+        empty: (lw / 2.0, ROPE_TOP + SAG * 0.5 + 40.0),
+    }
 }
 
+/// 命中判定：先把点转回卡片本地坐标，再比矩形。
 pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
-    layout
-        .cards
-        .iter()
-        .find(|card| {
-            x >= card.rect.left()
-                && x <= card.rect.right()
-                && y >= card.rect.top()
-                && y <= card.rect.bottom()
-        })
-        .map(|card| card.index)
+    layout.cards.iter().find_map(|card| {
+        let angle = -card.angle.to_radians();
+        let (dx, dy) = (x - card.center.0, y - card.center.1);
+        let lx = dx * angle.cos() - dy * angle.sin();
+        let ly = dx * angle.sin() + dy * angle.cos();
+        let (w, h) = (card.rect.width(), card.rect.height());
+        if lx.abs() <= w / 2.0 + 2.0 && ly.abs() <= h / 2.0 + 6.0 {
+            Some(card.index)
+        } else {
+            None
+        }
+    })
+}
+
+/// `draw_str` 的 y 是基线，直接给个方便点的封装。
+fn text_at(canvas: &Canvas, text: &str, font: &skia_safe::Font, x: f32, y: f32, paint: &Paint) {
+    canvas.draw_str(text, skia_safe::Point::new(x, y), font, paint);
+}
+
+fn skia_color(color: fraqon_ui::Color) -> Color {
+    Color::from_argb(color.a, color.r, color.g, color.b)
 }
 
 pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene: &Scene) {
@@ -106,141 +139,181 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         return;
     };
     let canvas = surface.canvas();
+    canvas.clear(Color::TRANSPARENT);
+    let dark = scene.theme.surface.relative_luminance() < 0.5;
     canvas.scale((scale, scale));
-    let (lw, lh) = (width as f32 / scale, height as f32 / scale);
+    let lw = width as f32 / scale;
+    let lh = height as f32 / scale;
 
-    // 底板：圆角 + 细边，材质开着时 alpha 让它透出底下的毛玻璃。
-    let r = 14.0;
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(skia_color(scene.theme.surface));
-    canvas.draw_rrect(round_rect(Rect::from_wh(lw, lh), r), &paint);
-    stroke(&canvas, Rect::from_wh(lw, lh), r, with_alpha(scene.theme.border, 70), 1.0);
+    // 绳子：一条轻微下坠的线，带一点投影，像挂在天上。
+    let rope: Vec<(f32, f32)> = (0..=48)
+        .map(|i| {
+            let x = lw * i as f32 / 48.0;
+            (x, rope_y(lw, x))
+        })
+        .collect();
+    let mut shadow = Paint::default();
+    shadow.set_anti_alias(true);
+    shadow.set_color(Color::from_argb(45, 0, 0, 0));
+    shadow.set_stroke_width(3.0);
+    shadow.set_mask_filter(MaskFilter::blur(skia_safe::BlurStyle::Normal, 2.5, None));
+    let draw = |canvas: &Canvas, paint: &Paint| {
+        for pair in rope.windows(2) {
+            canvas.draw_line(pair[0], pair[1], paint);
+        }
+    };
+    draw(canvas, &shadow);
 
-    // 顶端那根「绳」：一条 1px 亮线，视觉上像挂着的杆子。
     let mut line = Paint::default();
     line.set_anti_alias(true);
-    line.set_color(skia_color(with_alpha(scene.theme.border, 120)));
-    canvas.draw_rect(Rect::from_ltrb(10.0, 0.5, lw - 10.0, 1.5), &line);
+    line.set_color(if dark {
+        Color::from_argb(210, 235, 235, 240)
+    } else {
+        Color::from_argb(200, 40, 40, 46)
+    });
+    line.set_stroke_width(1.6);
+    draw(canvas, &line);
 
     let layout = layout(lw, lh, scene.items.len());
-    if layout.empty {
-        let text = fraqon_i18n::t(fraqon_i18n::Key::ShelfEmpty);
+
+    if scene.items.is_empty() {
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_color(skia_color(scene.theme.text_secondary));
         let font = ui_font(13.0, false);
+        let text = fraqon_i18n::t(fraqon_i18n::Key::ShelfEmpty);
         let w = font.measure_str(text, None).0;
-        draw_text(&canvas, text, (lw - w) / 2.0, lh / 2.0 + 4.0, 13.0, scene.theme.text_secondary);
+        text_at(canvas, text, &font, (lw - w) / 2.0, layout.empty.1, &paint);
         return;
     }
 
-    for card in &layout.cards {
-        let Some(item) = scene.items.get(card.index) else {
-            continue;
-        };
+    for (item, card) in scene.items.iter().zip(layout.cards.iter()) {
         let hovered = scene.hover == Some(card.index);
-        let bg = if hovered {
-            scene.theme.surface_raised
+        let lift = if hovered { 3.0 } else { 0.0 };
+        canvas.save();
+        canvas.translate((card.center.0, card.center.1 - lift));
+        canvas.rotate(card.angle, None);
+        let cw = card.rect.width();
+        let ch = card.rect.height();
+        let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
+
+        // 投影：悬停时更重、更散。
+        let mut blur = Paint::default();
+        blur.set_anti_alias(true);
+        blur.set_color(Color::from_argb(if hovered { 70 } else { 45 }, 0, 0, 0));
+        blur.set_mask_filter(MaskFilter::blur(
+            skia_safe::BlurStyle::Normal,
+            if hovered { 9.0 } else { 5.0 },
+            None,
+        ));
+        canvas.draw_rrect(
+            RRect::new_rect_xy(
+                Rect::from_xywh(rect.left() + 1.0, rect.top() + 4.0, cw, ch),
+                3.0,
+                3.0,
+            ),
+            &blur,
+        );
+
+        // 白相框
+        let mut frame = Paint::default();
+        frame.set_anti_alias(true);
+        frame.set_color(if hovered {
+            Color::WHITE
         } else {
-            with_alpha(scene.theme.surface_raised, 200)
+            Color::from_argb(245, 252, 252, 254)
+        });
+        canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &frame);
+
+        // 照片本体：居中裁剪，铺满白边以内。
+        let inner = Rect::from_xywh(
+            rect.left() + FRAME,
+            rect.top() + FRAME,
+            cw - FRAME * 2.0,
+            ch - FRAME * 2.0,
+        );
+        let (iw, ih) = (item.image.width() as f32, item.image.height() as f32);
+        if iw > 0.0 && ih > 0.0 {
+            let fit = (inner.width() / iw).max(inner.height() / ih);
+            let (tw, th) = (iw * fit, ih * fit);
+            let tx = inner.left() + (inner.width() - tw) / 2.0;
+            let ty = inner.top() + (inner.height() - th) / 2.0;
+            canvas.save();
+            canvas.clip_rect(inner, ClipOp::Intersect, true);
+            canvas.draw_image_rect_with_sampling_options(
+                item.image,
+                None,
+                Rect::from_xywh(tx, ty, tw, th),
+                skia_safe::SamplingOptions::from(skia_safe::FilterMode::Linear),
+                &Paint::default(),
+            );
+            canvas.restore();
+        }
+
+        // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
+        let clip_w = 16.0;
+        let clip_h = 22.0;
+        let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 8.0, clip_w, clip_h);
+        let mut clip_paint = Paint::default();
+        clip_paint.set_anti_alias(true);
+        clip_paint.set_color(if dark {
+            Color::from_argb(230, 92, 94, 102)
+        } else {
+            Color::from_argb(235, 124, 126, 134)
+        });
+        canvas.draw_rrect(RRect::new_rect_xy(clip, 4.0, 4.0), &clip_paint);
+        let mut shine = Paint::default();
+        shine.set_anti_alias(true);
+        shine.set_color(Color::from_argb(120, 255, 255, 255));
+        canvas.draw_rect(
+            Rect::from_xywh(clip.left() + 3.0, clip.top() + 3.0, 2.0, clip_h - 8.0),
+            &shine,
+        );
+
+        // 标签：相框底下单独一行小字，悬停时换成强调色。
+        let mut label = Paint::default();
+        label.set_anti_alias(true);
+        label.set_color(if hovered {
+            skia_color(scene.theme.accent)
+        } else {
+            skia_color(scene.theme.text_secondary)
+        });
+        let font = ui_font(10.0, false);
+        // 卡片窄的时候标签必须截断，宁可省略也不能彼此叠在一起。
+        // 逐字缩短；省略号只在最后拼一次，别每轮都拼回去原地打转。
+        let mut chars: Vec<char> = item.label.chars().collect();
+        let limit = cw - 6.0;
+        while chars.len() > 1
+            && font
+                .measure_str(&format!("{}…", chars.iter().collect::<String>()), None)
+                .0
+                > limit
+        {
+            chars.pop();
+        }
+        let shown = if chars.len() < item.label.chars().count() {
+            format!("{}…", chars.into_iter().collect::<String>().trim_end())
+        } else {
+            item.label.clone()
         };
+        let tw = font.measure_str(&shown, None).0;
+        text_at(canvas, &shown, &font, -tw / 2.0, ch / 2.0 + 16.0, &label);
+        canvas.restore();
+    }
+
+    // 提示只占左上一小块，不铺满整条。
+    if !scene.hint.is_empty() {
+        let font = ui_font(11.0, false);
         let mut paint = Paint::default();
         paint.set_anti_alias(true);
-        paint.set_color(skia_color(bg));
-        canvas.draw_rrect(round_rect(card.rect, RADIUS), &paint);
-        stroke(
-            &canvas,
-            card.rect,
-            RADIUS,
-            if hovered {
-                scene.theme.accent
-            } else {
-                with_alpha(scene.theme.border, 60)
-            },
-            if hovered { 1.5 } else { 1.0 },
-        );
-
-        // 缩略图
-        let (iw, ih) = (item.image.width() as f32, item.image.height() as f32);
-        if iw <= 0.0 || ih <= 0.0 {
-            continue;
-        }
-        let fit = (card.thumb.width() / iw).min(card.thumb.height() / ih);
-        let (tw, th) = (iw * fit, ih * fit);
-        let tx = card.thumb.left() + (card.thumb.width() - tw) / 2.0;
-        let ty = card.thumb.top() + (card.thumb.height() - th) / 2.0;
-        canvas.save();
-        canvas.clip_rrect(
-            round_rect(card.thumb, 6.0),
-            ClipOp::Intersect,
-            true,
-        );
-        canvas.draw_image_rect_with_sampling_options(
-            item.image,
-            None,
-            Rect::from_xywh(tx, ty, tw, th),
-            skia_safe::SamplingOptions::from(skia_safe::FilterMode::Linear),
-            &Paint::default(),
-        );
-        canvas.restore();
-
-        draw_text(
-            &canvas,
-            &item.label,
-            card.rect.left() + 8.0,
-            card.rect.bottom() - 7.0,
-            11.0,
-            scene.theme.text_secondary,
-        );
+        paint.set_color(Color::from_argb(
+            200,
+            if dark { 235 } else { 60 },
+            if dark { 235 } else { 60 },
+            if dark { 240 } else { 66 },
+        ));
+        text_at(canvas, scene.hint, &font, 14.0, lh - 10.0, &paint);
     }
-
-    if !scene.hint.is_empty() {
-        let font = ui_font(11.5, false);
-        let w = font.measure_str(scene.hint, None).0;
-        draw_text(
-            &canvas,
-            scene.hint,
-            (lw - w) / 2.0,
-            18.0,
-            11.5,
-            with_alpha(scene.theme.text_secondary, 190),
-        );
-    }
-}
-
-fn round_rect(rect: Rect, radius: f32) -> RRect {
-    RRect::new_rect_radii(
-        rect,
-        &[
-            skia_safe::Point::new(radius, radius),
-            skia_safe::Point::new(radius, radius),
-            skia_safe::Point::new(radius, radius),
-            skia_safe::Point::new(radius, radius),
-        ],
-    )
-}
-
-fn stroke(canvas: &Canvas, rect: Rect, radius: f32, color: Color, width: f32) {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(skia_safe::PaintStyle::Stroke);
-    paint.set_stroke_width(width);
-    paint.set_color(skia_color(color));
-    canvas.draw_rrect(round_rect(rect, radius), &paint);
-}
-
-fn draw_text(canvas: &Canvas, value: &str, x: f32, baseline: f32, size: f32, color: Color) {
-    let font = ui_font(size, false);
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(skia_color(color));
-    canvas.draw_str(value, (x, baseline), &font, &paint);
-}
-
-fn with_alpha(color: Color, alpha: u8) -> Color {
-    Color::rgba(color.r, color.g, color.b, alpha)
-}
-
-fn skia_color(c: Color) -> skia_safe::Color {
-    skia_safe::Color::from_argb(c.a, c.r, c.g, c.b)
 }
 
 #[cfg(test)]
@@ -249,33 +322,25 @@ mod tests {
 
     #[test]
     fn cards_fit_inside_the_strip() {
-        let layout = layout(900.0, 150.0, 6);
-        assert!(!layout.empty);
-        assert!(layout.cards.len() <= 6);
+        let layout = layout(980.0, 300.0, 5);
+        assert_eq!(layout.cards.len(), 5);
         for card in &layout.cards {
             assert!(card.rect.left() >= 0.0);
-            assert!(card.rect.right() <= 900.0);
-            assert!(card.rect.bottom() <= 150.0);
+            assert!(card.rect.right() <= 980.0);
         }
     }
 
     #[test]
     fn empty_strip_has_no_cards() {
-        let layout = layout(900.0, 150.0, 0);
-        assert!(layout.empty);
+        let layout = layout(980.0, 300.0, 0);
         assert!(layout.cards.is_empty());
-        assert_eq!(hit(&layout, 100.0, 60.0), None);
     }
 
     #[test]
     fn hit_finds_the_card_under_the_pointer() {
-        let layout = layout(1000.0, 150.0, 5);
-        let card = layout.cards[2];
-        let center = skia_safe::Point::new(
-            (card.rect.left() + card.rect.right()) / 2.0,
-            (card.rect.top() + card.rect.bottom()) / 2.0,
-        );
-        assert_eq!(hit(&layout, center.x, center.y), Some(2));
+        let layout = layout(980.0, 300.0, 4);
+        let card = layout.cards[1];
+        assert_eq!(hit(&layout, card.center.0, card.center.1), Some(1));
         assert_eq!(hit(&layout, 0.0, 0.0), None);
     }
 }

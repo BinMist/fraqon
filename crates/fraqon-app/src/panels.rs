@@ -27,7 +27,7 @@ use crate::present::Presenter;
 const LIBRARY_W: f64 = 660.0;
 /// 晾衣绳：贴着屏幕顶端的一条。
 const SHELF_W: f64 = 980.0;
-const SHELF_H: f64 = 156.0;
+const SHELF_H: f64 = 190.0;
 const LIBRARY_H: f64 = 520.0;
 const TEXT_W: f64 = 540.0;
 const TEXT_H: f64 = 420.0;
@@ -114,6 +114,7 @@ pub(crate) struct Panel {
     exclude_rows: Vec<fraqon_overlay::applist::Row>,
     /// 晾衣绳每张卡片对应的「历史下标 + PNG 字节」，拖拽和预览要用。
     shelf_meta: Vec<(usize, Vec<u8>, bool)>,
+
     hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
 }
@@ -233,8 +234,8 @@ impl Panel {
         kind: Kind,
     ) -> Option<Self> {
         let mut panel = Self::new_styled(event_loop, title, w, h, kind, false)?;
-        // 无边框窗不再居中：晾衣绳要贴着屏幕顶端滑下来。
         panel.shelf_meta.clear();
+        panel.join_all_spaces();
         Some(panel)
     }
 
@@ -312,8 +313,34 @@ impl Panel {
         })
     }
 
-    /// 从屏幕顶端滑下来：先摆到屏幕上方看不见的位置，再动画到贴边。
-    fn slide_from_top(&self) {
+    /// 让绳子在所有 Space（含全屏应用）里都看得见：系统级悬浮条的标准做法。
+    fn join_all_spaces(&self) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        const CAN_JOIN_ALL_SPACES: u64 = 1 << 0;
+        const FULL_SCREEN_AUXILIARY: u64 = 1 << 8;
+        let Ok(handle) = self.window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return;
+        };
+        // SAFETY: 句柄由 winit 提供、窗口存活；主线程调用。
+        let view = unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
+        let Some(ns_window) = view.window() else {
+            return;
+        };
+        unsafe {
+            let behavior: u64 = objc2::msg_send![&*ns_window, collectionBehavior];
+            let _: () = objc2::msg_send![
+                &*ns_window,
+                setCollectionBehavior: behavior | CAN_JOIN_ALL_SPACES | FULL_SCREEN_AUXILIARY
+            ];
+        }
+    }
+
+    /// 从屏幕顶端滑下来：用 AppKit 自带的窗口动画（`setFrame:display:animate:`），
+    /// 先摆到屏幕上方，再动画到贴边，不阻塞事件循环。
+    fn slide_from_top(&mut self) {
         use objc2::MainThreadMarker;
         use objc2_app_kit::NSScreen;
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -337,18 +364,24 @@ impl Panel {
         };
         let frame = screen.frame();
         let (w, h) = (SHELF_W, SHELF_H);
-        let x = frame.origin.x + (frame.size.width - w) / 2.0;
-        let y = frame.origin.y + frame.size.height - h - 10.0;
-        // 起点：整条贴在屏幕上方之外，只露出底边一点点，动画才看得见「滑下」。
-        let start = NSRect::new(NSPoint::new(x, y + h + 10.0), NSSize::new(w, h));
-        let target = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let target = NSRect::new(
+            NSPoint::new(
+                frame.origin.x + (frame.size.width - w) / 2.0,
+                frame.origin.y + frame.size.height - h,
+            ),
+            NSSize::new(w, h),
+        );
+        let start = NSRect::new(
+            NSPoint::new(target.origin.x, target.origin.y + h + 6.0),
+            NSSize::new(w, h),
+        );
         ns_window.setFrame_display(start, false);
-        // animator 代理用默认 0.25s 的隐式动画，足够轻。
         unsafe {
-            let animator: *mut objc2::runtime::AnyObject =
-                objc2::msg_send![&*ns_window, animator];
-            let _: () = objc2::msg_send![animator, setFrame: target display: true];
+            let _: () = objc2::msg_send![&*ns_window, setFrame: target, display: true, animate: true];
         }
+        // 窗口在屏幕外时不会收到 RedrawRequested，滑下来之后主动要一帧，
+        // 否则第一眼是一片没画过的空白。
+        self.window.request_redraw();
     }
 
     /// 重排缩略图（打开时、删掉一张之后）。
@@ -384,6 +417,15 @@ impl Panel {
     }
 
     pub(crate) fn render(&mut self, theme: Theme) {
+        // 窗口摆好之后图层才知道自己多大：每帧先对齐一次，否则无边框面板
+        // 会一直显示零尺寸图层（窗口白底、内容空白）。
+        let size = self.window.inner_size();
+        let scale = self.window.scale_factor();
+        if size.width != self.size.width || size.height != self.size.height || scale != self.scale {
+            self.size = size;
+            self.scale = scale;
+        }
+        self.presenter.sync(size.width, size.height, scale);
         let (w, h) = (self.size.width.max(1), self.size.height.max(1));
         match &self.kind {
             Kind::Library => {
@@ -444,13 +486,13 @@ impl Panel {
                         label: label.clone(),
                     })
                     .collect();
-                let hint = fraqon_i18n::t(fraqon_i18n::Key::ShelfHint);
                 let scene = fraqon_overlay::shelfview::Scene {
                     items: &items,
                     hover: self.hover,
                     theme,
                     scale: self.scale as f32,
-                    hint,
+                    // 目标样式没有说明文字：操作提示留在贴图库面板里，绳上只挂照片。
+                    hint: "",
                 };
                 let buffer = self.presenter.buffer_mut();
                 // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
@@ -495,6 +537,7 @@ impl Panel {
                 }
             }
         }
+        self.presenter.sync(w, h, self.scale);
         self.presenter.present();
     }
 
@@ -660,6 +703,11 @@ impl Panel {
     /// 当前面板是不是剪贴板历史。
     pub(crate) fn is_clipboard(&self) -> bool {
         matches!(self.kind, Kind::Clipboard)
+    }
+
+    /// 晾衣绳要整窗透明，不能铺毛玻璃底。
+    pub(crate) fn is_shelf(&self) -> bool {
+        matches!(self.kind, Kind::Shelf)
     }
 
     /// 换掉剪贴板列表（新记一条 / 删一条 / 清空之后）。
@@ -1088,7 +1136,7 @@ fn place_top_center(window: &winit::window::Window, w: f64, h: f64) {
     };
     let frame = screen.frame();
     let x = frame.origin.x + (frame.size.width - w) / 2.0;
-    let y = frame.origin.y + frame.size.height - h - 10.0;
+    let y = frame.origin.y + frame.size.height - h;
     ns_window.setFrame_display(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)), false);
 }
 

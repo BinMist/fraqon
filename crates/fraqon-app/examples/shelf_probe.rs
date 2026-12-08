@@ -42,17 +42,17 @@ fn save(name: &str, buf: &[u8], w: usize, h: usize) {
 
 fn main() {
     let scale = 2.0f32;
-    let (lw, lh) = (980usize, 156usize);
+    let (lw, lh) = (980usize, 212usize);
     let (w, h) = ((lw as f32 * scale) as usize, (lh as f32 * scale) as usize);
     for theme in [Theme::LIGHT, Theme::DARK] {
         for hover in [None, Some(1usize)] {
-            let th = [thumb(0), thumb(1), thumb(2)];
+            let th: Vec<_> = (0..8).map(thumb).collect();
             let items: Vec<Item> = th
                 .iter()
                 .enumerate()
                 .map(|(i, image)| Item {
                     image,
-                    label: format!("{:02}:{:02} · 1512×982", 9 + i, 10 + i * 5),
+                    label: format!("{} 分钟前 · {} KB", 4 + i, 154 + i * 21),
                 })
                 .collect();
             let mut buf = vec![0u8; w * h * 4];

@@ -109,6 +109,8 @@ pub(crate) enum AppEvent {
     Encoded(Vec<u8>),
     /// 自动化钩子：直接打开某个页签的偏好设置。
     OpenPrefs(PrefsTab),
+    /// 晾衣绳滑完动画后补一帧：滑行期间窗口在屏幕外，收不到重绘事件。
+    ShelfRefresh,
     /// 长图拼好了。
     LongDone(Result<Frame, String>),
     /// OCR / 翻译出的文字，回主线程开结果窗。
@@ -1902,6 +1904,11 @@ impl App {
             return;
         };
         self.show_panel(panel);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let _ = proxy.send_event(AppEvent::ShelfRefresh);
+        });
         tracing::info!("晾衣绳：最近 {} 张", self.history.entries.len());
     }
 
@@ -2651,6 +2658,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
             AppEvent::Menu(MenuAction::Clipboard) => self.clipboard_panel(event_loop),
             AppEvent::Menu(MenuAction::Shelf) => self.shelf(event_loop),
+            AppEvent::ShelfRefresh => {
+                if let Some(panel) = self.panel.as_ref() {
+                    panel.window.request_redraw();
+                }
+            }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::TextResult { title, body } => self.open_text_panel(event_loop, title, body),
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
@@ -2894,7 +2906,8 @@ impl App {
     /// 面板上屏前的统一收尾：开了材质就先把模糊层挂上，再交给 Presenter 画。
     fn show_panel(&mut self, panel: crate::panels::Panel) {
         self.downgrade_at = None;
-        if self.settings.material {
+        // 晾衣绳是「绳子挂在桌面上」，整窗透明，铺毛玻璃就成一块灰板了。
+        if self.settings.material && !panel.is_shelf() {
             crate::vibrancy::install(&panel.window);
         }
         self.panel = Some(panel);

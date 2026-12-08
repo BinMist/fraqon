@@ -94,6 +94,21 @@ impl Presenter {
         &mut self.buffer
     }
 
+    /// 跟窗口真实几何对齐：图层 frame 必须在摆位之后重新量一次。
+    ///
+    /// 无边框面板是在创建时就把图层挂上去的，那时 `view.bounds()` 往往还是
+    /// 0×0；之后 AppKit 改窗口 frame 不会顺手改子图层 frame，图层就一直
+    /// 零尺寸——窗口在、背景在，内容一片空白。
+    pub(crate) fn sync(&mut self, width: u32, height: u32, contents_scale: f64) {
+        if width != self.width || height != self.height {
+            self.resize(width, height, contents_scale);
+        }
+        let bounds = self.root.bounds();
+        self.layer.setFrame(bounds);
+        self.layer.setContentsScale(self.contents_scale);
+        self.layer.setPosition(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+    }
+
     /// 把当前缓冲提交给图层。
     pub(crate) fn present(&self) {
         let len = self.buffer.len() * std::mem::size_of::<u32>();

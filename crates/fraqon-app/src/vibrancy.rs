@@ -114,6 +114,12 @@ pub(crate) fn clear_background(window: &Window) {
         if let Some(ns_window) = view.window() {
             ns_window.setOpaque(false);
             ns_window.setBackgroundColor(None);
+            // 无边框透明窗靠 view 自己的图层透出桌面：图层底色不清，
+            // AppKit 会拿窗口色当底，看起来就是一整块白。
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                layer.setOpaque(false);
+            }
         }
     }
 }
