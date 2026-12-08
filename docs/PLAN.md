@@ -1225,3 +1225,9 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 单测补两条：`mixed_scale_displays_map_by_origin_and_size`、`same_size_displays_are_not_confused`。
 
 验证：`cargo test -p fraqon-app` 7 通过、clippy 零告警；两屏同时在线时 `region_probe` 最差 1 px。
+
+## 42. V1 范围收敛为「只发 macOS」（✅ 2026-12-08 确认）
+
+- V1 = P0 + P1 的 macOS 口径，P2（晾衣绳、Finder/QuickLook 拖拽、笔记卡片、OCR 全文索引、插件系统与市场）与 P3（Windows）都不进 V1。
+- P0 工程项改口径：`scripts/bundle.sh` 的 ad-hoc 签名 + 官网分发即算完成，Developer ID 公证与 Windows SmartScreen 移到 V2。
+- 进度口径随之改为「V1 功能 19/19 + 8/8」，剩余只有发布收尾（下载页、更新检查、首启引导、崩溃日志）。
