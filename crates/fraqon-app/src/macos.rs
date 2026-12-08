@@ -116,6 +116,14 @@ pub(crate) enum PostProcess {
     Translate,
 }
 
+/// 启动时静默比对市场索引后，发现的一条可升级插件。
+#[derive(Clone, Debug)]
+struct PluginUpdate {
+    name: String,
+    old: String,
+    new: String,
+}
+
 /// 事件循环收到的外部事件：热键、托盘菜单、抓帧结果。
 #[derive(Debug)]
 pub(crate) enum AppEvent {
@@ -141,6 +149,10 @@ pub(crate) enum AppEvent {
     OpenMarket,
     /// 检查更新（About 页按钮）。
     CheckUpdate,
+    /// 启动后台检查插件更新。
+    CheckPluginUpdates,
+    /// 插件更新检查结果：逐条可升级项。
+    PluginUpdates(Vec<PluginUpdate>),
     /// 首启权限引导。
     Guide,
     /// 更新清单回来了。
@@ -449,6 +461,8 @@ struct App {
     all_plugins: Vec<crate::plugins::Plugin>,
     /// 已注册的插件命令热键：「插件 id::命令 id」，下标对应热键 id - 1000。
     plugin_hotkey_map: Vec<(String, String)>,
+    /// 启动时查到的可升级插件，命令面板据此加角标文案。
+    plugin_updates: Vec<PluginUpdate>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -528,6 +542,7 @@ impl App {
             pending_market: None,
             all_plugins: Vec::new(),
             plugin_hotkey_map: Vec::new(),
+            plugin_updates: Vec::new(),
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -690,6 +705,19 @@ impl App {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
                 let _ = proxy.send_event(AppEvent::Guide);
+            });
+        }
+
+        // 插件更新后台检查：默认启动 5 秒后查一次索引；`FRAQON_PLUGINCHECK=<毫秒>` 可提前（联调用）。
+        {
+            let delay = std::env::var("FRAQON_PLUGINCHECK")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(5000);
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                let _ = proxy.send_event(AppEvent::CheckPluginUpdates);
             });
         }
 
@@ -3136,6 +3164,37 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::PaletteRun(index) => self.run_palette(event_loop, index),
             AppEvent::OpenMarket => self.open_market(event_loop),
             AppEvent::CheckUpdate => self.check_update(),
+            AppEvent::CheckPluginUpdates => self.check_plugin_updates(),
+            AppEvent::PluginUpdates(list) => {
+                if list.is_empty() {
+                    tracing::info!("插件更新检查：已是最新");
+                } else {
+                    let names = list
+                        .iter()
+                        .map(|item| format!("{} v{} → v{}", item.name, item.old, item.new))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    tracing::info!("插件更新检查：{} 个可升级（{names}）", list.len());
+                    let signature = list
+                        .iter()
+                        .map(|item| format!("{}::{}", item.name, item.new))
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    if self.settings.plugin_update_seen != signature {
+                        notify(
+                            "Fraqon",
+                            &format!("有 {} 个插件可升级：{}", list.len(), names),
+                        );
+                        self.settings.plugin_update_seen = signature;
+                        self.persist();
+                    }
+                }
+                if list.is_empty() && !self.settings.plugin_update_seen.is_empty() {
+                    self.settings.plugin_update_seen.clear();
+                    self.persist();
+                }
+                self.plugin_updates = list;
+            }
             AppEvent::Guide => self.show_guide(event_loop),
             AppEvent::UpdateChecked(result) => self.show_update(result),
             AppEvent::MarketLoaded(result) => self.show_market(event_loop, result),
@@ -3147,6 +3206,8 @@ impl ApplicationHandler<AppEvent> for App {
                     tracing::info!("{action}：{name} -> {path}");
                     notify("Fraqon", &format!("{action}：{name}"));
                     self.rescan_plugins();
+                    self.check_plugin_updates();
+                    self.check_plugin_updates();
                 }
                 Err(err) => {
                     tracing::error!("插件 {name} 安装失败：{err}");
@@ -3594,7 +3655,19 @@ impl App {
         push("全局搜索", PaletteRun::Builtin(M::Search), "Fraqon");
         push("开始 / 停止录屏", PaletteRun::Builtin(M::Record), "Fraqon");
         push("偏好设置", PaletteRun::Builtin(M::Preferences), "Fraqon");
-        push("插件市场", PaletteRun::Market, "Fraqon");
+        if self.plugin_updates.is_empty() {
+            push("插件市场", PaletteRun::Market, "Fraqon");
+        } else {
+            // 有可升级项时顶到第一条，打开面板就能看到，不用往下滚。
+            entries.insert(
+                0,
+                PaletteEntry {
+                    title: format!("插件市场（{} 个可升级）", self.plugin_updates.len()),
+                    source: "Fraqon",
+                    run: PaletteRun::Market,
+                },
+            );
+        }
         for (index, plugin) in self.plugins.iter().enumerate() {
             for command in &plugin.manifest.commands {
                 entries.push(PaletteEntry {
@@ -3894,6 +3967,52 @@ impl App {
                 upgraded,
                 result,
             });
+        });
+    }
+
+    /// 后台比对市场索引与本地插件版本：只报告「索引更高」的条目，
+    /// 网络失败/索引拉不到就安静跳过，不在启动时打扰人。
+    fn check_plugin_updates(&self) {
+        let url = crate::market::index_url(&self.settings.market_url);
+        let installed = self
+            .all_plugins
+            .iter()
+            .map(|plugin| {
+                (
+                    plugin.manifest.id.clone(),
+                    plugin.manifest.name.clone(),
+                    plugin.manifest.version.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let entries = match crate::market::fetch_index(&url) {
+                Ok(index) => index.plugins,
+                Err(err) => {
+                    tracing::info!("插件更新检查跳过：{err}");
+                    return;
+                }
+            };
+            let mut updates = Vec::new();
+            for entry in entries {
+                let Some((_, name, local)) =
+                    installed.iter().find(|(id, _, _)| id == &entry.id)
+                else {
+                    continue;
+                };
+                if entry.version.is_empty() {
+                    continue;
+                }
+                if Self::compare_versions(local, &entry.version).is_lt() {
+                    updates.push(PluginUpdate {
+                        name: name.clone(),
+                        old: local.clone(),
+                        new: entry.version.clone(),
+                    });
+                }
+            }
+            let _ = proxy.send_event(AppEvent::PluginUpdates(updates));
         });
     }
 

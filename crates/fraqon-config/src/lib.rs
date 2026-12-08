@@ -769,6 +769,8 @@ pub struct Settings {
     pub perm_hint_shown: bool,
     /// 被停用的插件 id：还在磁盘上，但扫描时跳过、命令面板不列。
     pub disabled_plugins: Vec<String>,
+    /// 上次已提示过的插件更新签名（名称+新版本），避免每次启动重复弹通知。
+    pub plugin_update_seen: String,
     /// 插件命令的全局热键：键是「插件 id::命令 id」，值是组合键字符串。
     /// 插件可能被卸载，配置里的孤儿项在注册时自然跳过。
     pub plugin_hotkeys: std::collections::BTreeMap<String, String>,
@@ -824,6 +826,7 @@ impl Default for Settings {
             perm_hint_shown: false,
             disabled_plugins: Vec::new(),
             plugin_hotkeys: std::collections::BTreeMap::new(),
+            plugin_update_seen: String::new(),
         }
     }
 }
