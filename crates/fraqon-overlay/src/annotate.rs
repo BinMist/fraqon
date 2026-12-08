@@ -570,6 +570,36 @@ fn draw_mosaic_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color)
     }
 }
 
+/// 箭头图标：用户给的「圆点尾巴 + 粗斜杆 + 实心箭头」，坐标取自 1024 视框。
+fn draw_arrow_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
+    let left = cx - size / 2.0;
+    let top = cy - size / 2.0;
+    let at = |x: f32, y: f32| (left + x * size, top + y * size);
+
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(2.2);
+    // 杆：两端落在圆点与箭头之间，太靠近端头会被圆点/箭头吃掉。
+    canvas.draw_line(at(0.146, 0.902), at(0.879, 0.129), &paint);
+
+    let mut fill = paint.clone();
+    fill.set_style(PaintStyle::Fill);
+    // 尾巴的圆点
+    let mut dot = PathBuilder::new();
+    dot.add_circle(at(0.088, 0.912), 0.086 * size, None);
+    canvas.draw_path(&dot.detach(), &fill);
+    // 箭头三角：原图是一个带弧边的四边形，这里用四个顶点近似。
+    let mut head = PathBuilder::new();
+    head.move_to(at(0.984, 0.001));
+    head.line_to(at(0.780, 0.052));
+    head.line_to(at(0.927, 0.224));
+    head.line_to(at(0.999, 0.015));
+    head.close();
+    canvas.draw_path(&head.detach(), &fill);
+}
+
 fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
     let cx = rect.center_x();
     let cy = rect.center_y();
@@ -614,18 +644,7 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
         }
         ToolbarButton::Highlight => draw_highlighter_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Mosaic => draw_mosaic_glyph(canvas, cx, cy, 19.0, fg),
-        ToolbarButton::Arrow => {
-            let mut path = PathBuilder::new();
-            path.move_to((cx - 8.0, cy + 7.0));
-            path.line_to((cx + 8.0, cy - 7.0));
-            canvas.draw_path(&path.detach(), &paint);
-            // 箭头头部
-            let mut head = PathBuilder::new();
-            head.move_to((cx + 1.0, cy - 7.5));
-            head.line_to((cx + 8.0, cy - 7.0));
-            head.line_to((cx + 7.5, cy));
-            canvas.draw_path(&head.detach(), &paint);
-        }
+        ToolbarButton::Arrow => draw_arrow_glyph(canvas, cx, cy, 19.0, fg),
         ToolbarButton::Text => {
             paint.set_style(PaintStyle::Fill);
             let font = ui_font(15.0, true);
