@@ -50,88 +50,88 @@ macro_rules! keys {
 
 keys! {
     // —— 托盘菜单 ——
-    TrayCapture        => ["截图", "Capture", "キャプチャ", "截圖", "캡처", "Capturer", "Aufnehmen", "Capturar"],
-    TrayWindow         => ["截取光标下的窗口", "Window under cursor", "カーソル下のウインドウ", "截取游標下的視窗", "커서 아래 창", "Fenêtre sous le curseur", "Fenster unter dem Cursor", "Ventana bajo el cursor"],
-    TrayPreset         => ["预设区域", "Preset area", "プリセット範囲", "預設區域", "지정 영역", "Zone prédéfinie", "Bereich nach Vorgabe", "Área predefinida"],
-    TrayRepeat         => ["重复上次区域", "Repeat last area", "前回の範囲を繰り返す", "重複上次區域", "지난 영역 반복", "Répéter la dernière zone", "Letzten Bereich wiederholen", "Repetir última área"],
-    TrayScroll         => ["滚动长截图", "Scrolling capture", "スクロール長截図", "捲動長截圖", "스크롤 긴 캡처", "Capture défilante", "Scroll-Aufnahme", "Captura con desplazamiento"],
-    TrayMulti          => ["多窗口截图", "Multi-window capture", "複数ウインドウ", "多視窗截圖", "다중 창 캡처", "Fenêtres multiples", "Mehrere Fenster", "Varias ventanas"],
-    TrayPinClip        => ["从剪贴板贴图", "Pin from clipboard", "クリップボードからピン", "從剪貼簿貼圖", "클립보드에서 고정", "Épingler depuis le presse-papiers", "Aus Zwischenablage anheften", "Fijar desde portapapeles"],
-    TrayDelayFull      => ["延时全屏截图", "Timed full-screen capture", "遅延全画面キャプチャ", "延時全螢幕截圖", "지연 전체 화면 캡처", "Capture plein écran différée", "Verzögerte Vollbildaufnahme", "Captura completa con retardo"],
-    TrayFrame          => ["带壳截图", "Window frame capture", "枠付きキャプチャ", "帶殼截圖", "프레임 캡처", "Capture avec cadre", "Mit Rahmen aufnehmen", "Captura con marco"],
-    TrayOcr            => ["截图 OCR", "Capture OCR", "キャプチャ OCR", "截圖 OCR", "캡처 OCR", "OCR de capture", "Aufnahme-OCR", "OCR de captura"],
-    TrayTranslate      => ["截图翻译", "Capture translate", "キャプチャ翻訳", "截圖翻譯", "캡처 번역", "Traduire la capture", "Aufnahme übersetzen", "Traducir captura"],
-    TrayRecord         => ["开始 / 停止 录屏", "Start / stop recording", "録画を開始 / 停止", "開始 / 停止 錄影", "녹화 시작 / 중지", "Démarrer / arrêter l'enregistrement", "Aufnahme starten / stoppen", "Iniciar / detener grabación"],
-    TrayRecordArea     => ["录屏（选区）", "Record area", "範囲を録画", "錄影（選區）", "영역 녹화", "Enregistrer une zone", "Bereich aufnehmen", "Grabar un área"],
-    TrayAudio          => ["开始 / 停止 录音", "Start / stop audio", "音声を開始 / 停止", "開始 / 停止 錄音", "녹음 시작 / 중지", "Démarrer / arrêter l'audio", "Audio starten / stoppen", "Iniciar / detener audio"],
-    TrayClipboard      => ["剪贴板历史", "Clipboard history", "クリップボード履歴", "剪貼簿歷史", "클립보드 기록", "Historique du presse-papiers", "Zwischenablageverlauf", "Historial del portapapeles"],
-    TrayPinLib         => ["打开贴图库", "Open pin library", "ピンライブラリを開く", "開啟貼圖庫", "고정 라이브러리 열기", "Ouvrir la bibliothèque d'épingles", "Pin-Bibliothek öffnen", "Abrir biblioteca de fijados"],
-    TrayReveal         => ["打开截图文件夹", "Open capture folder", "キャプチャフォルダを開く", "開啟截圖資料夾", "캡처 폴더 열기", "Ouvrir le dossier des captures", "Aufnahmeordner öffnen", "Abrir carpeta de capturas"],
-    TrayPrefs          => ["偏好设置…", "Preferences…", "環境設定…", "偏好設定…", "환경 설정…", "Préférences…", "Einstellungen…", "Preferencias…"],
-    TrayQuit           => ["退出 Fraqon", "Quit Fraqon", "Fraqon を終了", "結束 Fraqon", "Fraqon 종료", "Quitter Fraqon", "Fraqon beenden", "Salir de Fraqon"],
+    TrayCapture       => ["截图", "Capture", "キャプチャ", "截圖", "캡처", "Capturer", "Aufnehmen", "Capturar"],
+    TrayWindow        => ["截取光标下的窗口", "Window under cursor", "カーソル下の窓", "截取游標下的視窗", "커서 아래 창", "Fenêtre visée", "Cursor-Fenster", "Ventana cursor"],
+    TrayPreset       => ["预设区域", "Preset area", "プリセット範囲", "預設區域", "지정 영역", "Zone prédéfinie", "Vorgabebereich", "Área predefinida"],
+    TrayRepeat       => ["重复上次区域", "Repeat last area", "前回の範囲", "重複上次區域", "지난 영역", "Dernière zone", "Letzter Bereich", "Última área"],
+    TrayScroll       => ["滚动长截图", "Scrolling capture", "スクロール長截図", "捲動長截圖", "스크롤 긴 캡처", "Défilement", "Scroll-Aufnahme", "Captura larga"],
+    TrayMulti       => ["多窗口截图", "Multi-window capture", "複数ウインドウ", "多視窗截圖", "다중 창 캡처", "Multifenêtres", "Mehrere Fenster", "Varias ventanas"],
+    TrayPinClip       => ["从剪贴板贴图", "Pin from clipboard", "貼り付けピン", "從剪貼簿貼圖", "클립보드 고정", "Épingler copie", "Bild anheften", "Fijar copia"],
+    TrayDelayFull       => ["延时全屏截图", "Timed full-screen capture", "遅延全画面", "延時全螢幕截圖", "지연 전체 화면", "Écran différé", "Später Vollbild", "Pantalla retard"],
+    TrayFrame       => ["带壳截图", "Window frame capture", "枠付きキャプチャ", "帶殼截圖", "프레임 캡처", "Avec cadre", "Mit Rahmen", "Con marco"],
+    TrayOcr       => ["截图 OCR", "Capture OCR", "キャプチャ OCR", "截圖 OCR", "캡처 OCR", "OCR de capture", "Aufnahme-OCR", "OCR de captura"],
+    TrayTranslate       => ["截图翻译", "Capture translate", "キャプチャ翻訳", "截圖翻譯", "캡처 번역", "Traduire", "Übersetzen", "Traducir"],
+    TrayRecord       => ["开始 / 停止 录屏", "Start / stop recording", "録画開始/停止", "開始 / 停止 錄影", "녹화 시작/중지", "Vidéo on/off", "Aufnahme-Taste", "Grabar on/off"],
+    TrayRecordArea       => ["录屏（选区）", "Record area", "範囲を録画", "錄影（選區）", "영역 녹화", "Zone à filmer", "Bereich filmen", "Grabar un área"],
+    TrayAudio       => ["开始 / 停止 录音", "Start / stop audio", "録音開始/停止", "開始 / 停止 錄音", "녹음 시작/중지", "Audio on/off", "Audio an/aus", "Audio on/off"],
+    TrayClipboard       => ["剪贴板历史", "Clipboard history", "クリップボード", "剪貼簿歷史", "클립보드", "Presse-papiers", "Zwischenablage", "Portapapeles"],
+    TrayPinLib       => ["打开贴图库", "Open pin library", "ピン一覧", "開啟貼圖庫", "고정 보관함", "Bibliothèque", "Pin-Bibliothek", "Biblioteca"],
+    TrayReveal       => ["打开截图文件夹", "Open capture folder", "キャプチャフォルダを開く", "開啟截圖資料夾", "캡처 폴더 열기", "Ouvrir le dossier des captures", "Aufnahmeordner öffnen", "Abrir carpeta de capturas"],
+    TrayPrefs       => ["偏好设置…", "Preferences…", "環境設定…", "偏好設定…", "환경 설정…", "Préférences…", "Einstellungen…", "Preferencias…"],
+    TrayQuit       => ["退出 Fraqon", "Quit Fraqon", "Fraqon を終了", "結束 Fraqon", "Fraqon 종료", "Quitter Fraqon", "Fraqon beenden", "Salir de Fraqon"],
 
     // —— 剪贴板面板 ——
-    ClipTitle          => ["剪贴板历史", "Clipboard history", "クリップボード履歴", "剪貼簿歷史", "클립보드 기록", "Historique du presse-papiers", "Zwischenablageverlauf", "Historial del portapapeles"],
-    ClipClear          => ["清空", "Clear", "消去", "清空", "비우기", "Vider", "Leeren", "Vaciar"],
-    ClipEmpty          => ["还没有记录 · 复制的文字和图片会出现在这里", "Nothing yet · copied text and images show up here", "まだ記録なし · コピーした文字と画像がここに出ます", "還沒有紀錄 · 複製的文字和圖片會出現在這裡", "기록 없음 · 복사한 텍스트와 이미지가 여기에 표시됩니다", "Rien pour l'instant · le texte et les images copiés apparaissent ici", "Noch nichts · kopierter Text und Bilder erscheinen hier", "Aún nada · el texto e imágenes copiados aparecen aquí"],
-    ClipImage          => ["图片", "Image", "画像", "圖片", "이미지", "Image", "Bild", "Imagen"],
-    ClipLink           => ["链接", "Link", "リンク", "連結", "링크", "Lien", "Link", "Enlace"],
-    ClipJustNow        => ["刚刚", "just now", "たった今", "剛剛", "방금", "à l'instant", "gerade eben", "ahora mismo"],
-    ClipYesterday      => ["昨天", "yesterday", "昨日", "昨天", "어제", "hier", "gestern", "ayer"],
+    ClipTitle       => ["剪贴板历史", "Clipboard history", "クリップボード履歴", "剪貼簿歷史", "클립보드 기록", "Historique du presse-papiers", "Zwischenablageverlauf", "Historial del portapapeles"],
+    ClipClear       => ["清空", "Clear", "消去", "清空", "비우기", "Vider", "Leeren", "Vaciar"],
+    ClipEmpty       => ["还没有记录 · 复制的文字和图片会出现在这里", "Nothing yet · copied text and images show up here", "まだ記録なし · コピーした文字と画像がここに出ます", "還沒有紀錄 · 複製的文字和圖片會出現在這裡", "기록 없음 · 복사한 텍스트와 이미지가 여기에 표시됩니다", "Rien pour l'instant · le texte et les images copiés apparaissent ici", "Noch nichts · kopierter Text und Bilder erscheinen hier", "Aún nada · el texto e imágenes copiados aparecen aquí"],
+    ClipImage       => ["图片", "Image", "画像", "圖片", "이미지", "Image", "Bild", "Imagen"],
+    ClipLink       => ["链接", "Link", "リンク", "連結", "링크", "Lien", "Link", "Enlace"],
+    ClipJustNow       => ["刚刚", "just now", "たった今", "剛剛", "방금", "à l'instant", "gerade eben", "ahora mismo"],
+    ClipYesterday       => ["昨天", "yesterday", "昨日", "昨天", "어제", "hier", "gestern", "ayer"],
 
     // —— 录屏后处理 ——
-    RecTitle           => ["录屏后处理", "Recording editor", "録画の後処理", "錄影後處理", "녹화 후처리", "Édition de l'enregistrement", "Aufnahme bearbeiten", "Edición de la grabación"],
-    RecCompress        => ["压缩", "Compress", "圧縮", "壓縮", "압축", "Compresser", "Komprimieren", "Comprimir"],
-    RecHigh            => ["原画", "Max", "最高画質", "原畫", "원본", "Max", "Maximal", "Máxima"],
-    RecMedium          => ["均衡", "Balanced", "バランス", "均衡", "균형", "Équilibré", "Ausgeglichen", "Equilibrada"],
-    RecLow             => ["最小", "Smallest", "最小", "最小", "최소", "Minimal", "Minimal", "Mínima"],
-    RecSkip            => ["跳过", "Skip", "スキップ", "跳過", "건너뛰기", "Ignorer", "Überspringen", "Omitir"],
-    RecSave            => ["保存", "Save", "保存", "儲存", "저장", "Enregistrer", "Speichern", "Guardar"],
-    RecHint            => ["拖拽画面选裁剪范围 · 回车保存 · Esc 跳过", "Drag to crop · Enter to save · Esc to skip", "ドラッグで範囲指定 · Enter で保存 · Esc でスキップ", "拖曳畫面選裁切範圍 · Enter 儲存 · Esc 跳過", "드래그로 자르기 · Enter 저장 · Esc 건너뛰기", "Glisser pour recadrer · Entrée pour enregistrer · Échap pour ignorer", "Ziehen zum Zuschneiden · Enter speichern · Esc überspringen", "Arrastra para recortar · Intro para guardar · Esc para omitir"],
+    RecTitle       => ["录屏后处理", "Recording editor", "録画の後処理", "錄影後處理", "녹화 후처리", "Édition de l'enregistrement", "Aufnahme bearbeiten", "Edición de la grabación"],
+    RecCompress       => ["压缩", "Compress", "圧縮", "壓縮", "압축", "Compresser", "Komprimieren", "Comprimir"],
+    RecHigh       => ["原画", "Max", "最高画質", "原畫", "원본", "Max", "Maximal", "Máxima"],
+    RecMedium       => ["均衡", "Balanced", "バランス", "均衡", "균형", "Équilibré", "Ausgeglichen", "Equilibrada"],
+    RecLow       => ["最小", "Smallest", "最小", "最小", "최소", "Minimal", "Minimal", "Mínima"],
+    RecSkip       => ["跳过", "Skip", "スキップ", "跳過", "건너뛰기", "Ignorer", "Überspringen", "Omitir"],
+    RecSave       => ["保存", "Save", "保存", "儲存", "저장", "Enregistrer", "Speichern", "Guardar"],
+    RecHint       => ["拖拽画面选裁剪范围 · 回车保存 · Esc 跳过", "Drag to crop · Enter to save · Esc to skip", "ドラッグで範囲指定 · Enter で保存 · Esc でスキップ", "拖曳畫面選裁切範圍 · Enter 儲存 · Esc 跳過", "드래그로 자르기 · Enter 저장 · Esc 건너뛰기", "Glisser pour recadrer · Entrée pour enregistrer · Échap pour ignorer", "Ziehen zum Zuschneiden · Enter speichern · Esc überspringen", "Arrastra para recortar · Intro para guardar · Esc para omitir"],
 
     // —— 偏好设置页签 ——
-    TabGeneral         => ["通用", "General", "一般", "一般", "일반", "Général", "Allgemein", "General"],
-    TabCapture         => ["截图", "Capture", "キャプチャ", "截圖", "캡처", "Capture", "Aufnahme", "Captura"],
-    TabEffects         => ["效果", "Effects", "効果", "效果", "효과", "Effets", "Effekte", "Efectos"],
-    TabOutput          => ["输出", "Output", "出力", "輸出", "출력", "Sortie", "Ausgabe", "Salida"],
-    TabAnnotate        => ["标注", "Annotate", "注釈", "標註", "주석", "Annotation", "Anmerkungen", "Anotación"],
-    TabPin             => ["贴图", "Pins", "ピン", "貼圖", "고정", "Épingles", "Pins", "Fijados"],
-    TabAbout           => ["关于", "About", "概要", "關於", "정보", "À propos", "Über", "Acerca de"],
+    TabGeneral       => ["通用", "General", "一般", "一般", "일반", "Général", "Allgemein", "General"],
+    TabCapture       => ["截图", "Capture", "キャプチャ", "截圖", "캡처", "Capture", "Aufnahme", "Captura"],
+    TabEffects       => ["效果", "Effects", "効果", "效果", "효과", "Effets", "Effekte", "Efectos"],
+    TabOutput       => ["输出", "Output", "出力", "輸出", "출력", "Sortie", "Ausgabe", "Salida"],
+    TabAnnotate       => ["标注", "Annotate", "注釈", "標註", "주석", "Annotation", "Anmerkungen", "Anotación"],
+    TabPin       => ["贴图", "Pins", "ピン", "貼圖", "고정", "Épingles", "Pins", "Fijados"],
+    TabAbout       => ["关于", "About", "概要", "關於", "정보", "À propos", "Über", "Acerca de"],
 
     // —— 偏好设置：新增的三行 ——
-    SetLanguage        => ["界面语言", "Language", "表示言語", "介面語言", "표시 언어", "Langue", "Sprache", "Idioma"],
-    SetMaterial        => ["面板毛玻璃材质", "Panel vibrancy", "パネルのすりガラス", "面板毛玻璃材質", "패널 반투명 유리", "Verre dépoli des panneaux", "Milchglas für Panels", "Cristal esmerilado en paneles"],
-    SetAutoCollect     => ["自动收录系统截图", "Auto-collect system captures", "システムのキャプチャを自動収集", "自動收錄系統截圖", "시스템 캡처 자동 수집", "Collecter les captures système", "Systemaufnahmen automatisch sammeln", "Recopilar capturas del sistema"],
-    SetTheme           => ["外观", "Appearance", "外観", "外觀", "모양", "Apparence", "Erscheinungsbild", "Aspecto"],
+    SetLanguage       => ["界面语言", "Language", "表示言語", "介面語言", "표시 언어", "Langue", "Sprache", "Idioma"],
+    SetMaterial       => ["面板毛玻璃材质", "Panel vibrancy", "パネルのすりガラス", "面板毛玻璃材質", "패널 반투명 유리", "Verre dépoli des panneaux", "Milchglas für Panels", "Cristal esmerilado en paneles"],
+    SetAutoCollect       => ["自动收录系统截图", "Auto-collect system captures", "システムのキャプチャを自動収集", "自動收錄系統截圖", "시스템 캡처 자동 수집", "Collecter les captures système", "Systemaufnahmen automatisch sammeln", "Recopilar capturas del sistema"],
+    SetTheme       => ["外观", "Appearance", "外観", "外觀", "모양", "Apparence", "Erscheinungsbild", "Aspecto"],
     SetThemeAuto       => ["跟随系统", "System", "システムに従う", "跟隨系統", "시스템 설정", "Système", "System", "Sistema"],
-    SetThemeLight      => ["浅色", "Light", "ライト", "淺色", "라이트", "Clair", "Hell", "Claro"],
+    SetThemeLight       => ["浅色", "Light", "ライト", "淺色", "라이트", "Clair", "Hell", "Claro"],
     SetThemeDark       => ["深色", "Dark", "ダーク", "深色", "다크", "Sombre", "Dunkel", "Oscuro"],
 
     // —— 窗口标题 ——
-    WinPrefs           => ["偏好设置", "Preferences", "環境設定", "偏好設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
-    PinLibTitle        => ["贴图库", "Pin library", "ピンライブラリ", "貼圖庫", "고정 라이브러리", "Bibliothèque d'épingles", "Pin-Bibliothek", "Biblioteca de fijados"],
+    WinPrefs       => ["偏好设置", "Preferences", "環境設定", "偏好設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
+    PinLibTitle       => ["贴图库", "Pin library", "ピンライブラリ", "貼圖庫", "고정 라이브러리", "Bibliothèque d'épingles", "Pin-Bibliothek", "Biblioteca de fijados"],
 
     // —— 通用页补充 ——
-    SlotPin            => ["贴图剪贴板内容", "Pin clipboard content", "クリップボードをピン", "貼圖剪貼簿內容", "클립보드 고정", "Épingler le presse-papiers", "Zwischenablage anheften", "Fijar portapapeles"],
-    SlotPinToggle      => ["隐藏 / 显示全部贴图", "Hide / show all pins", "すべてのピンを隠す / 表示", "隱藏 / 顯示全部貼圖", "모든 고정 숨기기 / 표시", "Masquer / afficher les épingles", "Alle Pins aus-/einblenden", "Ocultar / mostrar fijados"],
-    SetLaunch          => ["登录时自动启动", "Launch at login", "ログイン時に起動", "登入時自動啟動", "로그인 시 자동 실행", "Lancer à la connexion", "Bei Anmeldung starten", "Abrir al iniciar sesión"],
+    SlotPin       => ["贴图剪贴板内容", "Pin clipboard content", "貼り付けピン", "貼圖剪貼簿內容", "클립보드 고정", "Épingler copie", "Bild anheften", "Fijar copia"],
+    SlotPinToggle       => ["隐藏 / 显示全部贴图", "Hide / show all pins", "全ピン表示切替", "隱藏 / 顯示全部貼圖", "전체 고정 토글", "Pins on/off", "Alle Pins zeigen", "Mostrar fijados"],
+    SetLaunch       => ["登录时自动启动", "Launch at login", "ログイン時に起動", "登入時自動啟動", "로그인 시 자동 실행", "Lancer à la connexion", "Bei Anmeldung starten", "Abrir al iniciar sesión"],
     SetCopyAfter       => ["截图后复制到剪贴板", "Copy after capture", "キャプチャ後にコピー", "截圖後複製到剪貼簿", "캡처 후 클립보드 복사", "Copier après la capture", "Nach Aufnahme kopieren", "Copiar tras capturar"],
 
     // —— 页签标题与说明 ——
     TitleGeneral       => ["通用", "General", "一般", "一般", "일반", "Général", "Allgemein", "General"],
     TitleCapture       => ["截图", "Capture", "キャプチャ", "截圖", "캡처", "Capture", "Aufnahme", "Captura"],
     TitleEffects       => ["效果", "Effects", "効果", "效果", "효과", "Effets", "Effekte", "Efectos"],
-    TitleOutput        => ["输出", "Output", "出力", "輸出", "출력", "Sortie", "Ausgabe", "Salida"],
-    TitleAnnotate      => ["标注", "Annotate", "注釈", "標註", "주석", "Annotation", "Anmerkungen", "Anotación"],
-    TitlePin           => ["贴图", "Pins", "ピン", "貼圖", "고정", "Épingles", "Pins", "Fijados"],
-    TitleAbout         => ["关于 Fraqon", "About Fraqon", "Fraqon について", "關於 Fraqon", "Fraqon 정보", "À propos de Fraqon", "Über Fraqon", "Acerca de Fraqon"],
-    HintGeneral        => ["外观、快捷键与启动行为", "Appearance, hotkeys and startup", "外観・ショートカット・起動", "外觀、快速鍵與啟動行為", "모양, 단축키 및 시작", "Apparence, raccourcis et démarrage", "Aussehen, Tastenkürzel, Start", "Aspecto, atajos e inicio"],
-    HintCapture        => ["框选时取哪些东西、给哪些辅助", "What to grab and which aids to show", "範囲選択時の取得物と補助", "框選時取哪些東西、給哪些輔助", "영역 선택 시 포함할 것과 보조 기능", "Éléments capturés et aides affichées", "Was erfasst wird und welche Hilfen", "Qué capturar y qué ayudas mostrar"],
-    HintEffects        => ["成品图的圆角与投影，只作用于保存/复制的那张", "Corner and shadow of the exported image only", "書き出し画像の角丸と影", "成品圖的圓角與陰影，只作用於儲存/複製的那張", "내보낸 이미지의 모서리와 그림자", "Arrondis et ombre de l'image exportée", "Ecken und Schatten nur im Export", "Esquinas y sombra solo al exportar"],
-    HintOutput         => ["截图落到哪里、存成什么格式", "Where captures land and in what format", "保存先と形式", "截圖存到哪裡、存成什麼格式", "저장 위치와 형식", "Destination et format", "Speicherort und Format", "Dónde y en qué formato"],
+    TitleOutput       => ["输出", "Output", "出力", "輸出", "출력", "Sortie", "Ausgabe", "Salida"],
+    TitleAnnotate       => ["标注", "Annotate", "注釈", "標註", "주석", "Annotation", "Anmerkungen", "Anotación"],
+    TitlePin       => ["贴图", "Pins", "ピン", "貼圖", "고정", "Épingles", "Pins", "Fijados"],
+    TitleAbout       => ["关于 Fraqon", "About Fraqon", "Fraqon について", "關於 Fraqon", "Fraqon 정보", "À propos de Fraqon", "Über Fraqon", "Acerca de Fraqon"],
+    HintGeneral       => ["外观、快捷键与启动行为", "Appearance, hotkeys and startup", "外観・ショートカット・起動", "外觀、快速鍵與啟動行為", "모양, 단축키 및 시작", "Apparence, raccourcis et démarrage", "Aussehen, Tastenkürzel, Start", "Aspecto, atajos e inicio"],
+    HintCapture       => ["框选时取哪些东西、给哪些辅助", "What to grab and which aids to show", "範囲選択時の取得物と補助", "框選時取哪些東西、給哪些輔助", "영역 선택 시 포함할 것과 보조 기능", "Éléments capturés et aides affichées", "Was erfasst wird und welche Hilfen", "Qué capturar y qué ayudas mostrar"],
+    HintEffects       => ["成品图的圆角与投影，只作用于保存/复制的那张", "Corner and shadow of the exported image only", "書き出し画像の角丸と影", "成品圖的圓角與陰影，只作用於儲存/複製的那張", "내보낸 이미지의 모서리와 그림자", "Arrondis et ombre de l'image exportée", "Ecken und Schatten nur im Export", "Esquinas y sombra solo al exportar"],
+    HintOutput       => ["截图落到哪里、存成什么格式", "Where captures land and in what format", "保存先と形式", "截圖存到哪裡、存成什麼格式", "저장 위치와 형식", "Destination et format", "Speicherort und Format", "Dónde y en qué formato"],
     HintAnnotate       => ["进入标注态后的默认状态", "Defaults once annotation starts", "注釈開始時の初期状態", "進入標註後的預設狀態", "주석 시작 시 기본값", "État par défaut en annotation", "Voreinstellungen beim Anmerken", "Estado inicial al anotar"],
-    HintPin            => ["贴图的快捷键与新建时的默认外观", "Pin hotkeys and default look", "ピンのショートカットと既定の見た目", "貼圖的快速鍵與新建預設外觀", "고정 단축키와 기본 모양", "Raccourcis et apparence des épingles", "Tastenkürzel und Standardaussehen", "Atajos y aspecto de los fijados"],
-    HintAbout          => ["版本、许可与参考项目", "Version, license and credits", "バージョン・ライセンス・参考", "版本、授權與參考專案", "버전, 라이선스, 참고", "Version, licence et crédits", "Version, Lizenz und Danksagung", "Versión, licencia y créditos"],
+    HintPin       => ["贴图的快捷键与新建时的默认外观", "Pin hotkeys and default look", "ピンのショートカットと既定の見た目", "貼圖的快速鍵與新建預設外觀", "고정 단축키와 기본 모양", "Raccourcis et apparence des épingles", "Tastenkürzel und Standardaussehen", "Atajos y aspecto de los fijados"],
+    HintAbout       => ["版本、许可与参考项目", "Version, license and credits", "バージョン・ライセンス・参考", "版本、授權與參考專案", "버전, 라이선스, 참고", "Version, licence et crédits", "Version, Lizenz und Danksagung", "Versión, licencia y créditos"],
 }
 
 /// 取一条文案。没有对应翻译时回落到简体中文（表里第 0 列）。
@@ -193,97 +193,128 @@ pub fn image_size(kb: usize) -> String {
     format!("{} · {tail}", t(Key::ClipImage))
 }
 
-/// 偏好页「设置行」文案：中文原文 → 英文。设置行数量大、迭代快，做成
-/// 一张中文原文到译文的对照表，界面上直接 `tr("中文原文")`。
-/// 其余语言暂回落到英文，避免只翻了一半的中英混排。
-static ROWS: &[(&str, &str)] = &[
-    ("跟随系统时随 macOS 明暗自动切换", "Follows the macOS light and dark setting"),
-    ("立即生效", "Applies immediately"),
-    ("常驻菜单栏，不弹出任何窗口", "Runs in the menu bar without extra windows"),
-    ("TIFF 先行，PNG 随后追加到同一条目", "TIFF first, then PNG appended to the same entry"),
-    ("窗口吸附", "Snap to windows"),
-    ("光标移到窗口上，自动框住整块窗口", "Frames the whole window under the cursor"),
-    ("像素放大镜", "Pixel magnifier"),
-    ("10× 放大，光标处显示 #RRGGBB 色值", "10x zoom with a #RRGGBB readout"),
-    ("十字辅助线", "Crosshair guides"),
-    ("从光标拉出贯穿全屏的细线，对齐边缘用", "Full-screen guide lines for edge alignment"),
-    ("截取鼠标指针", "Include the mouse pointer"),
-    ("把指针一起截进画面，讲操作步骤时有用", "Captures the pointer, handy for walkthroughs"),
-    ("录屏收录系统声音", "Record system audio"),
-    ("把应用正在放的声音录进去；和麦克风可同时开", "Captures app audio, may run together with the mic"),
-    ("录屏收录麦克风", "Record the microphone"),
-    ("用系统默认输入设备录声音，适合边操作边讲解", "Uses the default input device for narration"),
-    ("录屏格式", "Video format"),
-    ("GIF 只留画面、体积小；MP4 带音轨", "GIF is small and silent; MP4 keeps the audio track"),
-    ("录屏帧率", "Frame rate"),
-    ("画面越流畅文件越大；GIF 固定 12 fps", "Higher is smoother and larger; GIF stays at 12 fps"),
-    ("录屏尺寸", "Video size"),
-    ("按选区物理像素缩放，缩一半体积约剩四分之一", "Scales the selection, half size is about a quarter of the data"),
-    ("延时截图", "Capture delay"),
-    ("按 F1 后等几秒再抓帧，方便展开菜单", "Waits a few seconds after the hotkey so menus can open"),
-    ("预设区域尺寸", "Preset area size"),
-    ("托盘「预设区域」用这块，统一 4:3", "Used by the tray preset area, all 4:3"),
-    ("截图音效", "Capture sound"),
-    ("抓帧完成时播一声，确认已经抓到了", "Plays a sound once the frame is captured"),
-    ("面板背景改用系统材质，透过窗口能看到桌面", "Panel background uses the system material"),
-    ("添加阴影", "Add a shadow"),
-    ("成品四周留出透明边，压一层投影", "Leaves a transparent margin with a drop shadow"),
-    ("阴影大小", "Shadow size"),
-    ("0–40 pt，越大越虚", "0-40 pt, larger is softer"),
-    ("阴影颜色", "Shadow color"),
-    ("只是背景装饰，不必配得跟主题一致", "Decorative only, need not match the theme"),
-    ("增加圆角", "Rounded corners"),
-    ("0 pt 就是直角，最多 40 pt", "0 pt is square, up to 40 pt"),
-    ("自动保存到文件", "Auto-save to files"),
-    ("每张截图都写一份到下面的目录", "Writes every capture into the folder below"),
-    ("保存位置", "Save location"),
-    ("图片格式", "Image format"),
-    ("图片质量", "Image quality"),
-    ("仅 JPEG / WebP 生效，PNG 总是无损", "Applies to JPEG and WebP; PNG is always lossless"),
-    ("默认工具", "Default tool"),
-    ("工具快捷键", "Tool shortcuts"),
-    ("贴图剪贴板内容", "Pin clipboard content"),
-    ("把剪贴板里的图片贴到光标处", "Pins the clipboard image at the cursor"),
-    ("隐藏 / 显示全部贴图", "Hide or show all pins"),
-    ("再按一次就全部露出来", "Press again to bring them all back"),
-    ("显示贴图窗口按钮", "Show pin window buttons"),
-    ("鼠标移入时右上角出现关闭与透明度按钮", "Close and opacity buttons appear on hover"),
-    ("双击鼠标左键关闭贴图", "Double-click closes a pin"),
-    ("固定在单个桌面上", "Pin to a single desktop"),
-    ("只在创建它当时所在的那个桌面出现", "Shows only on the desktop where it was created"),
-    ("默认圆角大小", "Default corner radius"),
-    ("0–24 pt，只影响之后新建的贴图", "0-24 pt, applies to new pins only"),
-    ("默认透明度", "Default opacity"),
-    ("0% 完全不透明，最多 80%", "0% is fully opaque, up to 80%"),
-    ("贴图默认设置", "Pin defaults"),
-    ("Windows · C# · MIT · 功能全集参考", "Windows · C# · MIT · feature reference"),
-    ("macOS · Swift · MIT · 交互与面板参考", "macOS · Swift · MIT · interaction reference"),
-    ("版本", "Version"),
-    ("许可", "License"),
-    ("偏好设置", "Preferences"),
-    ("修改立即生效，并自动保存到本机配置", "Changes apply immediately and are saved locally"),
-    ("桌面与保存目录里新出现的图片自动进剪贴板历史", "New images in the Desktop or save folder land in the clipboard history"),
-    ("关闭", "Off"),
-    ("黑", "Black"),
-    ("灰", "Gray"),
-    ("蓝", "Blue"),
-    ("3 秒", "3 s"),
-    ("5 秒", "5 s"),
-    ("10 秒", "10 s"),
-    ("版本、许可与参考项目", "Version, license and credits"),
-];
+/// 偏好页「设置行」文案。设置行数量大、迭代快，做成一张中文原文到译文的
+/// 对照表，界面上直接 `tr("中文原文")`。
+/// 列顺序：英 / 日 / 韩 / 法 / 德 / 西；简繁中文直接返回原文，不必登记。
+macro_rules! tr_rows {
+    ($($zh:literal => [$en:literal, $ja:literal, $ko:literal, $fr:literal, $de:literal, $es:literal]),+ $(,)?) => {
+        static ROWS: &[(&str, [&str; 6])] = &[ $(($zh, [$en, $ja, $ko, $fr, $de, $es])),+ ];
+    };
+}
 
-/// 把一行中文文案换成当前语言的写法。简体/繁体中文原样返回。
+tr_rows! {
+    "跟随系统时随 macOS 明暗自动切换" => ["Follows the macOS light and dark setting", "macOS のライト/ダークに合わせて切り替え", "macOS 라이트/다크 설정을 따름", "Suit le mode clair/sombre de macOS", "Folgt dem Hell-/Dunkelmodus von macOS", "Sigue el modo claro/oscuro de macOS"],
+    "立即生效" => ["Applies immediately", "すぐに反映", "즉시 적용", "Appliqué aussitôt", "Sofort wirksam", "Se aplica al instante"],
+    "常驻菜单栏，不弹出任何窗口" => ["Runs in the menu bar without extra windows", "メニューバーに常駐し、ウインドウは開かない", "메뉴 막대에 상주하며 창을 열지 않음", "Reste dans la barre des menus, sans fenêtre", "Bleibt in der Menüleiste, ohne Fenster", "Permanece en la barra de menús, sin ventanas"],
+    "TIFF 先行，PNG 随后追加到同一条目" => ["TIFF first, then PNG appended to the same entry", "TIFF を先に、PNG を同じ項目に追記", "TIFF 먼저, PNG를 같은 항목에 추가", "TIFF d'abord, PNG ajouté à la même entrée", "Erst TIFF, PNG folgt im selben Eintrag", "Primero TIFF, luego PNG en la misma entrada"],
+    "窗口吸附" => ["Snap to windows", "ウインドウに吸着", "창에 붙이기", "Aligner sur les fenêtres", "An Fenster andocken", "Ajustar a ventanas"],
+    "光标移到窗口上，自动框住整块窗口" => ["Frames the whole window under the cursor", "カーソルを合わせるとウインドウ全体を枠取り", "커서를 올리면 창 전체를 선택", "Survole une fenêtre pour la cadrer entièrement", "Cursor auf ein Fenster legt den ganzen Rahmen fest", "Al pasar el cursor se encuadra toda la ventana"],
+    "像素放大镜" => ["Pixel magnifier", "ピクセル拡大鏡", "픽셀 돋보기", "Loupe de pixels", "Pixel-Lupe", "Lupa de píxeles"],
+    "10× 放大，光标处显示 #RRGGBB 色值" => ["10x zoom with a #RRGGBB readout", "10 倍拡大、カーソル位置に #RRGGBB を表示", "10배 확대, 커서 위치에 #RRGGBB 표시", "Zoom 10× avec code #RRGGBB au curseur", "10-fach, mit #RRGGBB unter dem Cursor", "Zoom 10× con valor #RRGGBB en el cursor"],
+    "十字辅助线" => ["Crosshair guides", "十字ガイド", "십자 가이드", "Repères en croix", "Fadenkreuzlinien", "Guías en cruz"],
+    "从光标拉出贯穿全屏的细线，对齐边缘用" => ["Full-screen guide lines for edge alignment", "カーソルから全画面に細線を引き、端の位置合わせに", "커서에서 화면 전체로 가는 얇은 선, 가장자리 정렬용", "Lignes fines plein écran depuis le curseur, pour aligner", "Dünne Linien über den Bildschirm zum Ausrichten", "Líneas finas a toda pantalla para alinear bordes"],
+    "截取鼠标指针" => ["Include the mouse pointer", "マウスポインタを含める", "마우스 포인터 포함", "Inclure le pointeur", "Mauszeiger mit aufnehmen", "Incluir el puntero"],
+    "把指针一起截进画面，讲操作步骤时有用" => ["Captures the pointer, handy for walkthroughs", "ポインタも写し、操作手順の説明に便利", "포인터까지 캡처, 조작 설명에 유용", "Capture aussi le pointeur, utile pour expliquer", "Nimmt den Zeiger mit, praktisch für Anleitungen", "Captura el puntero, útil para explicar pasos"],
+    "录屏收录系统声音" => ["Record system audio", "システム音声を録音", "시스템 오디오 녹음", "Enregistrer l'audio système", "Systemton aufnehmen", "Grabar el audio del sistema"],
+    "把应用正在放的声音录进去；和麦克风可同时开" => ["Captures app audio, may run together with the mic", "再生中の音を録音、マイクと同時使用可", "앱에서 나는 소리를 녹음, 마이크와 동시 사용 가능", "Capture le son des apps, cumulable avec le micro", "Nimmt App-Ton mit, parallel zum Mikrofon möglich", "Captura el sonido de las apps, junto con el micrófono"],
+    "录屏收录麦克风" => ["Record the microphone", "マイクを録音", "마이크 녹음", "Enregistrer le micro", "Mikrofon aufnehmen", "Grabar el micrófono"],
+    "用系统默认输入设备录声音，适合边操作边讲解" => ["Uses the default input device for narration", "既定の入力デバイスで録音、操作しながらの解説向け", "기본 입력 장치로 녹음, 조작하며 설명하기 좋음", "Utilise l'entrée par défaut, idéal pour commenter", "Nutzt das Standard-Eingabegerät für Kommentare", "Usa la entrada predeterminada, ideal para narrar"],
+    "录屏格式" => ["Video format", "録画形式", "녹화 형식", "Format vidéo", "Aufnahmeformat", "Formato de vídeo"],
+    "GIF 只留画面、体积小；MP4 带音轨" => ["GIF is small and silent; MP4 keeps the audio track", "GIF は映像のみで軽量、MP4 は音声付き", "GIF는 화면만, 작음; MP4는 오디오 포함", "GIF léger et muet ; MP4 garde l'audio", "GIF ist klein und stumm; MP4 behält den Ton", "GIF es pequeño y mudo; MP4 conserva el audio"],
+    "录屏帧率" => ["Frame rate", "フレームレート", "프레임 레이트", "Cadence", "Bildrate", "Fotogramas por segundo"],
+    "画面越流畅文件越大；GIF 固定 12 fps" => ["Higher is smoother and larger; GIF stays at 12 fps", "高いほど滑らかで大容量、GIF は 12 fps 固定", "높을수록 부드럽고 용량 큼, GIF는 12fps 고정", "Plus fluide mais plus lourd ; GIF reste à 12 fps", "Flüssiger, aber größer; GIF bleibt bei 12 fps", "Más fluido y pesado; GIF queda en 12 fps"],
+    "录屏尺寸" => ["Video size", "録画サイズ", "녹화 크기", "Taille vidéo", "Aufnahmegröße", "Tamaño de vídeo"],
+    "按选区物理像素缩放，缩一半体积约剩四分之一" => ["Scales the selection, half size is about a quarter of the data", "選択範囲の実ピクセルで縮小、半分で容量は約 1/4", "선택 영역 픽셀 기준 축소, 절반이면 용량 약 1/4", "Réduit selon les pixels réels ; moitié = quart du poids", "Skaliert die Auswahl; halbe Größe, etwa ein Viertel der Daten", "Escala los píxeles; a la mitad queda un cuarto"],
+    "延时截图" => ["Capture delay", "遅延キャプチャ", "지연 캡처", "Capture différée", "Verzögerte Aufnahme", "Captura con retardo"],
+    "按 F1 后等几秒再抓帧，方便展开菜单" => ["Waits a few seconds after the hotkey so menus can open", "F1 の数秒後に撮影、メニューを開くのに便利", "F1 후 몇 초 기다려 캡처, 메뉴 열기 편함", "Attends quelques secondes après F1 pour ouvrir un menu", "Wartet nach F1 einige Sekunden, um Menüs zu öffnen", "Espera unos segundos tras F1 para abrir menús"],
+    "预设区域尺寸" => ["Preset area size", "プリセット範囲のサイズ", "지정 영역 크기", "Taille de la zone prédéfinie", "Größe des Vorgabebereichs", "Tamaño del área predefinida"],
+    "托盘「预设区域」用这块，统一 4:3" => ["Used by the tray preset area, all 4:3", "メニューバーの「プリセット範囲」で使用、4:3 固定", "메뉴 막대 '지정 영역'에 사용, 4:3 고정", "Utilisé par la zone prédéfinie, toujours 4:3", "Vom Menüleisten-Bereich genutzt, einheitlich 4:3", "Lo usa el área predefinida, siempre 4:3"],
+    "截图音效" => ["Capture sound", "キャプチャ効果音", "캡처 소리", "Son de capture", "Aufnahmeton", "Sonido de captura"],
+    "抓帧完成时播一声，确认已经抓到了" => ["Plays a sound once the frame is captured", "撮影完了時に鳴らし、取得を確認", "캡처 완료 시 소리를 냄", "Joue un son une fois la capture faite", "Spielt einen Ton, sobald erfasst ist", "Suena al completar la captura"],
+    "面板背景改用系统材质，透过窗口能看到桌面" => ["Panel background uses the system material", "パネル背景をシステム素材に、背面のデスクトップが透ける", "패널 배경에 시스템 재질 적용, 뒤 데스크톱이 비침", "Fond des panneaux en matière système, le bureau transparaît", "Panel-Hintergrund als Systemmaterial, Desktop scheint durch", "Fondo con material del sistema, se ve el escritorio"],
+    "添加阴影" => ["Add a shadow", "影を付ける", "그림자 추가", "Ajouter une ombre", "Schatten hinzufügen", "Añadir sombra"],
+    "成品四周留出透明边，压一层投影" => ["Leaves a transparent margin with a drop shadow", "書き出しの周囲に透明余白と影", "결과물 가장자리에 투명 여백과 그림자", "Marge transparente autour avec une ombre portée", "Transparenter Rand mit Schlagschatten", "Margen transparente con sombra"],
+    "阴影大小" => ["Shadow size", "影の大きさ", "그림자 크기", "Taille de l'ombre", "Schattengröße", "Tamaño de la sombra"],
+    "0–40 pt，越大越虚" => ["0-40 pt, larger is softer", "0〜40 pt、大きいほどぼやける", "0~40pt, 클수록 흐려짐", "0-40 pt, plus grand est plus flou", "0-40 pt, größer ist weicher", "0-40 pt, mayor es más difusa"],
+    "阴影颜色" => ["Shadow color", "影の色", "그림자 색", "Couleur de l'ombre", "Schattenfarbe", "Color de la sombra"],
+    "只是背景装饰，不必配得跟主题一致" => ["Decorative only, need not match the theme", "背景装飾のみ、テーマと合わせる必要はない", "배경 장식일 뿐, 테마와 맞출 필요 없음", "Décoratif seulement, sans lien avec le thème", "Nur Dekor, muss nicht zum Theme passen", "Solo decorativo, no debe coincidir con el tema"],
+    "增加圆角" => ["Rounded corners", "角丸を付ける", "모서리 둥글게", "Arrondir les angles", "Ecken abrunden", "Redondear esquinas"],
+    "0 pt 就是直角，最多 40 pt" => ["0 pt is square, up to 40 pt", "0 pt で直角、最大 40 pt", "0pt면 직각, 최대 40pt", "0 pt = angle droit, jusqu'à 40 pt", "0 pt ist eckig, bis 40 pt", "0 pt es recto, hasta 40 pt"],
+    "自动保存到文件" => ["Auto-save to files", "ファイルに自動保存", "파일로 자동 저장", "Enregistrement auto", "Automatisch speichern", "Guardar automáticamente"],
+    "每张截图都写一份到下面的目录" => ["Writes every capture into the folder below", "各キャプチャを下のフォルダに保存", "캡처마다 아래 폴더에 저장", "Chaque capture va dans le dossier ci-dessous", "Jede Aufnahme landet im Ordner unten", "Cada captura va a la carpeta de abajo"],
+    "保存位置" => ["Save location", "保存先", "저장 위치", "Emplacement", "Speicherort", "Ubicación"],
+    "图片格式" => ["Image format", "画像形式", "이미지 형식", "Format d'image", "Bildformat", "Formato de imagen"],
+    "图片质量" => ["Image quality", "画質", "이미지 품질", "Qualité d'image", "Bildqualität", "Calidad de imagen"],
+    "仅 JPEG / WebP 生效，PNG 总是无损" => ["Applies to JPEG and WebP; PNG is always lossless", "JPEG / WebP のみ有効、PNG は常に可逆", "JPEG/WebP에만 적용, PNG는 항상 무손실", "Vaut pour JPEG / WebP ; PNG reste sans perte", "Gilt für JPEG / WebP, PNG bleibt verlustfrei", "Solo JPEG / WebP; PNG siempre sin pérdida"],
+    "默认工具" => ["Default tool", "既定のツール", "기본 도구", "Outil par défaut", "Standardwerkzeug", "Herramienta predeterminada"],
+    "工具快捷键" => ["Tool shortcuts", "ツールのショートカット", "도구 단축키", "Raccourcis des outils", "Werkzeug-Tasten", "Atajos de herramientas"],
+    "贴图剪贴板内容" => ["Pin clipboard content", "クリップボードをピン", "클립보드 고정", "Épingler le presse-papiers", "Zwischenablage anheften", "Fijar portapapeles"],
+    "把剪贴板里的图片贴到光标处" => ["Pins the clipboard image at the cursor", "クリップボードの画像をカーソル位置にピン", "클립보드 이미지를 커서 위치에 고정", "Épingle l'image du presse-papiers au curseur", "Heftet das Bild aus der Zwischenablage am Cursor an", "Fija la imagen del portapapeles en el cursor"],
+    "隐藏 / 显示全部贴图" => ["Hide or show all pins", "すべてのピンを隠す / 表示", "모든 고정 숨기기 / 표시", "Masquer / afficher les épingles", "Alle Pins aus-/einblenden", "Ocultar / mostrar los fijados"],
+    "再按一次就全部露出来" => ["Press again to bring them all back", "もう一度押すとすべて表示", "다시 누르면 모두 표시", "Une seconde fois les fait réapparaître", "Nochmal drücken zeigt sie wieder", "Otra pulsación los muestra todos"],
+    "显示贴图窗口按钮" => ["Show pin window buttons", "ピンのボタンを表示", "고정 창 버튼 표시", "Boutons des épingles", "Pin-Schaltflächen zeigen", "Botones de los fijados"],
+    "鼠标移入时右上角出现关闭与透明度按钮" => ["Close and opacity buttons appear on hover", "ホバーで右上に閉じると透明度のボタン", "마우스를 올리면 우측 상단에 닫기/투명도 버튼", "Fermeture et opacité en haut à droite au survol", "Beim Überfahren erscheinen Schließen und Deckkraft", "Al pasar aparecen cerrar y opacidad arriba a la derecha"],
+    "双击鼠标左键关闭贴图" => ["Double-click closes a pin", "ダブルクリックでピンを閉じる", "더블클릭하면 고정 창 닫힘", "Double-clic ferme l'épingle", "Doppelklick schließt den Pin", "Doble clic cierra el fijado"],
+    "固定在单个桌面上" => ["Pin to a single desktop", "単一デスクトップに固定", "단일 데스크톱에 고정", "Épingler à un seul bureau", "Nur auf einem Desktop anheften", "Fijar a un solo escritorio"],
+    "只在创建它当时所在的那个桌面出现" => ["Shows only on the desktop where it was created", "作成時のデスクトップにのみ表示", "만든 당시 데스크톱에서만 표시", "N'apparaît que sur le bureau de création", "Erscheint nur auf dem Erstellungs-Desktop", "Aparece solo en el escritorio de creación"],
+    "默认圆角大小" => ["Default corner radius", "既定の角丸", "기본 모서리 반경", "Arrondi par défaut", "Standard-Radius", "Radio predeterminado"],
+    "0–24 pt，只影响之后新建的贴图" => ["0-24 pt, applies to new pins only", "0〜24 pt、以後の新しいピンにのみ適用", "0~24pt, 새로 만드는 고정에만 적용", "0-24 pt, pour les nouvelles épingles seulement", "0-24 pt, nur für neue Pins", "0-24 pt, solo para fijados nuevos"],
+    "默认透明度" => ["Default opacity", "既定の透明度", "기본 투명도", "Opacité par défaut", "Standard-Deckkraft", "Opacidad predeterminada"],
+    "0% 完全不透明，最多 80%" => ["0% is fully opaque, up to 80%", "0% で完全に不透明、最大 80%", "0%는 완전 불투명, 최대 80%", "0 % opaque, jusqu'à 80 %", "0 % ist deckend, bis 80 %", "0 % opaco, hasta 80 %"],
+    "贴图默认设置" => ["Pin defaults", "ピンの既定設定", "고정 기본 설정", "Réglages des épingles", "Pin-Standardwerte", "Ajustes de fijados"],
+    "Windows · C# · MIT · 功能全集参考" => ["Windows · C# · MIT · feature reference", "Windows · C# · MIT · 機能一覧の参考", "Windows · C# · MIT · 기능 참고", "Windows · C# · MIT · référence fonctionnelle", "Windows · C# · MIT · Funktionsreferenz", "Windows · C# · MIT · referencia de funciones"],
+    "macOS · Swift · MIT · 交互与面板参考" => ["macOS · Swift · MIT · interaction reference", "macOS · Swift · MIT · 操作とパネルの参考", "macOS · Swift · MIT · 상호작용 참고", "macOS · Swift · MIT · référence d'interaction", "macOS · Swift · MIT · Interaktionsreferenz", "macOS · Swift · MIT · referencia de interacción"],
+    "版本" => ["Version", "バージョン", "버전", "Version", "Version", "Versión"],
+    "许可" => ["License", "ライセンス", "라이선스", "Licence", "Lizenz", "Licencia"],
+    "偏好设置" => ["Preferences", "環境設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
+    "修改立即生效，并自动保存到本机配置" => ["Changes apply immediately and are saved locally", "変更はすぐ反映され、ローカル設定に自動保存", "변경은 즉시 적용되고 로컬 설정에 저장", "Appliqué aussitôt et enregistré localement", "Sofort wirksam und lokal gespeichert", "Se aplica al instante y se guarda localmente"],
+    "桌面与保存目录里新出现的图片自动进剪贴板历史" => ["New images in the Desktop or save folder land in the clipboard history", "デスクトップや保存先の新しい画像を履歴に追加", "데스크톱과 저장 폴더의 새 이미지를 기록에 추가", "Les nouvelles images du bureau et du dossier entrent dans l'historique", "Neue Bilder von Desktop und Speicherort landen im Verlauf", "Las imágenes nuevas del escritorio y carpeta van al historial"],
+    "关闭" => ["Off", "オフ", "끔", "Off", "Off", "Desactivado"],
+    "黑" => ["Black", "黒", "검정", "Noir", "Schwarz", "Negro"],
+    "灰" => ["Gray", "グレー", "회색", "Gris", "Grau", "Gris"],
+    "蓝" => ["Blue", "青", "파랑", "Bleu", "Blau", "Azul"],
+    "3 秒" => ["3 s", "3 秒", "3초", "3 s", "3 s", "3 s"],
+    "5 秒" => ["5 s", "5 秒", "5초", "5 s", "5 s", "5 s"],
+    "10 秒" => ["10 s", "10 秒", "10초", "10 s", "10 s", "10 s"],
+    "矩形" => ["Rectangle", "矩形", "사각형", "Rectangle", "Rechteck", "Rectángulo"],
+    "椭圆" => ["Ellipse", "楕円", "타원", "Ellipse", "Ellipse", "Elipse"],
+    "箭头" => ["Arrow", "矢印", "화살표", "Flèche", "Pfeil", "Flecha"],
+    "文字" => ["Text", "テキスト", "텍스트", "Texte", "Text", "Texto"],
+    "画笔" => ["Pen", "ペン", "펜", "Crayon", "Stift", "Lápiz"],
+    "荧光笔" => ["Highlighter", "マーカー", "형광펜", "Surligneur", "Marker", "Resaltador"],
+    "马赛克" => ["Mosaic", "モザイク", "모자이크", "Mosaïque", "Mosaik", "Mosaico"],
+    "更改…" => ["Change…", "変更…", "변경…", "Modifier…", "Ändern…", "Cambiar…"],
+    "恢复默认" => ["Reset", "既定に戻す", "기본값", "Réinitialiser", "Zurücksetzen", "Restablecer"],
+    "按键…" => ["Press…", "キー…", "키…", "Touche…", "Taste…", "Tecla…"],
+    "撤销" => ["Undo", "元に戻す", "되돌리기", "Annuler", "Rückgängig", "Deshacer"],
+    "重做" => ["Redo", "やり直す", "다시 실행", "Rétablir", "Wiederholen", "Rehacer"],
+    "贴图" => ["Pin", "ピン", "고정", "Épingler", "Anheften", "Fijar"],
+    "完成" => ["Done", "完了", "완료", "Terminé", "Fertig", "Listo"],
+    "取消" => ["Cancel", "キャンセル", "취소", "Annuler", "Abbrechen", "Cancelar"],
+    "拖出到其他应用" => ["Drag to another app", "他のアプリへドラッグ", "다른 앱으로 끌기", "Glisser vers une app", "In andere App ziehen", "Arrastrar a otra app"],
+    "版本、许可与参考项目" => ["Version, license and credits", "バージョン・ライセンス・参考", "버전, 라이선스, 참고", "Version, licence et crédits", "Version, Lizenz und Credits", "Versión, licencia y créditos"],
+}
+
+/// 把一行中文文案换成当前语言的写法。简繁中文原样返回。
 pub fn tr(zh: &'static str) -> &'static str {
     if matches!(lang(), Lang::Zh | Lang::ZhHant) {
         return zh;
     }
-    ROWS
-        .iter()
-        .find(|(zh_text, _)| *zh_text == zh)
-        .map(|(_, text)| *text)
-        .unwrap_or(zh)
+    let Some((_, cols)) = ROWS.iter().find(|(key, _)| *key == zh) else {
+        return zh;
+    };
+    let index = match lang() {
+        Lang::En => 0,
+        Lang::Ja => 1,
+        Lang::Ko => 2,
+        Lang::Fr => 3,
+        Lang::De => 4,
+        Lang::Es => 5,
+        Lang::Zh | Lang::ZhHant => return zh,
+    };
+    cols[index]
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -303,6 +334,34 @@ mod tests {
                 assert!(!t(key).is_empty(), "{key:?} 在 {lang:?} 下是空的");
             }
         }
+        set_lang(Lang::Zh);
+    }
+
+    #[test]
+    fn every_row_has_all_six_translations() {
+        for (zh, cols) in ROWS {
+            for (index, text) in cols.iter().enumerate() {
+                assert!(!text.is_empty(), "{zh} 的第 {index} 列是空的");
+            }
+        }
+    }
+
+    #[test]
+    fn tr_follows_every_non_chinese_language() {
+        let zh = "像素放大镜";
+        for (lang, expect) in [
+            (Lang::En, "Pixel magnifier"),
+            (Lang::Ja, "ピクセル拡大鏡"),
+            (Lang::Ko, "픽셀 돋보기"),
+            (Lang::Fr, "Loupe de pixels"),
+            (Lang::De, "Pixel-Lupe"),
+            (Lang::Es, "Lupa de píxeles"),
+        ] {
+            set_lang(lang);
+            assert_eq!(tr(zh), expect, "{lang:?}");
+        }
+        set_lang(Lang::ZhHant);
+        assert_eq!(tr(zh), zh);
         set_lang(Lang::Zh);
     }
 

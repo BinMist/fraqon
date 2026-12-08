@@ -11,7 +11,21 @@ use fraqon_ui::Theme;
 use skia_safe::{AlphaType, ColorType, Data, ImageInfo};
 
 fn main() {
+    // 语言由环境变量指定，方便一次跑出多语种的截图。
+    let lang = match std::env::var("FRAQON_PROBE_LANG").as_deref() {
+        Ok("en") => fraqon_config::Lang::En,
+        Ok("ja") => fraqon_config::Lang::Ja,
+        Ok("ko") => fraqon_config::Lang::Ko,
+        Ok("fr") => fraqon_config::Lang::Fr,
+        Ok("de") => fraqon_config::Lang::De,
+        Ok("es") => fraqon_config::Lang::Es,
+        Ok("tw") => fraqon_config::Lang::ZhHant,
+        _ => fraqon_config::Lang::Zh,
+    };
+    fraqon_i18n::set_lang(lang);
+
     let settings = Settings {
+        lang,
         theme: ThemeMode::Dark,
         format: SaveFormat::Jpeg,
         quality: 78,
@@ -30,7 +44,7 @@ fn main() {
         if std::env::var("FRAQON_PROBE_MATERIAL").is_ok() {
             theme = theme.translucent(200);
         }
-        for tab in PrefsTab::ALL {
+        for (tab_index, &tab) in PrefsTab::ALL.iter().enumerate() {
             let scale = 2.0;
             let w = (WINDOW_W * scale) as u32;
             let h = (WINDOW_H * scale) as u32;
@@ -87,8 +101,8 @@ fn main() {
                 .encode_to_data(skia_safe::EncodedImageFormat::PNG)
                 .unwrap();
             let name = format!(
-                "/tmp/prefs-{}-{}.png",
-                tab.label(),
+                "/tmp/prefs-tab{tab_index}-{:?}-{}.png",
+                lang,
                 if dark { "dark" } else { "light" }
             );
             std::fs::write(&name, png.as_bytes()).unwrap();

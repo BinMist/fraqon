@@ -1106,14 +1106,27 @@ fn skia_color(c: Color) -> skia_safe::Color {
 pub(crate) fn ui_font(size: f32, bold: bool) -> Font {
     use std::sync::OnceLock;
     static TYPEFACE: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
+    static KOREAN: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
 
-    let typeface = TYPEFACE.get_or_init(|| {
-        let manager = FontMgr::new();
-        ["PingFang SC", "Hiragino Sans GB", "Helvetica Neue"]
-            .iter()
-            .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
-            .or_else(|| manager.legacy_make_typeface(None, FontStyle::normal()))
-    });
+    // 苹方没有韩文字形（Skia 遇到缺字形直接画空白），韩语界面得换字体，
+    // 否则整页标签会「消失」。
+    let korean = matches!(fraqon_i18n::lang(), fraqon_config::Lang::Ko);
+    let typeface = if korean {
+        KOREAN.get_or_init(|| {
+            let manager = FontMgr::new();
+            ["Apple SD Gothic Neo", "AppleGothic"]
+                .iter()
+                .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+        })
+    } else {
+        TYPEFACE.get_or_init(|| {
+            let manager = FontMgr::new();
+            ["PingFang SC", "Hiragino Sans GB", "Helvetica Neue"]
+                .iter()
+                .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+                .or_else(|| manager.legacy_make_typeface(None, FontStyle::normal()))
+        })
+    };
 
     let mut font = match typeface.as_ref() {
         Some(tf) => Font::new(tf.clone(), size),

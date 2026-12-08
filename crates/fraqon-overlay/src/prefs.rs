@@ -549,14 +549,14 @@ pub const KEY_ROWS: [ToolbarButton; 12] = [
 /// 表里显示的名字。工具去掉「工具」后缀，表头已经很清楚了。
 fn key_row_label(button: ToolbarButton) -> &'static str {
     match button {
-        ToolbarButton::Rect => "矩形",
-        ToolbarButton::Ellipse => "椭圆",
-        ToolbarButton::Arrow => "箭头",
-        ToolbarButton::Text => "文字",
-        ToolbarButton::Pen => "画笔",
-        ToolbarButton::Highlight => "荧光笔",
-        ToolbarButton::Mosaic => "马赛克",
-        other => other.label(),
+        ToolbarButton::Rect => fraqon_i18n::tr("矩形"),
+        ToolbarButton::Ellipse => fraqon_i18n::tr("椭圆"),
+        ToolbarButton::Arrow => fraqon_i18n::tr("箭头"),
+        ToolbarButton::Text => fraqon_i18n::tr("文字"),
+        ToolbarButton::Pen => fraqon_i18n::tr("画笔"),
+        ToolbarButton::Highlight => fraqon_i18n::tr("荧光笔"),
+        ToolbarButton::Mosaic => fraqon_i18n::tr("马赛克"),
+        other => fraqon_i18n::tr(other.label()),
     }
 }
 
@@ -621,7 +621,12 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
             )
         }
         RowKind::Action | RowKind::Button | RowKind::Link => {
-            let w = 84.0;
+            // 「恢复默认」在法语/德语下比中文长，按钮留 104 才不把字挤出去。
+            let w = if matches!(spec.item, PrefsItem::ResetKeys | PrefsItem::ResetPin) {
+                122.0
+            } else {
+                84.0
+            };
             let bh = (h - 4.0).min(30.0);
             (
                 Rect::from_xywh(right - 16.0 - w, cy - bh / 2.0, w, bh),
@@ -1112,15 +1117,23 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
                 (hint_right - row.row.left() - 18.0).max(40.0),
             );
         }
-        None => text_fit(
-            canvas,
-            row.label,
-            label_x,
-            cy + 4.5,
-            13.0,
-            theme.text_primary,
-            (row.value_right - label_x - 6.0).max(24.0),
-        ),
+        None => {
+            // 保存位置行的路径文字从 left + 96 起，标签最远只能到那儿再让 8pt。
+            let limit = if matches!(row.kind, RowKind::Path) {
+                row.control.left() - 12.0
+            } else {
+                row.value_right
+            };
+            text_fit(
+                canvas,
+                row.label,
+                label_x,
+                cy + 4.5,
+                13.0,
+                theme.text_primary,
+                (limit - label_x - 6.0).max(24.0),
+            );
+        }
     }
 
     match row.kind {
@@ -1138,10 +1151,13 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         }
         RowKind::Button => {
             // 版本/许可这类行是只读的：右侧画成纯文字，不做按钮外观。
-            let value = match row.label {
-                "版本" => concat!("v", env!("CARGO_PKG_VERSION")),
-                "许可" => "MIT",
-                _ => "",
+            // 标签已经是当前语言，比较也得比译名，否则切语言后这里会画成空。
+            let value = if row.label == fraqon_i18n::tr("版本") {
+                concat!("v", env!("CARGO_PKG_VERSION"))
+            } else if row.label == fraqon_i18n::tr("许可") {
+                "MIT"
+            } else {
+                ""
             };
             text_right(
                 canvas,
@@ -1170,21 +1186,30 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         }
         RowKind::Path => {
             let dir = settings.target_dir();
+            // 路径文字跟着标签实际宽度走：德/法语的标签比中文长，固定 96 会撞上。
+            let label_w = ui_font(13.0, false).measure_str(row.label, None).0;
+            let path_x = (row.row.left() + 18.0 + label_w + 16.0).max(row.row.left() + 96.0);
             let shown = elide_middle(
                 &dir.display().to_string(),
-                row.value_right - row.row.left() - 110.0,
+                (row.control.left() - path_x - 8.0).max(40.0),
                 11.0,
             );
             text(
                 canvas,
                 &shown,
-                row.row.left() + 96.0,
+                path_x,
                 cy + 4.0,
                 11.0,
                 false,
                 theme.text_secondary,
             );
-            draw_button(canvas, row.control, "更改…", hovered, theme);
+            draw_button(
+                canvas,
+                row.control,
+                fraqon_i18n::tr("更改…"),
+                hovered,
+                theme,
+            );
         }
         RowKind::Action => {
             // 紧凑行里的按钮：描边胶囊，文字居中。
@@ -1200,7 +1225,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             let (w, _) = font.measure_str("恢复默认", None);
             text(
                 canvas,
-                "恢复默认",
+                fraqon_i18n::tr("恢复默认"),
                 row.control.right() - row.control.width() / 2.0 - w / 2.0,
                 cy + 4.5,
                 12.5,
@@ -1321,7 +1346,10 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
                 _ => "100%",
             })
             .collect(),
-        PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
+        PrefsItem::Tool(_) => DefaultTool::ALL
+            .iter()
+            .map(|t| fraqon_i18n::tr(t.label()))
+            .collect(),
         PrefsItem::ShadowColor(_) => ShadowColor::ALL
             .iter()
             .map(|c| fraqon_i18n::tr(c.label()))
@@ -1726,7 +1754,11 @@ fn draw_key_chip(
     paint.set_color(skia_color(border));
     canvas.draw_round_rect(rect, 5.0, 5.0, &paint);
 
-    let shown = if capturing { "按键…".to_owned() } else { key.to_owned() };
+    let shown = if capturing {
+        fraqon_i18n::tr("按键…").to_owned()
+    } else {
+        key.to_owned()
+    };
     let font = ui_font(11.5, false);
     let (w, _) = font.measure_str(&shown, None);
     let ascent = font.metrics().1.ascent.abs();
