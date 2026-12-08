@@ -45,6 +45,46 @@ impl ToolbarButton {
     }
 }
 
+impl ToolbarButton {
+    /// 悬停提示里显示的名字。带「工具」后缀的只有画图类，动作类就是动作本身。
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolbarButton::Rect => "矩形工具",
+            ToolbarButton::Ellipse => "椭圆工具",
+            ToolbarButton::Arrow => "箭头工具",
+            ToolbarButton::Text => "文字工具",
+            ToolbarButton::Pen => "画笔工具",
+            ToolbarButton::Highlight => "荧光笔工具",
+            ToolbarButton::Mosaic => "马赛克工具",
+            ToolbarButton::Undo => "撤销",
+            ToolbarButton::Redo => "重做",
+            ToolbarButton::Drag => "拖出到其他应用",
+            ToolbarButton::Pin => "贴图",
+            ToolbarButton::Done => "完成",
+            ToolbarButton::Cancel => "取消",
+        }
+    }
+
+    /// 悬停提示里那个键帽。没有快捷键的动作就不画第二行。
+    pub fn shortcut(self) -> Option<&'static str> {
+        match self {
+            ToolbarButton::Rect => Some("1"),
+            ToolbarButton::Ellipse => Some("4"),
+            ToolbarButton::Arrow => Some("2"),
+            ToolbarButton::Text => Some("3"),
+            ToolbarButton::Pen => Some("5"),
+            ToolbarButton::Highlight => Some("6"),
+            ToolbarButton::Mosaic => Some("7"),
+            ToolbarButton::Undo => Some("⌘Z"),
+            ToolbarButton::Redo => Some("⌘⇧Z"),
+            ToolbarButton::Drag => None,
+            ToolbarButton::Pin => Some("P"),
+            ToolbarButton::Done => Some("↩"),
+            ToolbarButton::Cancel => Some("esc"),
+        }
+    }
+}
+
 /// 编辑态的一帧快照。由 app 每帧填，避免渲染器反向依赖应用状态。
 #[derive(Clone, Debug)]
 pub struct AnnotateView {
@@ -59,6 +99,15 @@ pub struct AnnotateView {
 }
 
 const BTN: f32 = 34.0;
+// 悬停提示卡
+const TOOLTIP_RADIUS: f32 = 10.0;
+const TOOLTIP_PAD_X: f32 = 12.0;
+const TOOLTIP_PAD_Y: f32 = 9.0;
+const TOOLTIP_TITLE_H: f32 = 19.0;
+const TOOLTIP_ROW_GAP: f32 = 6.0;
+const TOOLTIP_KEY_H: f32 = 18.0;
+const TOOLTIP_KEY_PAD_X: f32 = 5.0;
+const TOOLTIP_KEY_GAP: f32 = 8.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
 
@@ -178,6 +227,8 @@ fn draw_toolbar_scaled(
 
     let mut x = bar.left() + PAD;
     let y = bar.top() + PAD;
+    // 循环里顺手记下悬停的那个按钮，循环外再画提示卡——不然会被后面的按钮盖住。
+    let mut hovered: Option<(ToolbarButton, Rect)> = None;
     for button in buttons() {
         let w = button_width(button);
         let rect = Rect::from_xywh(x, y, w, BTN);
@@ -219,8 +270,145 @@ fn draw_toolbar_scaled(
             theme.text_primary
         };
         draw_button_glyph(canvas, button, rect, fg, theme);
+
+        if hover == Some(button) {
+            hovered = Some((button, rect));
+        }
         x += w + GAP;
     }
+
+    if let Some((button, rect)) = hovered {
+        draw_tooltip(canvas, button, rect, viewport_w, viewport_h, theme);
+    }
+}
+
+/// 悬停提示卡：白色卡片 + 工具名 + 「快捷键」+ 键帽。
+///
+/// 卡片贴着按钮上方居中；顶上放不下就翻到下方，左右夹在视口内。
+fn draw_tooltip(
+    canvas: &Canvas,
+    button: ToolbarButton,
+    button_rect: Rect,
+    viewport_w: f32,
+    viewport_h: f32,
+    theme: Theme,
+) {
+    let title_font = ui_font(14.0, false);
+    let meta_font = ui_font(11.5, false);
+    let (title_w, _) = title_font.measure_str(button.label(), None);
+
+    let shortcut = button.shortcut();
+    // 第二行 = 「快捷键」 + 间距 + 键帽
+    let (meta_w, _) = meta_font.measure_str("快捷键", None);
+    let key_w = shortcut.map_or(0.0, |key| meta_font.measure_str(key, None).0);
+    let row2_w = meta_w + TOOLTIP_KEY_GAP + key_w + TOOLTIP_KEY_PAD_X * 2.0;
+
+    let content_w = title_w.max(row2_w);
+    let content_h = if shortcut.is_some() {
+        TOOLTIP_TITLE_H + TOOLTIP_ROW_GAP + TOOLTIP_KEY_H
+    } else {
+        TOOLTIP_TITLE_H
+    };
+    let w = content_w + TOOLTIP_PAD_X * 2.0;
+    let h = content_h + TOOLTIP_PAD_Y * 2.0;
+    let rect = tooltip_rect(button_rect, w, h, viewport_w, viewport_h);
+
+    // 阴影：一层大范围低透明 + 一层贴边，接近 macOS 的浮层投影。
+    let mut shadow = Paint::default();
+    shadow.set_anti_alias(true);
+    shadow.set_color(skia_color(Color::rgba(0, 0, 0, 26)));
+    canvas.draw_round_rect(
+        Rect::from_ltrb(
+            rect.left() + 1.0,
+            rect.top + 4.0,
+            rect.right() + 1.0,
+            rect.bottom + 6.0,
+        ),
+        TOOLTIP_RADIUS + 1.0,
+        TOOLTIP_RADIUS + 1.0,
+        &shadow,
+    );
+    shadow.set_color(skia_color(Color::rgba(0, 0, 0, 14)));
+    canvas.draw_round_rect(
+        Rect::from_ltrb(rect.left(), rect.top + 1.0, rect.right(), rect.bottom + 2.0),
+        TOOLTIP_RADIUS,
+        TOOLTIP_RADIUS,
+        &shadow,
+    );
+
+    let mut bg = Paint::default();
+    bg.set_anti_alias(true);
+    bg.set_color(skia_color(theme.surface_raised));
+    canvas.draw_round_rect(rect, TOOLTIP_RADIUS, TOOLTIP_RADIUS, &bg);
+    // 一圈发丝边：卡片压在白色截图内容上时，没有边就只剩「浮着的字」。
+    bg.set_style(PaintStyle::Stroke);
+    bg.set_stroke_width(1.0);
+    bg.set_color(skia_color(theme.border.with_alpha(150)));
+    canvas.draw_round_rect(rect, TOOLTIP_RADIUS, TOOLTIP_RADIUS, &bg);
+
+    let mut ink = Paint::default();
+    ink.set_anti_alias(true);
+    ink.set_color(skia_color(theme.text_primary));
+    let baseline = rect.top + TOOLTIP_PAD_Y + title_font.metrics().1.ascent.abs();
+    canvas.draw_str(
+        button.label(),
+        (rect.left() + TOOLTIP_PAD_X, baseline),
+        &title_font,
+        &ink,
+    );
+
+    let Some(key) = shortcut else {
+        return;
+    };
+    let mut muted = Paint::default();
+    muted.set_anti_alias(true);
+    muted.set_color(skia_color(theme.text_secondary));
+    let row2_top = rect.top + TOOLTIP_PAD_Y + TOOLTIP_TITLE_H + TOOLTIP_ROW_GAP;
+    let meta_baseline = row2_top + (TOOLTIP_KEY_H + meta_font.metrics().1.ascent.abs()) / 2.0 - 1.0;
+    canvas.draw_str(
+        "快捷键",
+        (rect.left() + TOOLTIP_PAD_X, meta_baseline),
+        &meta_font,
+        &muted,
+    );
+
+    // 键帽：浅底 + 细边，数字/组合键读起来像一颗实体键。
+    let key_rect = Rect::from_xywh(
+        rect.left() + TOOLTIP_PAD_X + meta_w + TOOLTIP_KEY_GAP,
+        row2_top,
+        key_w + TOOLTIP_KEY_PAD_X * 2.0,
+        TOOLTIP_KEY_H,
+    );
+    let mut chip = Paint::default();
+    chip.set_anti_alias(true);
+    chip.set_color(skia_color(theme.surface));
+    canvas.draw_round_rect(key_rect, 4.0, 4.0, &chip);
+    chip.set_style(PaintStyle::Stroke);
+    chip.set_stroke_width(1.0);
+    chip.set_color(skia_color(theme.border));
+    canvas.draw_round_rect(key_rect, 4.0, 4.0, &chip);
+
+    let key_baseline = row2_top + (TOOLTIP_KEY_H + meta_font.metrics().1.ascent.abs()) / 2.0 - 1.0;
+    canvas.draw_str(
+        key,
+        (key_rect.left() + TOOLTIP_KEY_PAD_X, key_baseline),
+        &meta_font,
+        &ink,
+    );
+}
+
+/// 提示卡的落点：优先按钮正上方，顶上放不下就翻到下方，左右夹在视口里。
+pub fn tooltip_rect(button: Rect, w: f32, h: f32, viewport_w: f32, viewport_h: f32) -> Rect {
+    let margin = 8.0;
+    let gap = 10.0;
+    let left = (button.center_x() - w / 2.0).clamp(margin, (viewport_w - margin - w).max(margin));
+    let above = button.top - gap - h;
+    let top = if above >= margin {
+        above
+    } else {
+        (button.bottom + gap).min(viewport_h - margin - h)
+    };
+    Rect::from_xywh(left, top, w, h)
 }
 
 fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
@@ -704,4 +892,56 @@ pub fn compose_export(
         scale: frame.scale,
         rgba: bytes.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn btn(center_x: f32, top: f32) -> Rect {
+        Rect::from_xywh(center_x - 17.0, top, 34.0, 34.0)
+    }
+
+    #[test]
+    fn tooltip_sits_above_the_button_and_centers_on_it() {
+        let tip = tooltip_rect(btn(600.0, 500.0), 120.0, 60.0, 1512.0, 982.0);
+        assert!((tip.center_x() - 600.0).abs() < f32::EPSILON);
+        assert!(tip.bottom < 500.0, "应该整张落在按钮上方");
+        assert!(
+            (500.0 - tip.bottom - 10.0).abs() < f32::EPSILON,
+            "间距 10pt"
+        );
+    }
+
+    #[test]
+    fn tooltip_flips_below_when_the_toolbar_is_near_the_top() {
+        let tip = tooltip_rect(btn(600.0, 40.0), 120.0, 60.0, 1512.0, 982.0);
+        assert!(tip.top > 74.0, "翻到按钮下方");
+        assert!(tip.top <= 982.0 - 8.0 - 60.0);
+    }
+
+    #[test]
+    fn tooltip_stays_inside_the_viewport_at_the_edges() {
+        let left = tooltip_rect(btn(20.0, 500.0), 200.0, 60.0, 640.0, 982.0);
+        assert_eq!(left.left(), 8.0);
+        let right = tooltip_rect(btn(620.0, 500.0), 200.0, 60.0, 640.0, 982.0);
+        assert_eq!(right.right(), 640.0 - 8.0);
+    }
+
+    #[test]
+    fn every_tool_button_names_its_real_shortcut() {
+        let pairs = [
+            (ToolbarButton::Rect, "1"),
+            (ToolbarButton::Ellipse, "4"),
+            (ToolbarButton::Arrow, "2"),
+            (ToolbarButton::Text, "3"),
+            (ToolbarButton::Pen, "5"),
+            (ToolbarButton::Highlight, "6"),
+            (ToolbarButton::Mosaic, "7"),
+        ];
+        for (button, key) in pairs {
+            assert_eq!(button.shortcut(), Some(key), "{:?}", button.label());
+            assert!(button.tool().is_some());
+        }
+    }
 }
