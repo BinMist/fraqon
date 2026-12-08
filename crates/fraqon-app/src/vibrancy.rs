@@ -113,7 +113,7 @@ pub(crate) fn clear_background(window: &Window) {
         let view = &*handle.ns_view.as_ptr().cast::<NSView>();
         if let Some(ns_window) = view.window() {
             ns_window.setOpaque(false);
-            ns_window.setBackgroundColor(None);
+            ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
             // 内容视图的图层也得清底，否则无边框窗会露出 AppKit 默认的窗口底色。
             view.setWantsLayer(true);
             if let Some(layer) = view.layer() {

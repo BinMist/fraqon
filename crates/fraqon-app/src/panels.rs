@@ -503,6 +503,7 @@ impl Panel {
                     )
                 };
                 fraqon_overlay::shelfview::render(bytes, w as usize, h as usize, self.scale as f32, &scene);
+
             }
             Kind::Exclude => {
                 let scene = fraqon_overlay::applist::Scene {
