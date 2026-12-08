@@ -570,30 +570,20 @@ fn draw_mosaic_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color)
     }
 }
 
-/// 箭头图标：用户给的粗箭头，实心填充版（尾部平切、头部三角），
-/// 与工具条其他描边类图标混排时更醒目。
+/// 箭头图标：细长斜杆 + 大三角头（头部后缘带内凹倒钩），尾部平切。
+/// 比例取自用户参考图：杆身约占全长 70%，头宽约为对角线的 40%。
 fn draw_arrow_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
     let left = cx - size / 2.0;
     let top = cy - size / 2.0;
     let p = |x: f32, y: f32| (left + x * size, top + y * size);
     let mut path = PathBuilder::new();
-    path.move_to(p(0.9998, 0.0279));
-    path.line_to(p(0.9008, 0.7855));
-    path.cubic_to(p(0.9001, 0.7909), p(0.8976, 0.7960), p(0.8937, 0.7998));
-    path.cubic_to(p(0.8899, 0.8036), p(0.8850, 0.8061), p(0.8797, 0.8068));
-    path.cubic_to(p(0.8687, 0.8084), p(0.8580, 0.8024), p(0.8536, 0.7922));
-    path.line_to(p(0.7217, 0.4880));
-    path.line_to(p(0.2169, 0.9928));
-    path.cubic_to(p(0.2073, 1.0024), p(0.1916, 1.0024), p(0.1820, 0.9928));
-    path.line_to(p(0.0072, 0.8180));
-    path.cubic_to(p(-0.0024, 0.8084), p(-0.0024, 0.7927), p(0.0072, 0.7831));
-    path.line_to(p(0.5120, 0.2783));
-    path.line_to(p(0.2078, 0.1464));
-    path.cubic_to(p(0.1977, 0.1420), p(0.1917, 0.1313), p(0.1932, 0.1203));
-    path.cubic_to(p(0.1947, 0.1093), p(0.2034, 0.1007), p(0.2145, 0.0992));
-    path.line_to(p(0.9721, 0.0002));
-    path.cubic_to(p(0.9797, -0.0008), p(0.9873, 0.0018), p(0.9928, 0.0072));
-    path.cubic_to(p(0.9982, 0.0127), p(1.0008, 0.0203), p(0.9998, 0.0279));
+    path.move_to(p(0.0000, 0.8700));
+    path.line_to(p(0.6966, 0.1461));
+    path.line_to(p(0.6189, 0.0827));
+    path.line_to(p(1.0000, 0.0000));
+    path.line_to(p(0.7988, 0.4783));
+    path.line_to(p(0.7891, 0.3495));
+    path.line_to(p(0.0591, 1.0000));
     path.close();
     fill(canvas, &mut path, color);
 }
@@ -655,7 +645,7 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
         ToolbarButton::Pen => draw_brush_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Highlight => draw_highlighter_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Mosaic => draw_mosaic_glyph(canvas, cx, cy, 19.0, fg),
-        ToolbarButton::Arrow => draw_arrow_glyph(canvas, cx, cy, 18.0, fg),
+        ToolbarButton::Arrow => draw_arrow_glyph(canvas, cx, cy, 19.5, fg),
         ToolbarButton::Text => {
             paint.set_style(PaintStyle::Fill);
             let font = ui_font(15.0, true);
