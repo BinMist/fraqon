@@ -18,10 +18,12 @@ pub const WINDOW_H: f32 = 556.0;
 
 /// 侧栏宽度。
 const SIDEBAR_W: f32 = 196.0;
-/// 侧栏标题基线。
-const BRAND_BASELINE: f32 = 82.0;
-/// 侧栏第一个标签的顶边。
-const TABS_TOP: f32 = 104.0;
+/// 侧栏标题基线。压在红绿灯下方一点，别离窗口顶太远。
+const BRAND_BASELINE: f32 = 66.0;
+/// 副标题与标题的基线间距。
+const BRAND_SUBTITLE_GAP: f32 = 19.0;
+/// 侧栏第一个标签的顶边。和副标题之间留出呼吸空间，不然「偏好设置」贴着「通用」。
+const TABS_TOP: f32 = 126.0;
 const TAB_H: f32 = 34.0;
 const TAB_GAP: f32 = 2.0;
 /// 内容区左边距（相对窗口）。
@@ -464,7 +466,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         canvas,
         "偏好设置",
         24.0,
-        BRAND_BASELINE + 20.0,
+        BRAND_BASELINE + BRAND_SUBTITLE_GAP,
         11.0,
         false,
         scene.theme.text_secondary,
