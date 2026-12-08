@@ -5,6 +5,7 @@
 pub mod annotate;
 pub mod geometry;
 pub mod magnifier;
+pub mod scroll;
 pub mod selection;
 pub mod snap;
 

@@ -18,7 +18,7 @@ use crate::present::Presenter;
 use fraqon_capture::{Frame, RectInPixels};
 use fraqon_config::{DefaultTool, HotkeyPreset, SaveFormat, Settings, ThemeMode};
 use fraqon_core::annotate::{Annotator, Tool};
-use fraqon_core::geometry::{Logical, Point, Rect, Size};
+use fraqon_core::geometry::{DisplaySpace, Global, Logical, Point, Rect, Size};
 use fraqon_core::magnifier;
 use fraqon_core::selection::{Phase, SelectionMachine};
 use fraqon_core::snap;
@@ -47,6 +47,8 @@ pub(crate) enum MenuAction {
     CapturePreset,
     /// 复用上一次确认的选区。
     CaptureLast,
+    /// 滚动长截图：先框一条，之后自动滚着抓、拼成一张长图。
+    CaptureLong,
     Reveal,
     Preferences,
     Quit,
@@ -69,6 +71,8 @@ pub(crate) enum AppEvent {
     Encoded(Vec<u8>),
     /// 自动化钩子：直接打开某个页签的偏好设置。
     OpenPrefs(PrefsTab),
+    /// 长图拼好了。
+    LongDone(Result<Frame, String>),
 }
 
 pub(crate) fn run() {
@@ -127,6 +131,8 @@ enum CaptureMode {
     Preset,
     /// 抓帧后直接选上次那块（全局坐标存盘，跨会话也能用）。
     LastRegion,
+    /// 框完选区之后不标注，改成自动滚动抓帧拼长图。
+    Long,
 }
 
 struct App {
@@ -578,7 +584,7 @@ impl App {
                     CaptureMode::WindowUnderCursor => self.window_under_cursor(),
                     CaptureMode::Preset => Some(self.preset_rect()),
                     CaptureMode::LastRegion => self.last_region_rect(),
-                    CaptureMode::Area => None,
+                    CaptureMode::Long | CaptureMode::Area => None,
                 };
                 if let Some(rect) = auto {
                     tracing::info!(
@@ -969,6 +975,106 @@ impl App {
         }
     }
 
+    /// 框完选区后切进长截图：覆盖层先收起，后台一边滚一边抓。
+    ///
+    /// 滚动靠合成滚轮事件打给光标所在的应用窗口，所以覆盖层必须先隐藏，
+    /// 否则滚轮全被自己的窗口吃掉。
+    fn start_long(&mut self, rect: Rect<Logical>) {
+        let Some(capture) = self.capture.clone() else {
+            tracing::warn!("长截图需要抓帧后端，先退回普通截图");
+            self.end_capture();
+            return;
+        };
+        let (ox, oy) = self.display_origin;
+        let global = Rect::<Global>::new(
+            rect.origin.x + ox,
+            rect.origin.y + oy,
+            rect.size.width,
+            rect.size.height,
+        );
+        // 抓帧接口要的是「这块屏自己的逻辑坐标」，覆盖层窗口和屏幕同尺寸，
+        // 选区坐标直接就能当 roi 用。
+        let roi = Rect::<DisplaySpace>::new(
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        );
+        if let Some(window) = self.window.as_ref() {
+            window.set_visible(false);
+        }
+        // 滚动事件打在选区中心，指针待在那儿页面才会跟着滚。
+        let at = Point::<Global>::new(
+            global.origin.x + global.size.width / 2.0,
+            global.origin.y + global.size.height / 2.0,
+        );
+        let proxy = self.proxy.clone();
+        let display = self.display_index;
+        let scale = self.scale;
+        tracing::info!(
+            "长截图开工：{:.0}×{:.0} pt，逐帧滚动抓取",
+            rect.size.width,
+            rect.size.height
+        );
+        std::thread::spawn(move || {
+            let result = run_long(capture, display, roi, scale, at);
+            let _ = proxy.send_event(AppEvent::LongDone(result));
+        });
+    }
+
+    /// 长图拼完：出成品、再把整张图缩到屏内钉出来，长图本身不用滚也能看个大概。
+    fn handle_long_done(&mut self, event_loop: &ActiveEventLoop, result: Result<Frame, String>) {
+        match result {
+            Ok(frame) => {
+                tracing::info!(
+                    "长图完成：{:.0}×{:.0} px",
+                    frame.size.width,
+                    frame.size.height
+                );
+                self.end_capture();
+                if self.settings.sound {
+                    crate::output::play_capture_sound();
+                }
+                let preview = frame.clone();
+                self.commit_frame(frame);
+                self.show_long_preview(event_loop, preview);
+            }
+            Err(err) => {
+                tracing::warn!("长截图中断：{err}");
+                self.end_capture();
+            }
+        }
+    }
+
+    /// 长图预览：按屏高 60% 等比缩小后钉在屏幕中间。缩放走 `frame.scale`，
+    /// 贴图窗拿到的是「像素 / 该比例」，窗口尺寸自然跟着变。
+    fn show_long_preview(&mut self, event_loop: &ActiveEventLoop, mut frame: Frame) {
+        let vh = f64::from(self.size.height) / self.scale;
+        let vw = f64::from(self.size.width) / self.scale;
+        let natural = frame.size.height / frame.scale;
+        let target = vh * 0.6;
+        if natural > target {
+            frame.scale *= natural / target;
+        }
+        let w = frame.size.width / frame.scale;
+        let h = frame.size.height / frame.scale;
+        // 缩完只剩一条细窄的竖条就没有预览的意义了，长图已经进了剪贴板和文件。
+        if w < 110.0 {
+            tracing::info!("长图太细长（{w:.0}×{h:.0} pt），跳过钉预览");
+            return;
+        }
+        let origin = Point::new(((vw - w) / 2.0).max(0.0), ((vh - h) / 2.0).max(0.0));
+        let options = self.pin_options();
+        match crate::pins::PinWindow::new(event_loop, frame, origin, options) {
+            Some(pin) => {
+                tracing::info!("长图预览 {w:.0}×{h:.0} pt @ ({:.0}, {:.0})", origin.x, origin.y);
+                self.pins.push(pin);
+                self.pins_hidden = false;
+            }
+            None => tracing::error!("长图预览建窗失败"),
+        }
+    }
+
     /// 「钉住」：把成品钉成一张置顶贴图，覆盖层随即收起。
     ///
     /// 贴图窗位置取剪贴区域的屏幕坐标，所以钉住的图和原来的画面完全重合，
@@ -1188,6 +1294,12 @@ impl App {
             self.end_capture();
             return;
         };
+        self.commit_frame(cropped);
+    }
+
+    /// 把一张成品交出去：复制到剪贴板 + 按偏好落盘，然后收窗口。
+    /// 长图没有经过覆盖层，所以单独抽出来复用这一段。
+    fn commit_frame(&mut self, cropped: Frame) {
 
         if self.settings.copy_after_capture {
             let started = Instant::now();
@@ -1259,6 +1371,10 @@ impl ApplicationHandler<AppEvent> for App {
         if std::env::args().any(|arg| arg == "--capture") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::Area);
+        }
+        if std::env::args().any(|arg| arg == "--capture-long") && self.window.is_none() {
+            self.trigger_at = Some(Instant::now());
+            self.begin_capture(event_loop, CaptureMode::Long);
         }
         if std::env::args().any(|arg| arg == "--capture-last") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
@@ -1358,7 +1474,11 @@ impl ApplicationHandler<AppEvent> for App {
                             self.sync_annotate_view();
                         }
                     } else if let Some(rect) = self.selection.release() {
-                        self.enter_edit(rect);
+                        if self.mode == CaptureMode::Long {
+                            self.start_long(rect);
+                        } else {
+                            self.enter_edit(rect);
+                        }
                     } else {
                         // 单击不拖拽：当作取消，别留一个 0 尺寸选区挂着。
                         self.end_capture();
@@ -1424,7 +1544,11 @@ impl ApplicationHandler<AppEvent> for App {
                     self.schedule_capture(event_loop, CaptureMode::LastRegion);
                 }
             }
+            AppEvent::Menu(MenuAction::CaptureLong) => {
+                self.schedule_capture(event_loop, CaptureMode::Long)
+            }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
+            AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
             AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
@@ -2059,6 +2183,113 @@ fn focus_overlay(window: &Window) {
 /// 光标在全局坐标里的位置（点，主屏左上为原点、y 向下）。
 ///
 /// `NSEvent::mouseLocation` 用的是 AppKit 的**左下**原点，所以要用主屏高度翻一下。
+/// 长截图的抓帧循环：抓一帧 → 拼一段 → 滚一下，直到画面不再变化或接不上。
+///
+/// 全程在后台线程跑，主线程只等最后那一帧。滚动事件用像素单位，
+/// 一次 100 px，配合 250 ms 的间隔，页面滚动动画基本都能落稳。
+const LONG_SCROLL_PX: i32 = 100;
+const LONG_STEP_MS: u64 = 250;
+const LONG_MAX_STEPS: usize = 80;
+const LONG_SETTLE_STEPS: usize = 2;
+
+fn run_long(
+    capture: Arc<fraqon_capture_mac::MacCapture>,
+    display: usize,
+    roi: Rect<fraqon_core::DisplaySpace>,
+    scale: f64,
+    at: Point<fraqon_core::Global>,
+) -> Result<Frame, String> {
+    // 覆盖层刚隐藏，合成器还要一两帧才把它真正撤下来；不等就会把蒙版
+    // 和选区边框抓进第一帧里。
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let mut stitcher: Option<fraqon_core::scroll::Stitcher> = None;
+    let mut idle = 0;
+    for step in 0..LONG_MAX_STEPS {
+        match capture.grab_region_with_timing(display, roi) {
+            Ok((frame, _)) => {
+                let w = frame.size.width as usize;
+                let h = frame.size.height as usize;
+                if std::env::var("FRAQON_LONG_DUMP").is_ok() {
+                    let path = format!("/tmp/f18-frame-{step}.raw");
+                    let _ = std::fs::write(path, frame.rgba.as_ref());
+                }
+                match stitcher.as_mut() {
+                    None => {
+                        let mut fresh =
+                            fraqon_core::scroll::Stitcher::new(w, h, frame.rgba.to_vec());
+                        // 新图先过一遍 push 的尺寸校验，省得后面每帧都信任它。
+                        let _ = fresh.push(w, h, &frame.rgba);
+                        stitcher = Some(fresh);
+                    }
+                    Some(stitch) => match stitch.push(w, h, &frame.rgba) {
+                        fraqon_core::scroll::Merge::Appended(rows) => {
+                            tracing::debug!("拼上 {rows} 行");
+                            idle = 0;
+                        }
+                        fraqon_core::scroll::Merge::Duplicate => {
+                            idle += 1;
+                            if idle >= LONG_SETTLE_STEPS {
+                                tracing::info!("画面 {LONG_SETTLE_STEPS} 帧没动，长截图收工");
+                                break;
+                            }
+                        }
+                        fraqon_core::scroll::Merge::Mismatch => {
+                            tracing::info!("第 {step} 帧接不上（横向漂移或内容变了），收工");
+                            break;
+                        }
+                    },
+                }
+                if let Some(stitch) = stitcher.as_ref()
+                    && stitch.height()
+                        >= fraqon_core::scroll::max_rows(stitch.width())
+                {
+                    tracing::info!("长度到上限了（{} 行），收工", stitch.height());
+                    break;
+                }
+            }
+            Err(err) => {
+                if stitcher.is_none() {
+                    return Err(format!("第一帧就没抓到：{err}"));
+                }
+                tracing::warn!("中途抓帧失败：{err}");
+                break;
+            }
+        }
+        scroll_at(at, -LONG_SCROLL_PX);
+        std::thread::sleep(std::time::Duration::from_millis(LONG_STEP_MS));
+    }
+    let Some(stitch) = stitcher else {
+        return Err("一帧都没抓到".to_owned());
+    };
+    let (w, h, rgba) = stitch.finish();
+    if h <= 1 {
+        return Err("长图高度不足".to_owned());
+    }
+    Ok(Frame {
+        size: Size::new(w as f64, h as f64),
+        scale,
+        rgba: rgba.into(),
+    })
+}
+
+/// 在指定点合成一次滚轮事件。用像素单位，滚动条位置没变的话也能感知到。
+fn scroll_at(at: Point<fraqon_core::Global>, pixels: i32) {
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGScrollEventUnit};
+    let Some(event) = CGEvent::new_scroll_wheel_event2(
+        None,
+        CGScrollEventUnit::Pixel,
+        1,
+        pixels,
+        0,
+        0,
+    ) else {
+        tracing::warn!("合成滚轮事件失败，长截图可能滚不动");
+        return;
+    };
+    CGEvent::set_location(Some(&event), objc2_core_foundation::CGPoint::new(at.x, at.y));
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+}
+
 fn global_cursor_points() -> Option<(f64, f64)> {
     use objc2_app_kit::{NSEvent, NSScreen};
 
