@@ -51,12 +51,17 @@ pub(crate) struct Source {
 /// 把图片字节解成一张不超过 `MAX_THUMB` 的缩略图。
 fn thumbnail(bytes: &[u8]) -> Option<skia_safe::Image> {
     const MAX_THUMB: f32 = 128.0;
+    preview_image(bytes, MAX_THUMB)
+}
+
+/// 按最长边缩到 `max` 像素的预览图。晾衣绳要高清，给的是 2× 卡片尺寸。
+pub(crate) fn preview_image(bytes: &[u8], max: f32) -> Option<skia_safe::Image> {
     let image = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(bytes))?;
     let (w, h) = (image.width() as f32, image.height() as f32);
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let scale = (MAX_THUMB / w).min(MAX_THUMB / h).min(1.0);
+    let scale = (max / w).min(max / h).min(1.0);
     let tw = (w * scale).round().max(1.0);
     let th = (h * scale).round().max(1.0);
     let mut surface = skia_safe::surfaces::raster_n32_premul((tw as i32, th as i32))?;
