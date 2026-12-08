@@ -1153,6 +1153,8 @@ fn place_top_full(window: &winit::window::Window, h: f64) {
         ),
         false,
     );
+    // 晾衣绳整窗透明，窗口阴影只会沿着 1512×216 的框画一圈灰边，关掉。
+    ns_window.setHasShadow(false);
     // 摆好之后再确一次透明：AppKit 在首次布局时会把窗口底色补回来。
     ns_window.setOpaque(false);
     ns_window.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
