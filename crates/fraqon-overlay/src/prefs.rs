@@ -38,7 +38,7 @@ const CONTENT_X: f32 = SIDEBAR_W + 32.0;
 const CONTENT_RIGHT_PAD: f32 = 28.0;
 /// 卡片第一行的顶边。
 const ROWS_TOP: f32 = 128.0;
-const ROW_H: f32 = 48.0;
+const ROW_H: f32 = 44.0;
 const CARD_PAD: f32 = 6.0;
 
 /// 分区页签。
@@ -566,16 +566,16 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
     match (tab, item) {
         (PrefsTab::Annotate, PrefsItem::Tool(_)) => ROW_H,
         // 按钮行留高一点，否则描边贴着卡片边显得挤。
-        (PrefsTab::Annotate, PrefsItem::ResetKeys) => 36.0,
+        (PrefsTab::Annotate, PrefsItem::ResetKeys) => 34.0,
         // 通用页十五条快捷键，38 会顶出页脚，压到 33 刚好装下。
         (PrefsTab::General, PrefsItem::HotkeySlot(_)) => 28.0,
         // 25 pt 时十二行挤在一起、标签几乎贴着分隔线；32 pt 之后每行有呼吸。
         (PrefsTab::Annotate, _) => 32.0,
         // 贴图页八行，按 42 挤一挤刚好落在卡片里；两行只读键帽与按钮再矮一点。
         // 键帽行带一句说明，比普通行再高一点，不然说明会贴到下一行标题。
-        (PrefsTab::Pin, PrefsItem::PinKey(_)) => 50.0,
-        (PrefsTab::Pin, PrefsItem::ResetPin) => 36.0,
-        (PrefsTab::Pin, _) => 44.0,
+        (PrefsTab::Pin, PrefsItem::PinKey(_)) => 46.0,
+        (PrefsTab::Pin, PrefsItem::ResetPin) => 34.0,
+        (PrefsTab::Pin, _) => 42.0,
         // 截图页从 10 行涨到 12 行，48 会顶出页脚，压到 40 正好装下。
         (PrefsTab::Capture, _) => 40.0,
         _ => ROW_H,
@@ -1031,7 +1031,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
             let y = row.row.top();
             let mut paint = Paint::default();
             paint.set_anti_alias(true);
-            paint.set_color(skia_color(scene.theme.border.with_alpha(120)));
+            paint.set_color(skia_color(scene.theme.border.with_alpha(160)));
             canvas.draw_line(
                 (row.row.left() + 16.0, y),
                 (row.row.right() - 16.0, y),
