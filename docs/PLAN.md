@@ -1281,3 +1281,14 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - i18n：新增 15 条中文串补英 / 日 / 韩 / 法 / 德 / 西六语（`tr()` 的 ROWS 表）。
 - 验证：`cargo test -p fraqon-overlay` 46 条全绿；`FRAQON_AUTOPREFS=7` 直开晾衣绳页签截图确认排版与四行控件；手改 `shelf_size=Large` 真机唤出，卡明显变宽、窗口变高、菜单栏依旧完整；复制一张图片后绳自动放下且不再立刻收起。
 - 抓帧排掉自己（`0b9f` 修）：`SCContentFilter` 之前是 `with_excluding_windows(&[])`，而 SCK 的帧是在覆盖层已经铺上屏幕之后才回来的（实测首帧 1.3 s），于是选区那层半透明黑被拍进成品——历史里那些整屏压暗的截图就是这么来的。现在 `MacCapture` 缓存本进程自己的窗口（`SCShareableContent::windows()` 里按 pid 过滤，250 ms 复用一次，窗口指纹进 `CaptureKey`），建 filter 时整批排除。验证：`--capture-preset` 自动抓一块白底区域，改前最亮 176（白被压到 ~140），改后 255、角落 249。
+
+## 45. OCR 全文索引 + 全局搜索（2026-12-09）
+
+- 索引：`crates/fraqon-app/src/search.rs`，数据落 `~/Library/Application Support/Fraqon/search.json`（最多 3000 条，按时间倒序）。每次 OCR 出文字后由后台线程投递 `AppEvent::IndexText`，主线程追加并写盘；翻译结果不入索引，避免中英两份抢命中。
+- 检索：所有词都命中才算（AND），按命中次数 + 时间排序；几百条以内直接线性扫，不引倒排索引。
+- 界面：搜索窗复用剪贴板列表（`clipview`），新增 `Scene.title / clear / empty` 三个可选字段——标题改成「搜索 · 截图里的字」，不画「清空」，空态提示「还没有识别过文字」。窗口 560×520、居中偏上，AppKit 拉宽后再 `request_inner_size` 钉一次。
+- 交互：输入（含中文 IME）实时过滤；回车取第一条、点击某行把整段文字写回剪贴板并关窗；Esc 关闭。
+- 入口：新热键槽 `HotkeySlot::Search`（第 20 槽，默认 ⌥K，可在偏好设置改）＋托盘菜单「全局搜索」；`search` 也进了托盘 CLI 分发。
+- i18n：`SearchTitle / SearchEmpty / TraySearch` 八语言。
+- 验证：`cargo test --release` 全绿（`search.rs` 三条单测：AND 命中、空查询、词频排序）；真机 ⌥K 开出 560×520 搜索窗，三条索引正确列出（OCR · 刚刚 / 1 小时前 / 昨天）。
+- 待补：打字过滤与回车的真机人工确认（合成键盘事件仍进不了窗口，和便签编辑窗同一限制）；索引目前只收 OCR，剪贴板文字与便签要不要一起进索引未定。
