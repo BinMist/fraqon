@@ -630,18 +630,18 @@ impl ShelfSize {
     /// 卡片宽度（逻辑点）。
     pub fn card_width(self) -> f32 {
         match self {
-            ShelfSize::Small => 118.0,
-            ShelfSize::Medium => 150.0,
-            ShelfSize::Large => 186.0,
+            ShelfSize::Small => 148.0,
+            ShelfSize::Medium => 196.0,
+            ShelfSize::Large => 240.0,
         }
     }
 
     /// 整个晾衣绳窗口的高度：卡片越高，绳下面的余地要跟着长。
     pub fn height(self) -> f64 {
         match self {
-            ShelfSize::Small => 232.0,
-            ShelfSize::Medium => 268.0,
-            ShelfSize::Large => 312.0,
+            ShelfSize::Small => 262.0,
+            ShelfSize::Medium => 318.0,
+            ShelfSize::Large => 364.0,
         }
     }
 }

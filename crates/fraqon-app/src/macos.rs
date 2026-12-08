@@ -1906,10 +1906,15 @@ impl App {
             return;
         }
         let shown = usize::from(self.settings.shelf_keep.max(1));
+        // 绳上最多挂几张：按「每张至少 150px 宽 + 44px 间距」算，宁可少挂几张，
+        // 也别把一整排压成细条——那样图会小到看不清。
+        let width = crate::panels::screen_width();
+        let size = self.settings.shelf_size;
+        let capacity = (((width - 52.0) + 44.0) / (150.0_f64 + 44.0)).floor().max(2.0) as usize;
         // 手写便签最靠前（用户自己钉的优先级最高），然后照片，再是最近复制的文字，最后是「＋」。
         let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
-        const MANUAL: usize = 6;
-        for note in self.notes.iter().rev().take(MANUAL) {
+        let manual = 2.min(capacity.saturating_sub(2));
+        for note in self.notes.iter().rev().take(manual) {
             cards.push(crate::panels::ShelfCard::Manual {
                 id: note.id,
                 text: note.text.clone(),
@@ -1917,7 +1922,8 @@ impl App {
             });
         }
         for (index, entry) in self.history.entries.iter().enumerate() {
-            if cards.len() >= shown {
+            // 给「＋」和文字卡留位置，照片最多占满剩下的名额。
+            if cards.len() >= shown.min(capacity.saturating_sub(2)) {
                 break;
             }
             if entry.kind != crate::history::Kind::Image {
@@ -1943,10 +1949,10 @@ impl App {
             });
         }
         // 文字卡最多挂 3 张，别把照片挤没了。
-        const NOTES: usize = 3;
         let mut notes = 0usize;
+        let notes_max = capacity.saturating_sub(cards.len() + 1).min(2);
         for (index, entry) in self.history.entries.iter().enumerate() {
-            if notes >= NOTES {
+            if notes >= notes_max {
                 break;
             }
             if !matches!(entry.kind, crate::history::Kind::Text | crate::history::Kind::Link) {
@@ -1975,8 +1981,7 @@ impl App {
         if cards.len() == 1 {
             tracing::info!("晾衣绳：还没有截图");
         }
-        let width = crate::panels::screen_width();
-        let size = self.settings.shelf_size;
+        tracing::info!("晾衣绳：{} 张卡（容量 {capacity}）", cards.len());
         let Some(panel) =
             crate::panels::Panel::new_shelf(event_loop, cards, width, size.height(), size.card_width())
         else {
