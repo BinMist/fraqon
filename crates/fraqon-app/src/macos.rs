@@ -299,6 +299,7 @@ struct App {
     /// 刚录完、等着开「录屏后处理」窗的文件。放到 `about_to_wait` 再开窗，
     /// 是为了拿到 `ActiveEventLoop`（停录的调用点没有它）。
     pending_edit: Option<std::path::PathBuf>,
+
     /// 剪贴板历史（文字 / 图片，内存里留一份，落盘一份）。
     history: crate::history::History,
     /// 下一次轮询剪贴板的时间。

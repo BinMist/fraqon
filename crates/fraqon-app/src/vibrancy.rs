@@ -114,11 +114,23 @@ pub(crate) fn clear_background(window: &Window) {
         if let Some(ns_window) = view.window() {
             ns_window.setOpaque(false);
             ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
-            // 内容视图的图层也得清底，否则无边框窗会露出 AppKit 默认的窗口底色。
+            // 内容视图连同它的每一层祖先图层都清底：无边框窗的白底是
+            // NSThemeFrame 那一层画出来的，只清 contentView 不够。
             view.setWantsLayer(true);
-            if let Some(layer) = view.layer() {
-                layer.setOpaque(false);
-                layer.setBackgroundColor(Some(&NSColor::clearColor().CGColor()));
+            let clear = NSColor::clearColor().CGColor();
+            let mut layer = view.layer();
+            while let Some(current) = layer {
+                current.setOpaque(false);
+                current.setBackgroundColor(Some(&clear));
+                layer = unsafe { current.superlayer() };
+            }
+            // 边框之外的 NSThemeFrame 是另一个图层树，白底往往画在它上面。
+            if let Some(parent) = view.superview() {
+                parent.setWantsLayer(true);
+                if let Some(layer) = parent.layer() {
+                    layer.setOpaque(false);
+                    layer.setBackgroundColor(Some(&clear));
+                }
             }
             // 无边框透明窗靠 view 自己的图层透出桌面：图层底色不清，
             // AppKit 会拿窗口色当底，看起来就是一整块白。
