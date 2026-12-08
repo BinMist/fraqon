@@ -129,10 +129,6 @@ enum CaptureMode {
     LastRegion,
 }
 
-/// 预设区域截图的尺寸（逻辑点）。
-const PRESET_W: f64 = 400.0;
-const PRESET_H: f64 = 300.0;
-
 struct App {
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
@@ -145,6 +141,8 @@ struct App {
     frame: Option<Frame>,
     proxy: EventLoopProxy<AppEvent>,
     tray: Option<TrayIcon>,
+    /// 托盘里「预设区域 x × y」那条，改了尺寸要同步标题。
+    tray_preset: Option<muda::MenuItem>,
     /// 热键/菜单触发到覆盖层首帧可交互的计时起点。
     trigger_at: Option<Instant>,
     /// 延时装截：到点再开工。`(到点时间, 这次怎么定选区)`。
@@ -208,6 +206,7 @@ impl App {
             frame: None,
             proxy,
             tray: None,
+            tray_preset: None,
             trigger_at: None,
             pending: None,
             mode: CaptureMode::Area,
@@ -320,9 +319,12 @@ impl App {
         }
 
         // 5. 托盘。
-        match crate::tray::build(self.proxy.clone()) {
-            Ok(tray) => {
+        let (pw, ph) = fraqon_config::preset_dims(self.settings.preset_size);
+        let preset = (pw as u16, ph as u16);
+        match crate::tray::build(self.proxy.clone(), preset) {
+            Ok((tray, preset_item)) => {
                 self.tray = Some(tray);
+                self.tray_preset = Some(preset_item);
                 tracing::info!("托盘就绪");
             }
             Err(err) => tracing::error!("托盘创建失败：{err}"),
@@ -468,7 +470,8 @@ impl App {
             Some((cx, cy)) => Point::new(cx - self.display_origin.0, cy - self.display_origin.1),
             None => Point::new(vw / 2.0, vh / 2.0),
         };
-        Rect::centered_at(at, PRESET_W, PRESET_H, bounds)
+        let (w, h) = fraqon_config::preset_dims(self.settings.preset_size);
+        Rect::centered_at(at, w, h, bounds)
     }
 
     /// 挂掉窗口，回到待机。
@@ -1458,6 +1461,7 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.tray = None;
+        self.tray_preset = None;
     }
 }
 
@@ -1779,6 +1783,15 @@ impl App {
                 self.settings.capture_cursor = !self.settings.capture_cursor;
                 // 抓帧端的 `showsCursor` 是在建后端时定死的，改了就得重建。
                 self.capture = None;
+            }
+            I::PresetSize(index) => {
+                if let Some((w, h)) = fraqon_config::PRESET_SIZES.get(index) {
+                    self.settings.preset_size = index as u8;
+                    if let Some(item) = self.tray_preset.as_ref() {
+                        item.set_text(format!("预设区域 {w} × {h}"));
+                    }
+                    tracing::info!("预设区域改为 {w} × {h}");
+                }
             }
             I::Delay(index) => {
                 if let Some(seconds) = fraqon_config::CAPTURE_DELAYS.get(index) {

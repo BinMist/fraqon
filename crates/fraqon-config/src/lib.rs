@@ -177,6 +177,8 @@ pub struct Settings {
     /// 按下截图键后等几秒再抓帧，给用户时间摆出要截的画面。0 = 立即。
     /// 取值只认 `CAPTURE_DELAYS` 里的档位。
     pub capture_delay: u8,
+    /// 预设区域用第几档尺寸，`PRESET_SIZES` 的下标。
+    pub preset_size: u8,
     /// 抓帧完成时播一声系统音效。
     pub sound: bool,
     /// 截图自动落盘。
@@ -224,6 +226,7 @@ impl Default for Settings {
             crosshair: true,
             capture_cursor: false,
             capture_delay: 0,
+            preset_size: 0,
             sound: true,
             auto_save: true,
             save_dir: None,
@@ -303,6 +306,9 @@ impl Settings {
         self.corner_radius = self.corner_radius.min(MAX_CORNER);
         self.pin_corner = self.pin_corner.min(MAX_PIN_CORNER);
         self.pin_alpha = self.pin_alpha.clamp(MIN_PIN_ALPHA, 100);
+        if usize::from(self.preset_size) >= PRESET_SIZES.len() {
+            self.preset_size = 0;
+        }
         if !CAPTURE_DELAYS.contains(&self.capture_delay) {
             self.capture_delay = 0;
         }
@@ -332,7 +338,15 @@ impl Settings {
 /// 延时装截的可选档位（秒）。0 = 不延时。
 pub const CAPTURE_DELAYS: [u8; 4] = [0, 3, 5, 10];
 
+/// 「预设区域」的四档尺寸，统一 4:3，一眼能估出能装下什么内容。
+pub const PRESET_SIZES: [(u16, u16); 4] = [(400, 300), (480, 360), (600, 450), (800, 600)];
+
 /// 档位 → 界面文案。
+pub fn preset_dims(size: u8) -> (f64, f64) {
+    let (w, h) = PRESET_SIZES[usize::from(size).min(PRESET_SIZES.len() - 1)];
+    (f64::from(w), f64::from(h))
+}
+
 pub fn capture_delay_label(seconds: u8) -> String {
     if seconds == 0 {
         "关闭".to_owned()

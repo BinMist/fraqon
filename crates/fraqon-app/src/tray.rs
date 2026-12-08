@@ -10,13 +10,16 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::AppEvent;
 
+/// 返回托盘图标和「预设区域」那条菜单：改了尺寸要回写标题，得留个句柄。
 pub(crate) fn build(
     proxy: winit::event_loop::EventLoopProxy<AppEvent>,
-) -> Result<TrayIcon, String> {
+    preset: (u16, u16),
+) -> Result<(TrayIcon, MenuItem), String> {
     let menu = Menu::new();
     let capture = MenuItem::with_id("capture", "截图  F1", true, None);
     let window = MenuItem::with_id("window", "截取光标下的窗口", true, None);
-    let preset = MenuItem::with_id("preset", "预设区域 400 × 300", true, None);
+    let (pw, ph) = preset;
+    let preset = MenuItem::with_id("preset", format!("预设区域 {pw} × {ph}"), true, None);
     let last = MenuItem::with_id("last", "重复上次区域", true, None);
     let reveal = MenuItem::with_id("reveal", "打开截图文件夹", true, None);
     let prefs = MenuItem::with_id("prefs", "偏好设置…  ⌘,", true, None);
@@ -52,13 +55,14 @@ pub(crate) fn build(
         }
     })));
 
-    TrayIconBuilder::new()
+    let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("Fraqon · 按 F1 截图")
         // 模板图：由系统按菜单栏明暗自动反色，不用准备两套图。
         .with_icon_templated(glyph_icon()?)
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok((icon, preset))
 }
 
 /// 菜单栏图标直接用品牌单色 logo（07 号变体，纯黑 + alpha 的模板图）。

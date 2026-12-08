@@ -116,6 +116,8 @@ pub enum PrefsItem {
     CaptureCursor,
     /// 延时装截：参数是 `fraqon_config::CAPTURE_DELAYS` 的下标。
     Delay(usize),
+    /// 预设区域尺寸：参数是 `fraqon_config::PRESET_SIZES` 的下标。
+    PresetSize(usize),
     Sound,
     Shadow,
     ShadowSize,
@@ -251,6 +253,12 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::Delay(0),
                 label: "延时截图",
                 hint: Some("按 F1 后等几秒再抓帧，方便展开菜单"),
+                kind: Segment { count: 4 },
+            },
+            RowSpec {
+                item: PrefsItem::PresetSize(0),
+                label: "预设区域尺寸",
+                hint: Some("托盘「预设区域」用这块，统一 4:3"),
                 kind: Segment { count: 4 },
             },
             RowSpec {
@@ -633,6 +641,7 @@ fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
         PrefsItem::Tool(_) => PrefsItem::Tool(index),
         PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
         PrefsItem::Delay(_) => PrefsItem::Delay(index),
+        PrefsItem::PresetSize(_) => PrefsItem::PresetSize(index),
         other => other,
     }
 }
@@ -1053,6 +1062,7 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
                 .iter()
                 .position(|d| *d == settings.capture_delay),
         ),
+        PrefsItem::PresetSize(_) => pick(Some(usize::from(settings.preset_size))),
         _ => 0,
     }
 }
@@ -1079,6 +1089,9 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
                     _ => "10 秒",
                 }
             })
+            .collect(),
+        PrefsItem::PresetSize(_) => ["400×300", "480×360", "600×450", "800×600"]
+            .into_iter()
             .collect(),
         _ => Vec::new(),
     }
