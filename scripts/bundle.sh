@@ -14,6 +14,7 @@ cargo build --release -p fraqon-app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp packaging/Info.plist "$APP/Contents/Info.plist"
+cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp target/release/fraqon-app "$APP/Contents/MacOS/fraqon-app"
 
 # 临时签名：本地开发够用，正式发布换 Developer ID + 公证。

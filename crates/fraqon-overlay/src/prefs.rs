@@ -14,7 +14,10 @@ use fraqon_config::{
     ShadowColor, ThemeMode,
 };
 use fraqon_ui::{Color, Radius, Theme};
-use skia_safe::{AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, RRect, Rect};
+use skia_safe::{
+    AlphaType, Canvas, ColorType, Image, ImageInfo, Paint, PaintStyle, RRect, Rect,
+    SamplingOptions,
+};
 
 /// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
 pub const WINDOW_W: f32 = 800.0;
@@ -25,7 +28,7 @@ const SIDEBAR_W: f32 = 196.0;
 /// 侧栏标题基线。压在红绿灯下方一点，别离窗口顶太远。
 const BRAND_BASELINE: f32 = 66.0;
 /// 副标题与标题的基线间距。
-const BRAND_SUBTITLE_GAP: f32 = 19.0;
+const BRAND_SUBTITLE_GAP: f32 = 24.0;
 /// 侧栏第一个标签的顶边。和副标题之间留出呼吸空间，不然「偏好设置」贴着「通用」。
 const TABS_TOP: f32 = 126.0;
 const TAB_H: f32 = 34.0;
@@ -732,16 +735,8 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         0.0,
     );
 
-    // 2. 应用名与页签
-    text(
-        canvas,
-        "Fraqon",
-        24.0,
-        BRAND_BASELINE,
-        16.0,
-        true,
-        scene.theme.text_primary,
-    );
+    // 2. 品牌 logo 与页签。深色主题换反白版，青色 Q 两个版本都保留。
+    draw_brand_logo(canvas, scene.theme);
     text(
         canvas,
         "偏好设置",
@@ -1193,6 +1188,35 @@ fn hairline_rect(canvas: &Canvas, rect: Rect, color: Color, radius: f32) {
 
 
 /// 键帽里显示的字。动作类的组合键固定，工具类的读偏好里的键位表。
+/// 侧栏顶部的品牌 logo（横向彩色版，透明底，28 pt 高）。
+///
+/// 图片只在第一次绘制时解码，之后复用；两个主题各缓存一份。
+fn draw_brand_logo(canvas: &Canvas, theme: Theme) {
+    use std::sync::OnceLock;
+    static LIGHT: OnceLock<Option<Image>> = OnceLock::new();
+    static DARK: OnceLock<Option<Image>> = OnceLock::new();
+    let decode = |bytes: &'static [u8]| Image::from_encoded(skia_safe::Data::new_copy(bytes));
+    // 深色主题的判据就看背景亮度：背景暗 → 用反白版。
+    let image = if theme.background.r < 128 {
+        DARK.get_or_init(|| decode(include_bytes!("../../../assets/logo-horizontal-dark.png")))
+    } else {
+        LIGHT.get_or_init(|| decode(include_bytes!("../../../assets/logo-horizontal-light.png")))
+    };
+    let Some(image) = image else {
+        return;
+    };
+    let height = 28.0_f32;
+    let width = height * image.width() as f32 / image.height() as f32;
+    let dst = Rect::from_xywh(24.0, BRAND_BASELINE - 24.0, width, height);
+    canvas.draw_image_rect_with_sampling_options(
+        image,
+        None,
+        dst,
+        SamplingOptions::default(),
+        &Paint::default(),
+    );
+}
+
 /// 贴图页只读键帽的文案，与 `fraqon-app` 实际注册的热键同源（写死 ⌥S / ⌥H）。
 // ⌥ 在苹方里没有字形，M12 已经踩过这个坑（Skia 会画出空白），这里直接写 Option。
 const PIN_KEYS: [&str; 2] = ["Option S", "Option H"];

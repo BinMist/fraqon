@@ -796,3 +796,28 @@ enum Step {
 - 「学习贴图」按钮（跳帮助页）没做：没有帮助页可跳。
 - 默认圆角/透明度只影响**新建**贴图，已经在屏上的不回溯——和「固定在单个桌面上（创建时有效）」同一口径。
 - ⌥S 只认图片（PNG/TIFF）：参考产品还支持「富文本贴图」，那要先有渲染富文本的画布，不在这一轮。
+
+## 21. 品牌 logo 落地：应用图标、菜单栏图标与侧栏标识（✅ 2026-12-08）
+
+`docs/Fraqon-Logo-variants/` 里定稿的 14 个变体按用途发下去，不再自己画图形。
+
+**用哪几个**
+
+| 位置 | 用的变体 | 处理 |
+|---|---|---|
+| `Fraqon.app` 图标 | `06-icon-color-transparent` | 白底圆角方（radius = 1024 × 22.37%）+ 图标居中占 66% 宽，导出 1024² 再切 .iconset → `packaging/AppIcon.icns` |
+| 菜单栏托盘 | `07-icon-monochrome-transparent` | 裁到内容边界、缩到 44 px 高（22 pt @2x）、统一涂纯黑保留 alpha，作模板图由系统自动反色 |
+| 设置窗侧栏 | `10-horizontal-color-transparent`（浅色）/ 同源反白（深色） | 裁边、28 pt 高，首次绘制时解码并缓存；深色版把深蓝换成白色，青色 Q 保留 |
+
+**实现要点**
+
+- `scripts/bundle.sh` 多拷一份 `packaging/AppIcon.icns` 到 `Contents/Resources`，`packaging/Info.plist` 加 `CFBundleIconFile=AppIcon`。此前 bundle 里没有任何图标，Dock / Finder / 关于面板都是默认空白。
+- `tray.rs` 删掉手绘「四角取景框」的 Skia 代码，改成 `include_bytes!("../../../assets/tray-template.png")` → `Image::from_encoded` → `read_pixels` → `Icon::from_rgba`，模板图由系统按菜单栏明暗自适应。
+- 侧栏原来写死的 `"Fraqon"` 文本换成 `draw_brand_logo`：`OnceLock<Option<Image>>` 两个静态各缓存一份，按 `theme.background.r < 128` 选深浅；`BRAND_SUBTITLE_GAP` 19 → 24，logo 底边与「偏好设置」之间留出呼吸。
+- 中间产物留在仓库：`assets/`（`tray-template.png`、`logo-horizontal-light.png`、`logo-horizontal-dark.png`、`AppIcon-1024.png`）可重新生成，`packaging/AppIcon.icns` 是打包输入。
+
+**验证**
+
+- `sips` 确认 `AppIcon.icns` 六个尺寸齐全；`NSWorkspace.iconForFile_` 导出 256² 预览，白底圆角 + F/Q 图标渲染正常。
+- 真机菜单栏截图：模板图在深色菜单栏里显示为白色 F+Q，尺寸与其它菜单栏图标齐平。
+- `prefs_probe` 明暗两张确认侧栏 logo：浅色为深蓝+青，深色为白+青。
