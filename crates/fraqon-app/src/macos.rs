@@ -450,6 +450,7 @@ impl App {
                     16 => AppEvent::Menu(MenuAction::PinLib),
                     17 => AppEvent::Menu(MenuAction::Clipboard),
                     18 => AppEvent::Menu(MenuAction::Shelf),
+                    19 => AppEvent::NewNote,
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
@@ -1898,18 +1899,12 @@ impl App {
         tracing::info!("贴图库：{} 张贴图", self.pins.len());
     }
 
-    /// 晾衣绳：把最近几张截图挂到屏幕顶端那一条上。
-    fn shelf(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(panel) = self.panel.as_ref() {
-            panel.window.focus_window();
-            panel.redraw();
-            return;
-        }
+    /// 按当前历史 / 手写便签拼出绳上的全部卡片（按容量截断，绳尾永远是「＋」）。
+    fn build_shelf_cards(&self) -> Vec<crate::panels::ShelfCard> {
         let shown = usize::from(self.settings.shelf_keep.max(1));
         // 绳上最多挂几张：按「每张至少 150px 宽 + 44px 间距」算，宁可少挂几张，
         // 也别把一整排压成细条——那样图会小到看不清。
         let width = crate::panels::screen_width();
-        let size = self.settings.shelf_size;
         let capacity = (((width - 52.0) + 44.0) / (150.0_f64 + 44.0)).floor().max(2.0) as usize;
         // 手写便签最靠前（用户自己钉的优先级最高），然后照片，再是最近复制的文字，最后是「＋」。
         let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
@@ -1977,11 +1972,20 @@ impl App {
             notes += 1;
         }
         // 绳尾永远留一个「＋」，点了就能新建便签。
-        cards.push(crate::panels::ShelfCard::Add);
-        if cards.len() == 1 {
-            tracing::info!("晾衣绳：还没有截图");
+        return cards;
+    }
+
+    /// 晾衣绳：把最近几张截图挂到屏幕顶端那一条上。
+    fn shelf(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(panel) = self.panel.as_ref() {
+            panel.window.focus_window();
+            panel.redraw();
+            return;
         }
-        tracing::info!("晾衣绳：{} 张卡（容量 {capacity}）", cards.len());
+        let cards = self.build_shelf_cards();
+        let width = crate::panels::screen_width();
+        let size = self.settings.shelf_size;
+        tracing::info!("晾衣绳：{} 张卡", cards.len());
         let Some(panel) =
             crate::panels::Panel::new_shelf(event_loop, cards, width, size.height(), size.card_width())
         else {
@@ -2875,6 +2879,14 @@ impl ApplicationHandler<AppEvent> for App {
             if let Some(index) = self.history.poll(&self.settings) {
                 tracing::info!("剪贴板记下一条（共 {} 条）", self.history.entries.len());
                 self.refresh_clip_panel();
+                // 绳正挂着：新内容接上来，旧的第一张往下掉。
+                if self.panel.as_ref().is_some_and(|panel| panel.is_shelf()) {
+                    let cards = self.build_shelf_cards();
+                    tracing::info!("绳满员：挤掉第一张，新卡 {} 张", cards.len());
+                    if let Some(panel) = self.panel.as_mut() {
+                        panel.shelf_push(cards);
+                    }
+                }
                 // 「有新内容挂上时」：新来的是图片就把绳放下来，别的类型不理。
                 let fresh_image = self
                     .history

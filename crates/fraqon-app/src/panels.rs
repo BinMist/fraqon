@@ -161,6 +161,8 @@ pub(crate) struct Panel {
     note_text: String,
     /// 正在改哪张便签（`None` 表示新建）。
     note_editing: Option<u64>,
+    /// 绳上第一张被挤掉的那次下落动画的起点。
+    shelf_drop: Option<std::time::Instant>,
 
     hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
@@ -437,6 +439,7 @@ impl Panel {
             shelf_cards: Vec::new(),
             note_text: String::new(),
             note_editing: None,
+            shelf_drop: None,
             shelf_meta: Vec::new(),
             hover_record: None,
             opened: std::time::Instant::now(),
@@ -573,6 +576,10 @@ impl Panel {
         }
         self.presenter.sync(size.width, size.height, scale);
         let (w, h) = (self.size.width.max(1), self.size.height.max(1));
+        if self.shelf_drop.is_some() {
+            // 下落动画期间自己续帧，不用等外部事件。
+            self.window.request_redraw();
+        }
         match &self.kind {
             Kind::Library => {
                 let items: Vec<pinlib::Item> = self
@@ -637,6 +644,14 @@ impl Panel {
                 self.scroll = self.scroll.min(max);
             }
             Kind::Shelf => {
+                if self.shelf_drop.is_some_and(|at| at.elapsed().as_secs_f32() >= 0.9) {
+                    // 掉完了就把它从绳上摘掉。
+                    self.remove_shelf(0);
+                    self.shelf_drop = None;
+                }
+                let drop = self.shelf_drop.map(|at| {
+                    (at.elapsed().as_secs_f32() / 0.9).min(1.0)
+                });
                 let items: Vec<fraqon_overlay::shelfview::Item> = self
                     .shelf_cards
                     .iter()
@@ -683,6 +698,7 @@ impl Panel {
                         .shelf_in
                         .then(|| self.opened.elapsed().as_secs_f32()),
                     card: self.shelf_card,
+                    drop,
                 };
                 let buffer = self.presenter.buffer_mut();
                 // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
@@ -909,6 +925,33 @@ impl Panel {
 
     /// 晾衣绳要整窗透明，不能铺毛玻璃底。
     /// 从绳上摘掉一张：图、标签、原始字节三份对齐着删，然后重排。
+    /// 满员后来了新内容：旧的第一张留在原位往下掉，新卡接在后面。
+    pub(crate) fn shelf_push(&mut self, cards: Vec<ShelfCard>) {
+        if !self.is_shelf() {
+            return;
+        }
+        let old = std::mem::take(&mut self.shelf_cards);
+        let mut next: Vec<ShelfCard> = Vec::with_capacity(cards.len() + 1);
+        if let Some(first) = old.into_iter().next() {
+            next.push(first);
+            self.shelf_drop = Some(std::time::Instant::now());
+        }
+        next.extend(cards);
+        self.shelf_cards = next;
+        self.shelf_meta = self
+            .shelf_cards
+            .iter()
+            .map(|card| match card {
+                ShelfCard::Photo { index, bytes, png, .. } => (*index, bytes.clone(), *png),
+                ShelfCard::Note { index, .. } => (*index, Vec::new(), false),
+                ShelfCard::Manual { .. } | ShelfCard::Add => (0, Vec::new(), false),
+            })
+            .collect();
+        self.hover = None;
+        self.selected = None;
+        self.window.request_redraw();
+    }
+
     /// 绳上现在挂着哪些卡（macos 用来按 id 找便签、定位叉号对应的那张）。
     pub(crate) fn shelf_cards(&self) -> &[ShelfCard] {
         &self.shelf_cards
@@ -1171,7 +1214,6 @@ impl Panel {
     fn key(&mut self, key: &Key) -> Action {
         // 便签编辑窗：自己吃键盘，别让 Ctrl+C、Backspace 落到别处。
         if self.is_note_edit() {
-            tracing::info!("便签编辑窗收到按键：{key:?}");
             match key {
                 Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
                 Key::Named(winit::keyboard::NamedKey::Enter) => return Action::SaveNote,
@@ -1648,7 +1690,6 @@ fn focus(window: &Window) {
         // 编辑便签这种要打字的窗得临时转成 regular 才能收到按键，关窗时再退回去。
         #[allow(deprecated)]
         app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
-        tracing::info!("focus(): 抢前台（policy 已改）");
         let running = objc2_app_kit::NSRunningApplication::currentApplication();
         #[allow(deprecated)]
         running.activateWithOptions(

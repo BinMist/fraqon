@@ -45,6 +45,8 @@ pub struct Scene<'a> {
     pub hint: &'a str,
     /// 悬停时为 `Some(秒数)`：绳子按这个相位轻轻摆动，像有风。
     pub wind: Option<f32>,
+    /// 第一张被挤掉时的下落进度 0.0→1.0；`None` 表示正在稳定挂着的状态。
+    pub drop: Option<f32>,
     /// 卡片宽度（逻辑点），跟着偏好里的「小 / 中 / 大」走。
     pub card: f32,
 }
@@ -264,12 +266,25 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         canvas.save();
         // 悬停只改投影和叉号，不动位置：照片永远沿着绳左右慢慢摇，不会上下跳。
         let (dx, dangle) = sway(card.index);
+        // 被挤掉的第一张：绕夹子往下翻，边掉边淡出。
+        let drop = if card.index == 0 {
+            scene.drop.map(|t| t.clamp(0.0, 1.0))
+        } else {
+            None
+        };
+        if let Some(t) = drop {
+            // 整张卡一起淡出：后面的绘制全落在这一层里。
+            canvas.save_layer_alpha(None, ((1.0 - t) * 255.0) as u32);
+        }
         // 卡片跟着绳的横漂一起上下微调，夹子才不会脱绳。
         let dy = rope_y(lw, card.center.0 + drift) - rope_y(lw, card.center.0);
         let pivot_y = -ch / 2.0 - 10.0;
+        if let Some(t) = drop {
+            canvas.translate((0.0, t * t * 260.0));
+        }
         canvas.translate((card.center.0 + dx, card.center.1 + dy + pivot_y));
         // 绕夹子摆动：上端钉住，照片像钟摆一样在下面左右摇。
-        canvas.rotate(card.angle + dangle, None);
+        canvas.rotate(card.angle + dangle + drop.map_or(0.0, |t| t * 24.0), None);
         canvas.translate((0.0, -pivot_y));
         let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
 
@@ -324,7 +339,10 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                     skia_safe::SamplingOptions::from(skia_safe::CubicResampler::mitchell()),
                     &Paint::default(),
                 );
-                canvas.restore();
+                if drop.is_some() {
+            canvas.restore();
+        }
+        canvas.restore();
             }
 
             // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。

@@ -362,10 +362,12 @@ pub enum HotkeySlot {
     Clipboard,
     /// 晾衣绳：顶部滑下的最近截图条。
     Shelf,
+    /// 手写便签：⌥N 直接开一张空便签写。
+    NewNote,
 }
 
 impl HotkeySlot {
-    pub const ALL: [HotkeySlot; 18] = [
+    pub const ALL: [HotkeySlot; 19] = [
         HotkeySlot::Area,
         HotkeySlot::Window,
         HotkeySlot::Preset,
@@ -384,6 +386,7 @@ impl HotkeySlot {
         HotkeySlot::PinLib,
         HotkeySlot::Clipboard,
         HotkeySlot::Shelf,
+        HotkeySlot::NewNote,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -406,6 +409,7 @@ impl HotkeySlot {
             HotkeySlot::PinLib => "打开贴图库",
             HotkeySlot::Clipboard => "剪贴板历史",
             HotkeySlot::Shelf => "晾衣绳（最近截图）",
+            HotkeySlot::NewNote => "新建便签",
         }
     }
 
@@ -438,6 +442,7 @@ impl HotkeySlot {
             HotkeySlot::PinLib => 16,
             HotkeySlot::Clipboard => 17,
             HotkeySlot::Shelf => 18,
+            HotkeySlot::NewNote => 19,
         }
     }
 
@@ -461,6 +466,7 @@ impl HotkeySlot {
             HotkeySlot::PinLib => &keys.pin_lib,
             HotkeySlot::Clipboard => &keys.clipboard,
             HotkeySlot::Shelf => &keys.shelf,
+            HotkeySlot::NewNote => &keys.new_note,
         }
     }
 
@@ -484,6 +490,7 @@ impl HotkeySlot {
             HotkeySlot::PinLib => keys.pin_lib = combo,
             HotkeySlot::Clipboard => keys.clipboard = combo,
             HotkeySlot::Shelf => keys.shelf = combo,
+            HotkeySlot::NewNote => keys.new_note = combo,
         }
     }
 }
@@ -510,6 +517,7 @@ pub struct Hotkeys {
     pub pin_lib: KeyCombo,
     pub clipboard: KeyCombo,
     pub shelf: KeyCombo,
+    pub new_note: KeyCombo,
 }
 
 impl Hotkeys {
@@ -561,6 +569,7 @@ impl Default for Hotkeys {
             pin_lib: KeyCombo::new("Alt+F"),
             clipboard: KeyCombo::new("Alt+Shift+V"),
             shelf: KeyCombo::new("Alt+A"),
+            new_note: KeyCombo::new("Alt+N"),
         }
     }
 }

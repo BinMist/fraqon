@@ -388,6 +388,7 @@ mod tests {
     fn out_of_range_display_is_rejected() {
         let capture = MacCapture {
             displays: Vec::new(),
+            own: Mutex::new((None, Vec::new(), 0)),
             shows_cursor: false,
             cache: Mutex::new(HashMap::new()),
         };

@@ -51,7 +51,10 @@ fn main() {
                 .iter()
                 .enumerate()
                 .map(|(i, image)| Item {
-                    image,
+                    image: Some(image),
+                    text: "",
+                    link: false,
+                    add: false,
                     label: format!("{} 分钟前 · {} KB", 4 + i, 154 + i * 21),
                 })
                 .collect();
@@ -67,7 +70,8 @@ fn main() {
                 } else {
                     None
                 },
-                    hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look",
+                drop: None,
+                hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look",
             };
             shelfview::render(&mut buf, w, h, scale, &scene);
             let name = format!(
@@ -80,7 +84,7 @@ fn main() {
     }
     // 空状态
     let mut buf = vec![0u8; w * h * 4];
-    let scene = Scene { items: &[], hover: None, theme: Theme::DARK, scale, card: 150.0, wind: None, hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look" };
+    let scene = Scene { items: &[], hover: None, theme: Theme::DARK, scale, card: 150.0, wind: None, drop: None, hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look" };
     shelfview::render(&mut buf, w, h, scale, &scene);
     save("empty", &buf, w, h);
 }
