@@ -1081,6 +1081,8 @@ M11 里没做的「截图模式整组」拆开做，这一轮先落两个最常�
 - 过滤掉本进程的窗口（贴图、托盘面板），否则它们会糊进画面。
 - `AVAssetWriter` + `AVAssetWriterInput` 直出：H.264 视频（码率按像素面积估，2–40 Mbps）+ AAC 48 kHz 双声道音频；`mov` / `mp4` 按扩展名选 `AVFileType`。
 - 会话从第一条视频的 PTS 起算，早于它的音频丢弃；停止后 `markAsFinished` + `endSession` + `finishWriting` 再退出。
+- 像素比例不能读 `SCDisplay.width` / `CGDisplayPixelsWide`（缩放分辨率下给的是逻辑点，实测录成 1×）：改读 `CGDisplayCopyDisplayMode().pixelWidth`，主屏 3024×1964，选区按同比例放大。
+- 视频不走 `videoInput.append(sampleBuffer)`：SCK 的 sample 带额外附件 / 时序，同一分辨率换个选区就 `-16122` 写入失败；改用 `AVAssetWriterInputPixelBufferAdaptor`（必须在 `startWriting` 之前创建）append `CVPixelBuffer`，全屏与任意选区都稳。
 - **停止方式用哨兵文件**：上层写 `<out>.stop`，helper 轮询到就收尾。原因：helper 作为子进程启动时 SIGINT 处置不稳定（本机实测信号源收不到），文件轮询最可靠。
 - 退出码：0 正常、2 没权限、3 参数错、4 写入失败。
 

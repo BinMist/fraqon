@@ -64,6 +64,7 @@ func intersectionArea(_ a: CGRect, _ b: CGRect) -> CGFloat {
 final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     let writer: AVAssetWriter
     let videoInput: AVAssetWriterInput
+    let adaptor: AVAssetWriterInputPixelBufferAdaptor
     let audioInput: AVAssetWriterInput?
     var started = false
     var sessionStart = CMTime.zero
@@ -73,10 +74,11 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     let lock = NSLock()
     var finished = false
 
-    init(writer: AVAssetWriter, video: AVAssetWriterInput, audio: AVAssetWriterInput?) {
+    init(writer: AVAssetWriter, video: AVAssetWriterInput, audio: AVAssetWriterInput?, adaptor: AVAssetWriterInputPixelBufferAdaptor) {
         self.writer = writer
         self.videoInput = video
         self.audioInput = audio
+        self.adaptor = adaptor
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -95,14 +97,23 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         if type == .screen {
             if firstVideo == false {
                 firstVideo = true
-                FileHandle.standardError.write("第一帧视频\n".data(using: .utf8)!)
+                var bw = 0, bh = 0
+                if let px = CMSampleBufferGetImageBuffer(buffer) {
+                    bw = CVPixelBufferGetWidth(px); bh = CVPixelBufferGetHeight(px)
+                }
+                FileHandle.standardError.write("第一帧视频 \(bw)x\(bh)\n".data(using: .utf8)!)
             }
             guard videoInput.isReadyForMoreMediaData else {
-                FileHandle.standardError.write("视频输入未就绪\n".data(using: .utf8)!)
                 return
             }
-            if !videoInput.append(buffer) {
-                FileHandle.standardError.write("视频写入失败\n".data(using: .utf8)!)
+            // 走 adaptor：SCK 的 sample 上偶尔带附件 / 非标准时序，直接 append 会被拒
+            // （实测同一分辨率换个选区就 -16122），转成纯 CVPixelBuffer 最稳。
+            if let px = CMSampleBufferGetImageBuffer(buffer) {
+                if !adaptor.append(px, withPresentationTime: pts) {
+                    FileHandle.standardError.write("视频写入失败\n".data(using: .utf8)!)
+                }
+            } else {
+                FileHandle.standardError.write("视频帧没有像素缓冲\n".data(using: .utf8)!)
             }
             lastPts = CMTimeMaximum(lastPts, pts)
         } else if type == .audio, let input = audioInput {
@@ -185,8 +196,13 @@ func record(_ opts: Options) async -> (Recorder, SCStream) {
         width: max(1, start.width),
         height: max(1, start.height)
     )
-    // 物理像素 / 逻辑点：主屏 2×，别写成固定 2。
-    let pixelScale = CGFloat(display.width) / display.frame.width
+    // 物理像素 / 逻辑点：`SCDisplay.width` 是逻辑点，真实像素要问 CGDisplay，
+    // 不然 Retina 屏会按 1× 录，画面糊一半。
+    // `SCDisplay.width` / `CGDisplayPixelsWide` 在「缩放分辨率」模式下给的都是逻辑点，
+    // 真实背板像素要读 CGDisplayMode 的 pixelWidth，否则 Retina 会按 1× 录。
+    let mode = CGDisplayCopyDisplayMode(display.displayID)
+    let pixelWide = CGFloat(mode?.pixelWidth ?? Int(display.frame.width))
+    let pixelScale = pixelWide / max(1, display.frame.width)
     let pixelW = max(2, Int(local.width * pixelScale) / 2 * 2)
     let pixelH = max(2, Int(local.height * pixelScale) / 2 * 2)
 
@@ -244,6 +260,16 @@ func record(_ opts: Options) async -> (Recorder, SCStream) {
     guard writer.canAdd(videoInput) else { die("写入器不接受视频轨", 4) }
     writer.add(videoInput)
 
+    // adaptor 必须在 startWriting 之前建，写起来之后再建会抛异常。
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+        assetWriterInput: videoInput,
+        sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: pixelW,
+            kCVPixelBufferHeightKey as String: pixelH,
+        ]
+    )
+
     var audioInput: AVAssetWriterInput? = nil
     if opts.systemAudio || opts.mic {
         let settings: [String: Any] = [
@@ -263,7 +289,7 @@ func record(_ opts: Options) async -> (Recorder, SCStream) {
         die("startWriting 失败：\(String(describing: writer.error))", 4)
     }
 
-    let recorder = Recorder(writer: writer, video: videoInput, audio: audioInput)
+    let recorder = Recorder(writer: writer, video: videoInput, audio: audioInput, adaptor: adaptor)
     let stream = SCStream(filter: filter, configuration: config, delegate: recorder)
     do {
         try stream.addStreamOutput(recorder, type: .screen,
@@ -282,7 +308,8 @@ func record(_ opts: Options) async -> (Recorder, SCStream) {
     }
 
     FileHandle.standardError.write(
-        "RECORDING \(url.path) \(pixelW)x\(pixelH)\n".data(using: .utf8)!
+        "RECORDING \(url.path) \(pixelW)x\(pixelH) scale=\(pixelScale) src=\(local.width)x\(local.height)\n"
+            .data(using: .utf8)!
     )
     return (recorder, stream)
 }
