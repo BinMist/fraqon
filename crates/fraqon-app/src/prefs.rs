@@ -1,0 +1,315 @@
+//! 偏好设置窗口：原生标题栏 + 全尺寸自绘内容。
+//!
+//! 为什么用「原生窗口 + 自绘内容」而不是把标题栏也画出来：红绿灯、圆角、
+//! 阴影、窗口拖动、全屏按钮都是系统和用户肌肉记忆的一部分，自绘这些只有
+//! 坏处。窗口内容交给 Skia（和覆盖层同一套呈现路径，见 ADR 0002），保证
+//! 明暗两套主题、像素级布局都在自己的控制里。
+//!
+//! 窗口固定尺寸、不可缩放：布局不随尺寸变化，省掉一整套响应式规则。
+
+#![cfg(target_os = "macos")]
+
+use std::sync::Arc;
+
+use fraqon_config::Settings;
+use fraqon_overlay::prefs::{self, PrefsItem, PrefsScene, PrefsTab};
+use fraqon_ui::Theme;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{Window, WindowLevel};
+
+use crate::present::Presenter;
+
+pub(crate) struct PrefsWindow {
+    pub(crate) window: Arc<Window>,
+    presenter: Presenter,
+    pub(crate) tab: PrefsTab,
+    pub(crate) hover: Option<PrefsItem>,
+    /// 正在拖的控件（目前只有质量滑杆）。
+    pub(crate) dragging: Option<PrefsItem>,
+    size: PhysicalSize<u32>,
+    scale: f64,
+    /// 最后一次光标位置（物理像素）。`MouseInput` 不带坐标，按下时要靠它。
+    cursor: PhysicalPosition<f64>,
+}
+
+impl PrefsWindow {
+    pub(crate) fn new(event_loop: &ActiveEventLoop, tab: PrefsTab) -> Option<Self> {
+        let t_start = std::time::Instant::now();
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("Fraqon 偏好设置")
+                        .with_inner_size(LogicalSize::new(
+                            f64::from(prefs::WINDOW_W),
+                            f64::from(prefs::WINDOW_H),
+                        ))
+                        .with_resizable(false)
+                        .with_window_level(WindowLevel::Normal)
+                        .with_visible(false),
+                )
+                .ok()?,
+        );
+        let t_win = std::time::Instant::now();
+        let scale = window.scale_factor();
+        let size = window.inner_size();
+        // 全尺寸内容 + 透明标题栏：侧栏要能一直画到窗口顶边，红绿灯压在它上面。
+        use_full_size_content(&window);
+        let t_presenter = std::time::Instant::now();
+        let presenter = Presenter::new(&window, size.width, size.height, scale)?;
+        tracing::info!(
+            "偏好窗：建 NSWindow {:?}，样式+尺寸 {:?}，Presenter {:?}",
+            t_win.duration_since(t_start),
+            t_win.elapsed(),
+            t_presenter.elapsed()
+        );
+        let shown = Arc::clone(&window);
+        let this = Self {
+            window,
+            presenter,
+            tab,
+            hover: None,
+            dragging: None,
+            size,
+            scale,
+            cursor: PhysicalPosition::new(0.0, 0.0),
+        };
+        // 菜单栏常驻应用的默认激活策略是 Accessory：窗口能收到点击，但永远不会
+        // 成为 key window，红绿灯一直是灰的、标题栏也是灰的。开设置时临时升成
+        // Regular（进 Dock、真的激活），关窗时再降回去。
+        set_activation_policy(true);
+        shown.set_visible(true);
+        focus(&shown);
+        Some(this)
+    }
+
+    pub(crate) fn remember_cursor(&mut self, position: PhysicalPosition<f64>) {
+        self.cursor = position;
+    }
+
+    pub(crate) fn cursor(&self) -> PhysicalPosition<f64> {
+        self.cursor
+    }
+
+    pub(crate) fn focus_window(&self) {
+        focus(&self.window);
+    }
+
+    /// 物理坐标 → 逻辑坐标。
+    fn logical(&self, position: PhysicalPosition<f64>) -> (f32, f32) {
+        (
+            (position.x / self.scale) as f32,
+            (position.y / self.scale) as f32,
+        )
+    }
+
+    /// 命中当前页签里的元素。
+    pub(crate) fn hit(
+        &self,
+        settings: &Settings,
+        position: PhysicalPosition<f64>,
+    ) -> Option<PrefsItem> {
+        let (x, y) = self.logical(position);
+        prefs::hit(&prefs::layout(self.tab), settings, x, y)
+    }
+
+    /// 质量滑杆在某个物理横坐标上的取值。
+    pub(crate) fn quality_at(&self, x_physical: f64) -> u8 {
+        let layout = prefs::layout(self.tab);
+        let Some(row) = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::Quality)
+        else {
+            return 100;
+        };
+        let x = (x_physical / self.scale) as f32;
+        prefs::quality_at(row.control, x)
+    }
+
+    /// 画一帧并上屏。
+    pub(crate) fn render(&mut self, settings: &Settings, theme: Theme) {
+        let scene = PrefsScene {
+            tab: self.tab,
+            settings,
+            hover: self.hover,
+            theme,
+            scale: self.scale as f32,
+        };
+        prefs::render(
+            self.presenter.buffer_mut(),
+            self.size.width.max(1),
+            self.size.height.max(1),
+            &scene,
+        );
+        self.presenter.present();
+    }
+
+    pub(crate) fn resize(&mut self, size: PhysicalSize<u32>, scale: f64) {
+        self.size = size;
+        self.scale = scale;
+        self.presenter
+            .resize(size.width.max(1), size.height.max(1), scale);
+    }
+
+    pub(crate) fn redraw(&self) {
+        self.window.request_redraw();
+    }
+}
+
+impl Drop for PrefsWindow {
+    fn drop(&mut self) {
+        set_activation_policy(false);
+        // 图层是挂在窗口上的，窗口销毁时一起走；这里只保证内存不被 Skia 缓存挂住。
+        self.window.set_visible(false);
+        skia_safe::graphics::purge_all_caches();
+    }
+}
+
+/// 让内容铺满整扇窗口，标题栏透明。
+///
+/// `fullSizeContentView` 之后 `contentView` 从窗口顶边开始，标题栏是叠在上面的
+/// 独立视图（红绿灯可见、可点），所以我们要自己给顶部留出 56 pt。
+fn use_full_size_content(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSView, NSWindowStyleMask, NSWindowTitleVisibility};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let Some(_mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: ns_view 由 winit 持有且在调用期间存活；都在主线程。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        let Some(ns_window) = view.window() else {
+            return;
+        };
+        let mask = ns_window.styleMask() | NSWindowStyleMask::FullSizeContentView;
+        ns_window.setStyleMask(mask);
+        ns_window.setTitlebarAppearsTransparent(true);
+        ns_window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        // 窗口背景由 Skia 全量覆盖，别让系统再填一层浅色。
+        ns_window.setOpaque(false);
+        ns_window.setBackgroundColor(None);
+        ns_window.setHasShadow(true);
+    }
+}
+
+/// 打开窗口并把应用提到前台（用户刚点了菜单，本来就该激活）。
+fn focus(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSView};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: 主线程，窗口存活。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        if let Some(ns_window) = view.window() {
+            ns_window.makeKeyAndOrderFront(None);
+        }
+        NSApplication::sharedApplication(mtm).activate();
+    }
+}
+
+/// 在 Regular / Accessory 之间切换激活策略。
+fn set_activation_policy(regular: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let policy = if regular {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    };
+    app.setActivationPolicy(policy);
+    if regular {
+        app.activate();
+    }
+}
+
+/// 让系统目录选择面板跑起来，返回用户选的目录。
+pub(crate) fn choose_directory(start: Option<&std::path::Path>) -> Option<String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSString, NSURL};
+
+    let mtm = MainThreadMarker::new()?;
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseDirectories(true);
+    panel.setCanChooseFiles(false);
+    panel.setAllowsMultipleSelection(false);
+    panel.setMessage(Some(&NSString::from_str("选择截图的保存位置")));
+    if let Some(dir) = start {
+        let path = dir.to_string_lossy().to_string();
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&path))));
+    }
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let urls = panel.URLs();
+    urls.iter()
+        .next()
+        .and_then(|url| url.path())
+        .map(|path| path.to_string())
+}
+
+/// 写/删 LaunchAgent，实现「登录时自动启动」。
+///
+/// 选 LaunchAgent 而不是 `SMAppService`：不需要额外签名或权利，V1 是 ad-hoc
+/// 签名、官网分发的形态，SMAppService 对未公证的包行为不稳。
+pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+    let home = std::env::var("HOME").map_err(|_| "读不到 HOME")?;
+    let dir = std::path::PathBuf::from(&home).join("Library/LaunchAgents");
+    let plist = dir.join("com.fraqon.capture.plist");
+
+    if !enabled {
+        if plist.exists() {
+            std::fs::remove_file(&plist).map_err(|e| format!("删除 LaunchAgent 失败：{e}"))?;
+        }
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe().map_err(|e| format!("取不到可执行路径：{e}"))?;
+    let exe = exe.display().to_string();
+    let body = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.fraqon.capture</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>
+"#
+    );
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建 LaunchAgents 目录失败：{e}"))?;
+    std::fs::write(&plist, body).map_err(|e| format!("写 LaunchAgent 失败：{e}"))
+}

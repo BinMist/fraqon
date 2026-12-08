@@ -59,6 +59,7 @@ unsafe extern "C" {
         options: u32,
         out_ref: *mut *mut c_void,
     ) -> OSStatus;
+    fn UnregisterEventHotKey(hot_key_ref: *mut c_void) -> OSStatus;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -101,6 +102,25 @@ impl MacSystem {
         F: Fn() + Send + Sync + 'static,
     {
         let _ = HOTKEY_CALLBACK.set(Box::new(handler));
+    }
+
+    /// 注销已注册的热键。
+    ///
+    /// 偏好设置里换快捷键时，必须先注销旧的：Carbon 不会自动取代表，同进程里
+    /// 留着旧注册，按下旧键照样会触发。注销失败只记日志——最差的结果是旧键
+    /// 还能用，但不会让新的注册失败。
+    pub fn unregister_hotkeys(&self) {
+        let Ok(mut registered) = REGISTERED.lock() else {
+            return;
+        };
+        for raw in registered.drain(..) {
+            let reference = raw as *mut c_void;
+            // SAFETY: 指针来自 `RegisterEventHotKey` 的出参，只在进程内使用。
+            let status = unsafe { UnregisterEventHotKey(reference) };
+            if status != 0 {
+                tracing::warn!("注销热键失败：OSStatus {status}");
+            }
+        }
     }
 
     /// 是否需要屏幕录制权限。用于启动时一次性判断，避免每次截图都弹窗。

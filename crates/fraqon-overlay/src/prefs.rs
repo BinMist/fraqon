@@ -1,0 +1,1127 @@
+//! 偏好设置窗口的布局、命中测试与绘制。
+//!
+//! 这里是「界面」的唯一真源：布局（每个控件在哪）、命中（点到的是什么）、
+//! 绘制（长什么样）都在同一份几何上算，不会出现「画的位置」和「点的位置」
+//! 对不上的老问题。
+//!
+//! 视觉取 macOS 系统设置的骨架：左侧栏 + 右侧分组卡片。所有尺寸以逻辑点计，
+//! 物理像素由 `scale` 统一放大；窗口不可缩放，所以布局不随尺寸变化。
+
+use crate::annotate::ui_font;
+use fraqon_config::{DefaultTool, MAX_QUALITY, MIN_QUALITY, SaveFormat, Settings, ThemeMode};
+use fraqon_ui::{Color, Radius, Theme};
+use skia_safe::{AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, RRect, Rect};
+
+/// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
+pub const WINDOW_W: f32 = 800.0;
+pub const WINDOW_H: f32 = 556.0;
+
+/// 侧栏宽度。
+const SIDEBAR_W: f32 = 196.0;
+/// 侧栏标题基线。
+const BRAND_BASELINE: f32 = 82.0;
+/// 侧栏第一个标签的顶边。
+const TABS_TOP: f32 = 104.0;
+const TAB_H: f32 = 34.0;
+const TAB_GAP: f32 = 2.0;
+/// 内容区左边距（相对窗口）。
+const CONTENT_X: f32 = SIDEBAR_W + 32.0;
+/// 内容区右边距。
+const CONTENT_RIGHT_PAD: f32 = 28.0;
+/// 卡片第一行的顶边。
+const ROWS_TOP: f32 = 128.0;
+const ROW_H: f32 = 48.0;
+const CARD_PAD: f32 = 6.0;
+
+/// 分区页签。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrefsTab {
+    General,
+    Capture,
+    Output,
+    Annotate,
+    About,
+}
+
+impl PrefsTab {
+    pub const ALL: [PrefsTab; 5] = [
+        PrefsTab::General,
+        PrefsTab::Capture,
+        PrefsTab::Output,
+        PrefsTab::Annotate,
+        PrefsTab::About,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            PrefsTab::General => "通用",
+            PrefsTab::Capture => "截图",
+            PrefsTab::Output => "输出",
+            PrefsTab::Annotate => "标注",
+            PrefsTab::About => "关于",
+        }
+    }
+
+    const fn title(self) -> &'static str {
+        match self {
+            PrefsTab::General => "通用",
+            PrefsTab::Capture => "截图",
+            PrefsTab::Output => "输出",
+            PrefsTab::Annotate => "标注",
+            PrefsTab::About => "关于 Fraqon",
+        }
+    }
+
+    const fn hint(self) -> &'static str {
+        match self {
+            PrefsTab::General => "外观、快捷键与启动行为",
+            PrefsTab::Capture => "框选时的辅助能力",
+            PrefsTab::Output => "截图落到哪里、存成什么格式",
+            PrefsTab::Annotate => "进入标注态后的默认状态",
+            PrefsTab::About => "版本、许可与参考项目",
+        }
+    }
+}
+
+/// 可交互元素。分段控件用「变体 + 下标」表达。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrefsItem {
+    Tab(PrefsTab),
+    Theme(usize),
+    Hotkey(usize),
+    Launch,
+    CopyAfter,
+    Snap,
+    Magnifier,
+    AutoSave,
+    ChooseDir,
+    Format(usize),
+    Quality,
+    Tool(usize),
+    LinkSnipLite,
+    LinkTendedero,
+}
+
+/// 行里控件的类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Toggle,
+    Segment { count: usize },
+    Button,
+    Path,
+    Slider,
+    Link,
+}
+
+/// 一行（标签在左、控件在右）。
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub item: PrefsItem,
+    pub label: &'static str,
+    pub hint: Option<&'static str>,
+    pub kind: RowKind,
+    /// 整行的矩形。
+    pub row: Rect,
+    /// 控件命中区。
+    pub control: Rect,
+    /// 控件左侧可用给数值/路径文本的右边界。
+    pub value_right: f32,
+}
+
+/// 一次布局的全部几何。
+#[derive(Clone, Debug)]
+pub struct Layout {
+    pub tab: PrefsTab,
+    pub tabs: Vec<(PrefsTab, Rect)>,
+    pub rows: Vec<Row>,
+    pub card: Rect,
+    pub content_right: f32,
+}
+
+struct RowSpec {
+    item: PrefsItem,
+    label: &'static str,
+    hint: Option<&'static str>,
+    kind: RowKind,
+}
+
+fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
+    use RowKind::{Button, Link, Path, Segment, Slider, Toggle};
+    match tab {
+        PrefsTab::General => vec![
+            RowSpec {
+                item: PrefsItem::Theme(0),
+                label: "外观",
+                hint: Some("跟随系统时随 macOS 明暗自动切换"),
+                kind: Segment { count: 3 },
+            },
+            RowSpec {
+                item: PrefsItem::Hotkey(0),
+                label: "截图快捷键",
+                hint: Some("全局生效，任何应用前台时都能按"),
+                kind: Segment { count: 3 },
+            },
+            RowSpec {
+                item: PrefsItem::Launch,
+                label: "登录时自动启动",
+                hint: Some("常驻菜单栏，不弹出任何窗口"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::CopyAfter,
+                label: "截图后复制到剪贴板",
+                hint: Some("TIFF 先行，PNG 随后追加到同一条目"),
+                kind: Toggle,
+            },
+        ],
+        PrefsTab::Capture => vec![
+            RowSpec {
+                item: PrefsItem::Snap,
+                label: "窗口吸附",
+                hint: Some("光标移到窗口上，自动框住整块窗口"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::Magnifier,
+                label: "像素放大镜",
+                hint: Some("10× 放大，光标处显示 #RRGGBB 色值"),
+                kind: Toggle,
+            },
+        ],
+        PrefsTab::Output => vec![
+            RowSpec {
+                item: PrefsItem::AutoSave,
+                label: "自动保存到文件",
+                hint: Some("每张截图都写一份到下面的目录"),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::ChooseDir,
+                label: "保存位置",
+                hint: None,
+                kind: Path,
+            },
+            RowSpec {
+                item: PrefsItem::Format(0),
+                label: "图片格式",
+                hint: None,
+                kind: Segment { count: 3 },
+            },
+            RowSpec {
+                item: PrefsItem::Quality,
+                label: "图片质量",
+                hint: Some("仅 JPEG / WebP 生效，PNG 总是无损"),
+                kind: Slider,
+            },
+        ],
+        PrefsTab::Annotate => vec![RowSpec {
+            item: PrefsItem::Tool(0),
+            label: "默认工具",
+            hint: Some("进入标注态时自动选中"),
+            kind: Segment { count: 3 },
+        }],
+        PrefsTab::About => vec![
+            RowSpec {
+                item: PrefsItem::LinkSnipLite,
+                label: "SnipLite",
+                hint: Some("Windows · C# · MIT · 功能全集参考"),
+                kind: Link,
+            },
+            RowSpec {
+                item: PrefsItem::LinkTendedero,
+                label: "Tendedero",
+                hint: Some("macOS · Swift · MIT · 交互与面板参考"),
+                kind: Link,
+            },
+            RowSpec {
+                item: PrefsItem::Tab(PrefsTab::About),
+                label: "版本",
+                hint: None,
+                kind: Button,
+            },
+            RowSpec {
+                item: PrefsItem::Tab(PrefsTab::About),
+                label: "许可",
+                hint: None,
+                kind: Button,
+            },
+        ],
+    }
+}
+
+/// 算一次布局。`tab` 决定右侧的行。
+pub fn layout(tab: PrefsTab) -> Layout {
+    let mut tabs = Vec::with_capacity(PrefsTab::ALL.len());
+    for (index, t) in PrefsTab::ALL.iter().enumerate() {
+        let y = TABS_TOP + index as f32 * (TAB_H + TAB_GAP);
+        tabs.push((*t, Rect::from_xywh(12.0, y, SIDEBAR_W - 24.0, TAB_H)));
+    }
+
+    let content_right = WINDOW_W - CONTENT_RIGHT_PAD;
+    let specs = rows_for(tab);
+    let mut rows = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.into_iter().enumerate() {
+        let top = ROWS_TOP + index as f32 * ROW_H;
+        let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, ROW_H);
+        let cy = top + ROW_H / 2.0;
+        // 控件统一贴右，宽度按类型定。
+        let (control, value_right) = match spec.kind {
+            RowKind::Toggle => {
+                let w = 40.0;
+                (
+                    Rect::from_xywh(content_right - 16.0 - w, cy - 12.0, w, 24.0),
+                    content_right - 16.0 - w - 12.0,
+                )
+            }
+            RowKind::Segment { count } => {
+                let seg_w = 76.0;
+                let total = count as f32 * seg_w + 8.0;
+                (
+                    Rect::from_xywh(content_right - 16.0 - total, cy - 14.0, total, 28.0),
+                    content_right - 16.0 - total - 12.0,
+                )
+            }
+            RowKind::Button | RowKind::Link => {
+                let w = 84.0;
+                (
+                    Rect::from_xywh(content_right - 16.0 - w, cy - 15.0, w, 30.0),
+                    content_right - 16.0 - w - 12.0,
+                )
+            }
+            RowKind::Path => {
+                let w = 84.0;
+                (
+                    Rect::from_xywh(content_right - 16.0 - w, cy - 15.0, w, 30.0),
+                    content_right - 16.0 - w - 12.0,
+                )
+            }
+            RowKind::Slider => {
+                let w = 168.0;
+                (
+                    Rect::from_xywh(content_right - 16.0 - 30.0 - w, cy - 10.0, w, 20.0),
+                    content_right - 16.0 - 30.0 - w - 12.0,
+                )
+            }
+        };
+        rows.push(Row {
+            item: spec.item,
+            label: spec.label,
+            hint: spec.hint,
+            kind: spec.kind,
+            row,
+            control,
+            value_right,
+        });
+    }
+
+    let rows_end = ROWS_TOP + rows.len() as f32 * ROW_H;
+    let card = Rect::from_ltrb(
+        CONTENT_X - 4.0,
+        ROWS_TOP - CARD_PAD,
+        content_right + 4.0,
+        rows_end + CARD_PAD,
+    );
+
+    Layout {
+        tab,
+        tabs,
+        rows,
+        card,
+        content_right,
+    }
+}
+
+/// 命中测试。`settings` 用来判断置灰行（PNG 下的质量滑杆不可点）。
+pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<PrefsItem> {
+    let p = (x, y);
+    for (tab, rect) in &layout.tabs {
+        if inside(*rect, p.0, p.1) {
+            return Some(PrefsItem::Tab(*tab));
+        }
+    }
+    for row in &layout.rows {
+        if !inside(row.row, p.0, p.1) {
+            continue;
+        }
+        // 质量滑杆在 PNG 下置灰：点了也没意义，直接不给命中。
+        if row.item == PrefsItem::Quality && !settings.format.is_lossy() {
+            return None;
+        }
+        if let RowKind::Segment { count } = row.kind {
+            if inside(row.control, p.0, p.1) {
+                let seg = segment_width(count);
+                let index = ((p.0 - row.control.left() - 4.0) / seg).floor();
+                if index >= 0.0 && (index as usize) < count {
+                    return Some(with_index(row.item, index as usize));
+                }
+            }
+            continue;
+        }
+        if inside(row.control, p.0, p.1) {
+            return Some(row.item);
+        }
+        // 链接行整行可点，其它行只认控件本身的矩形。
+        if matches!(row.kind, RowKind::Link) {
+            return Some(row.item);
+        }
+    }
+    None
+}
+
+fn inside(rect: Rect, x: f32, y: f32) -> bool {
+    x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom()
+}
+
+fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
+    match item {
+        PrefsItem::Theme(_) => PrefsItem::Theme(index),
+        PrefsItem::Hotkey(_) => PrefsItem::Hotkey(index),
+        PrefsItem::Format(_) => PrefsItem::Format(index),
+        PrefsItem::Tool(_) => PrefsItem::Tool(index),
+        other => other,
+    }
+}
+
+fn segment_width(count: usize) -> f32 {
+    let total = count as f32 * 76.0 + 8.0;
+    (total - 8.0) / count as f32
+}
+
+/// 滑杆的取值：按横坐标换算成 `MIN_QUALITY..=MAX_QUALITY`。
+pub fn quality_at(rect: Rect, x: f32) -> u8 {
+    let t = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+    let range = f32::from(MAX_QUALITY - MIN_QUALITY);
+    MIN_QUALITY + (t * range).round() as u8
+}
+
+/// 滑杆端点位置（画填充与圆点用）。
+fn quality_pos(rect: Rect, value: u8) -> f32 {
+    let t = (f32::from(value.clamp(MIN_QUALITY, MAX_QUALITY) - MIN_QUALITY))
+        / f32::from(MAX_QUALITY - MIN_QUALITY);
+    rect.left() + t * rect.width()
+}
+
+/// 绘制所需的全部状态。
+#[derive(Debug)]
+pub struct PrefsScene<'a> {
+    pub tab: PrefsTab,
+    pub settings: &'a Settings,
+    pub hover: Option<PrefsItem>,
+    pub theme: Theme,
+    pub scale: f32,
+}
+
+/// 把一帧偏好界面画进 BGRA 呈现缓冲。
+pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
+    let w = width as usize;
+    let h = height as usize;
+    debug_assert_eq!(dst.len(), w * h);
+
+    let info = ImageInfo::new(
+        (width as i32, height as i32),
+        ColorType::BGRA8888,
+        AlphaType::Premul,
+        None,
+    );
+    // SAFETY: `u32` 无填充、对齐高于 `u8`，按字节视图重解释安全；长度固定。
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), dst.len() * 4) };
+    let Some(mut surface) = skia_safe::surfaces::wrap_pixels(&info, bytes, w * 4, None) else {
+        return;
+    };
+
+    let layout = layout(scene.tab);
+    let canvas = surface.canvas();
+    canvas.scale((scene.scale, scene.scale));
+    let logical_w = width as f32 / scene.scale;
+    let logical_h = height as f32 / scene.scale;
+
+    // 1. 背景 + 侧栏
+    fill_rect(
+        canvas,
+        Rect::from_wh(logical_w, logical_h),
+        scene.theme.background,
+        0.0,
+    );
+    fill_rect(
+        canvas,
+        Rect::from_xywh(0.0, 0.0, SIDEBAR_W, logical_h),
+        scene.theme.surface,
+        0.0,
+    );
+
+    // 2. 应用名与页签
+    text(
+        canvas,
+        "Fraqon",
+        24.0,
+        BRAND_BASELINE,
+        16.0,
+        true,
+        scene.theme.text_primary,
+    );
+    text(
+        canvas,
+        "偏好设置",
+        24.0,
+        BRAND_BASELINE + 20.0,
+        11.0,
+        false,
+        scene.theme.text_secondary,
+    );
+    for (tab, rect) in &layout.tabs {
+        let selected = *tab == scene.tab;
+        let hovered = scene.hover == Some(PrefsItem::Tab(*tab));
+        if selected {
+            fill_rect(
+                canvas,
+                *rect,
+                scene.theme.accent.with_alpha(38),
+                Radius::SM as f32,
+            );
+        } else if hovered {
+            fill_rect(
+                canvas,
+                *rect,
+                scene.theme.surface_raised.with_alpha(180),
+                Radius::SM as f32,
+            );
+        }
+        let color = if selected {
+            scene.theme.text_primary
+        } else {
+            scene.theme.text_secondary
+        };
+        text(
+            canvas,
+            tab.label(),
+            rect.left() + 14.0,
+            rect.top() + 22.0,
+            13.0,
+            selected,
+            color,
+        );
+    }
+
+    // 3. 内容标题
+    text(
+        canvas,
+        scene.tab.title(),
+        CONTENT_X,
+        78.0,
+        20.0,
+        true,
+        scene.theme.text_primary,
+    );
+    text(
+        canvas,
+        scene.tab.hint(),
+        CONTENT_X,
+        100.0,
+        11.5,
+        false,
+        scene.theme.text_secondary,
+    );
+
+    // 4. 卡片与行
+    fill_rect(canvas, layout.card, scene.theme.surface, Radius::MD as f32);
+    hairline_rect(
+        canvas,
+        layout.card,
+        scene.theme.border.with_alpha(90),
+        Radius::MD as f32,
+    );
+
+    for (index, row) in layout.rows.iter().enumerate() {
+        if index > 0 {
+            // 行间发丝线：只画在两行正中，不画到卡片边缘。
+            let y = row.row.top();
+            let mut paint = Paint::default();
+            paint.set_anti_alias(true);
+            paint.set_color(skia_color(scene.theme.border.with_alpha(120)));
+            canvas.draw_line(
+                (row.row.left() + 16.0, y),
+                (row.row.right() - 16.0, y),
+                &paint,
+            );
+        }
+        let hovered = scene.hover == Some(row.item);
+        draw_row(canvas, row, scene, hovered);
+    }
+
+    // 5. 底部说明
+    text(
+        canvas,
+        "修改立即生效，并自动保存到本机配置",
+        CONTENT_X,
+        logical_h - 18.0,
+        10.5,
+        false,
+        scene.theme.text_secondary.with_alpha(170),
+    );
+}
+
+fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
+    let theme = scene.theme;
+    let settings = scene.settings;
+    let cy = row.row.top() + ROW_H / 2.0;
+
+    // 置灰：PNG 下质量滑杆整体降透明度，暗示「现在不生效」。
+    let disabled = row.item == PrefsItem::Quality && !settings.format.is_lossy();
+    if disabled {
+        let _ = canvas.save_layer_alpha(None, 110);
+    }
+
+    match row.hint {
+        Some(hint) => {
+            text(
+                canvas,
+                row.label,
+                row.row.left() + 18.0,
+                cy - 4.0,
+                13.0,
+                false,
+                theme.text_primary,
+            );
+            text(
+                canvas,
+                hint,
+                row.row.left() + 18.0,
+                cy + 14.0,
+                10.5,
+                false,
+                theme.text_secondary,
+            );
+        }
+        None => text(
+            canvas,
+            row.label,
+            row.row.left() + 18.0,
+            cy + 4.5,
+            13.0,
+            false,
+            theme.text_primary,
+        ),
+    }
+
+    match row.kind {
+        RowKind::Toggle => {
+            let on = toggle_value(row.item, settings);
+            draw_toggle(canvas, row.control, on, hovered, theme);
+        }
+        RowKind::Segment { count } => {
+            let selected = segment_value(row.item, settings);
+            draw_segments(canvas, row, count, selected, theme);
+        }
+        RowKind::Button => {
+            // 版本/许可这类行是只读的：右侧画成纯文字，不做按钮外观。
+            let value = match row.label {
+                "版本" => concat!("v", env!("CARGO_PKG_VERSION")),
+                "许可" => "MIT",
+                _ => "",
+            };
+            text_right(
+                canvas,
+                value,
+                row.control.right(),
+                cy + 4.5,
+                12.0,
+                theme.text_secondary,
+            );
+        }
+        RowKind::Link => {
+            let url_label = "GitHub ↗";
+            let hover_color = if hovered {
+                theme.accent.with_alpha(220)
+            } else {
+                theme.text_secondary
+            };
+            text_right(
+                canvas,
+                url_label,
+                row.control.right(),
+                cy + 4.5,
+                12.0,
+                hover_color,
+            );
+        }
+        RowKind::Path => {
+            let dir = settings.target_dir();
+            let shown = elide_middle(
+                &dir.display().to_string(),
+                row.value_right - row.row.left() - 110.0,
+                11.0,
+            );
+            text(
+                canvas,
+                &shown,
+                row.row.left() + 96.0,
+                cy + 4.0,
+                11.0,
+                false,
+                theme.text_secondary,
+            );
+            draw_button(canvas, row.control, "更改…", hovered, theme);
+        }
+        RowKind::Slider => {
+            draw_slider(canvas, row, settings.quality, theme, hovered);
+        }
+    }
+
+    if disabled {
+        canvas.restore();
+    }
+}
+
+fn toggle_value(item: PrefsItem, settings: &Settings) -> bool {
+    match item {
+        PrefsItem::Launch => settings.launch_at_login,
+        PrefsItem::CopyAfter => settings.copy_after_capture,
+        PrefsItem::Snap => settings.snap_windows,
+        PrefsItem::Magnifier => settings.magnifier,
+        PrefsItem::AutoSave => settings.auto_save,
+        _ => false,
+    }
+}
+
+fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
+    let pick = |found: Option<usize>| found.unwrap_or(0);
+    match item {
+        PrefsItem::Theme(_) => pick(ThemeMode::ALL.iter().position(|t| *t == settings.theme)),
+        PrefsItem::Hotkey(_) => pick(
+            fraqon_config::HotkeyPreset::ALL
+                .iter()
+                .position(|h| *h == settings.hotkey),
+        ),
+        PrefsItem::Format(_) => pick(SaveFormat::ALL.iter().position(|f| *f == settings.format)),
+        PrefsItem::Tool(_) => pick(
+            DefaultTool::ALL
+                .iter()
+                .position(|t| *t == settings.default_tool),
+        ),
+        _ => 0,
+    }
+}
+
+fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
+    match item {
+        PrefsItem::Theme(_) => ThemeMode::ALL.iter().map(|t| t.label()).collect(),
+        PrefsItem::Hotkey(_) => fraqon_config::HotkeyPreset::ALL
+            .iter()
+            .map(|h| h.label())
+            .collect(),
+        PrefsItem::Format(_) => SaveFormat::ALL.iter().map(|f| f.label()).collect(),
+        PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn draw_toggle(canvas: &Canvas, rect: Rect, on: bool, hovered: bool, theme: Theme) {
+    let radius = rect.height() / 2.0;
+    let track = if on {
+        theme.accent
+    } else {
+        theme.border.with_alpha(if hovered { 230 } else { 190 })
+    };
+    fill_rect(canvas, rect, track, radius);
+    let d = rect.height() - 4.0;
+    let cx = if on {
+        rect.right() - 2.0 - d / 2.0
+    } else {
+        rect.left() + 2.0 + d / 2.0
+    };
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(Color::rgb(255, 255, 255)));
+    canvas.draw_circle((cx, rect.top() + rect.height() / 2.0), d / 2.0, &paint);
+}
+
+fn draw_segments(canvas: &Canvas, row: &Row, count: usize, selected: usize, theme: Theme) {
+    let rect = row.control;
+    fill_rect(
+        canvas,
+        rect,
+        theme.surface_raised.with_alpha(200),
+        Radius::SM as f32,
+    );
+    hairline_rect(
+        canvas,
+        rect,
+        theme.border.with_alpha(120),
+        Radius::SM as f32,
+    );
+    let seg = segment_width(count);
+    for (index, label) in segment_labels(row.item).into_iter().enumerate() {
+        let x = rect.left() + 4.0 + index as f32 * seg;
+        let cell = Rect::from_xywh(x, rect.top() + 4.0, seg, rect.height() - 8.0);
+        if index == selected {
+            fill_rect(canvas, cell, theme.accent, Radius::SM as f32 - 2.0);
+        }
+        let color = if index == selected {
+            theme.on_accent
+        } else {
+            theme.text_secondary
+        };
+        text_center(canvas, label, cell, 12.0, index == selected, color);
+    }
+    let _ = seg;
+}
+
+fn draw_button(canvas: &Canvas, rect: Rect, label: &str, hovered: bool, theme: Theme) {
+    fill_rect(
+        canvas,
+        rect,
+        if hovered {
+            theme.surface_raised
+        } else {
+            theme.surface_raised.with_alpha(150)
+        },
+        Radius::SM as f32,
+    );
+    hairline_rect(
+        canvas,
+        rect,
+        theme.border.with_alpha(150),
+        Radius::SM as f32,
+    );
+    text_center(canvas, label, rect, 12.0, false, theme.text_primary);
+}
+
+fn draw_slider(canvas: &Canvas, row: &Row, value: u8, theme: Theme, hovered: bool) {
+    let rect = row.control;
+    let knob_x = quality_pos(rect, value);
+    let cy = rect.top() + rect.height() / 2.0;
+    let track = Rect::from_ltrb(rect.left(), cy - 2.0, rect.right(), cy + 2.0);
+    fill_rect(canvas, track, theme.border.with_alpha(150), 2.0);
+    let filled = Rect::from_ltrb(rect.left(), cy - 2.0, knob_x, cy + 2.0);
+    fill_rect(canvas, filled, theme.accent, 2.0);
+
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(Color::rgb(255, 255, 255)));
+    canvas.draw_circle((knob_x, cy), 7.0, &paint);
+    let mut ring = Paint::default();
+    ring.set_anti_alias(true);
+    ring.set_style(PaintStyle::Stroke);
+    ring.set_stroke_width(1.0);
+    ring.set_color(skia_color(if hovered {
+        theme.accent
+    } else {
+        theme.border
+    }));
+    canvas.draw_circle((knob_x, cy), 7.0, &ring);
+
+    // 数值贴在滑杆右侧，固定宽度对齐。
+    text_right(
+        canvas,
+        &value.to_string(),
+        rect.right() + 26.0,
+        cy + 4.0,
+        11.0,
+        theme.text_secondary,
+    );
+}
+
+fn fill_rect(canvas: &Canvas, rect: Rect, color: Color, radius: f32) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    if radius > 0.0 {
+        let rrect = RRect::new_rect_xy(rect, radius, radius);
+        canvas.draw_rrect(rrect, &paint);
+    } else {
+        canvas.draw_rect(rect, &paint);
+    }
+}
+
+fn hairline_rect(canvas: &Canvas, rect: Rect, color: Color, radius: f32) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(1.0);
+    let rrect = RRect::new_rect_xy(rect, radius, radius);
+    canvas.draw_rrect(rrect, &paint);
+}
+
+fn text(canvas: &Canvas, value: &str, x: f32, baseline: f32, size: f32, bold: bool, color: Color) {
+    let font = ui_font(size, bold);
+    let paint = text_paint(color);
+    canvas.draw_str(value, (x, baseline), &font, &paint);
+}
+
+fn text_right(canvas: &Canvas, value: &str, right: f32, baseline: f32, size: f32, color: Color) {
+    let font = ui_font(size, false);
+    let paint = text_paint(color);
+    let width = font.measure_str(value, Some(&paint)).0;
+    canvas.draw_str(value, (right - width, baseline), &font, &paint);
+}
+
+fn text_center(canvas: &Canvas, value: &str, rect: Rect, size: f32, bold: bool, color: Color) {
+    let font = ui_font(size, bold);
+    let paint = text_paint(color);
+    let (width, _) = font.measure_str(value, Some(&paint));
+    let cx = rect.left() + (rect.width() - width) / 2.0;
+    let baseline = rect.top() + rect.height() / 2.0 + size * 0.36;
+    canvas.draw_str(value, (cx, baseline), &font, &paint);
+}
+
+fn text_paint(color: Color) -> Paint {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    paint
+}
+
+fn skia_color(c: Color) -> skia_safe::Color {
+    skia_safe::Color::from_argb(c.a, c.r, c.g, c.b)
+}
+
+/// 中间省略：路径太长时保留头尾，中间用 `…`。比尾部截断更好认（能看出目录名）。
+fn elide_middle(value: &str, max_width: f32, size: f32) -> String {
+    let font = ui_font(size, false);
+    let paint = Paint::default();
+    if font.measure_str(value, Some(&paint)).0 <= max_width {
+        return value.to_owned();
+    }
+    let chars: Vec<char> = value.chars().collect();
+    let mut keep = chars.len().saturating_sub(2);
+    while keep > 4 {
+        let head = keep.div_ceil(2);
+        let tail = keep - head;
+        let candidate: String = chars[..head]
+            .iter()
+            .chain(std::iter::once(&'…'))
+            .chain(chars[chars.len() - tail..].iter())
+            .collect();
+        if font.measure_str(&candidate, Some(&paint)).0 <= max_width {
+            return candidate;
+        }
+        keep -= 2;
+    }
+    "…".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(value: u8) -> Settings {
+        Settings {
+            format: SaveFormat::Jpeg,
+            quality: value,
+            ..Settings::default()
+        }
+    }
+
+    /// 每个控件都必须落在自己那一行里，不然点行的空白处会打到隔壁。
+    #[test]
+    fn every_control_sits_inside_its_row() {
+        for tab in PrefsTab::ALL {
+            let layout = layout(tab);
+            for row in &layout.rows {
+                assert!(
+                    row.control.left() >= row.row.left()
+                        && row.control.right() <= row.row.right()
+                        && row.control.top() >= row.row.top()
+                        && row.control.bottom() <= row.row.bottom(),
+                    "{tab:?} 的 {:?} 控件越出了行矩形",
+                    row.item
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rows_stack_without_overlapping() {
+        for tab in PrefsTab::ALL {
+            let layout = layout(tab);
+            let mut previous: Option<f32> = None;
+            for row in &layout.rows {
+                if let Some(bottom) = previous {
+                    assert!(row.row.top() >= bottom, "{tab:?} 的行叠在一起了");
+                }
+                previous = Some(row.row.bottom());
+            }
+        }
+    }
+
+    #[test]
+    fn card_wraps_every_row() {
+        for tab in PrefsTab::ALL {
+            let layout = layout(tab);
+            for row in &layout.rows {
+                assert!(row.row.left() >= layout.card.left());
+                assert!(row.row.right() <= layout.card.right());
+                assert!(row.row.bottom() <= layout.card.bottom());
+            }
+            // 卡片比内容区左右各外扩 4pt（行是内缩 4pt 画的），但必须留在窗口里。
+            assert!(layout.card.right() <= WINDOW_W - 8.0);
+            assert!(layout.card.left() >= SIDEBAR_W);
+        }
+    }
+
+    /// 点控件中心必须落到对应项——这是布局与命中同源的验收。
+    #[test]
+    fn control_center_routes_to_its_item() {
+        for tab in PrefsTab::ALL {
+            let settings = at(60);
+            let layout = layout(tab);
+            for row in &layout.rows {
+                if matches!(row.kind, RowKind::Segment { .. } | RowKind::Slider) {
+                    continue;
+                }
+                let (x, y) = (
+                    (row.control.left() + row.control.right()) / 2.0,
+                    (row.control.top() + row.control.bottom()) / 2.0,
+                );
+                assert_eq!(
+                    hit(&layout, &settings, x, y),
+                    Some(row.item),
+                    "{tab:?} 的 {:?} 点不中",
+                    row.item
+                );
+            }
+        }
+    }
+
+    /// 分段控件按 x 折算下标，边界外不命中。
+    #[test]
+    fn segment_index_follows_x() {
+        for tab in PrefsTab::ALL {
+            let settings = at(60);
+            let layout = layout(tab);
+            for row in &layout.rows {
+                let RowKind::Segment { count } = row.kind else {
+                    continue;
+                };
+                let seg = segment_width(count);
+                for index in 0..count {
+                    let x = row.control.left() + 4.0 + seg * (index as f32 + 0.5);
+                    let y = (row.control.top() + row.control.bottom()) / 2.0;
+                    assert_eq!(
+                        hit(&layout, &settings, x, y),
+                        Some(with_index(row.item, index)),
+                        "{tab:?} 的 {:?} 第 {index} 段点错",
+                        row.item
+                    );
+                }
+                // 控件右边缘外 10pt 不再属于这一段。
+                let beyond = row.control.right() + 10.0;
+                let y = (row.control.top() + row.control.bottom()) / 2.0;
+                assert_eq!(hit(&layout, &settings, beyond, y), None);
+            }
+        }
+    }
+
+    /// PNG 是无损的，质量滑杆置灰后不该被点中；换成 JPEG 立刻可点。
+    #[test]
+    fn quality_is_inert_for_lossless_formats() {
+        let layout = layout(PrefsTab::Output);
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::Quality)
+            .expect("输出页应该有质量行");
+        let (x, y) = (
+            (row.control.left() + row.control.right()) / 2.0,
+            (row.control.top() + row.control.bottom()) / 2.0,
+        );
+
+        let mut png = Settings::default();
+        assert_eq!(hit(&layout, &png, x, y), None);
+
+        png.format = SaveFormat::Webp;
+        assert_eq!(hit(&layout, &png, x, y), Some(PrefsItem::Quality));
+    }
+
+    /// 链接整行可点，不用非得压在那几个字上。
+    #[test]
+    fn link_row_is_clickable_anywhere() {
+        let settings = Settings::default();
+        let layout = layout(PrefsTab::About);
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::LinkSnipLite)
+            .expect("关于页应该有 SnipLite 链接");
+        let y = (row.row.top() + row.row.bottom()) / 2.0;
+        assert_eq!(
+            hit(&layout, &settings, row.row.left() + 20.0, y),
+            Some(PrefsItem::LinkSnipLite)
+        );
+        // 行外就不认了，免得连卡片外边距都能打开网页。
+        assert_eq!(hit(&layout, &settings, row.row.left() - 8.0, y), None);
+    }
+
+    #[test]
+    fn tab_strip_routes_to_its_tab() {
+        let settings = Settings::default();
+        let layout = layout(PrefsTab::General);
+        for (tab, rect) in &layout.tabs {
+            let (x, y) = (
+                (rect.left() + rect.right()) / 2.0,
+                (rect.top() + rect.bottom()) / 2.0,
+            );
+            assert_eq!(hit(&layout, &settings, x, y), Some(PrefsItem::Tab(*tab)));
+        }
+    }
+
+    #[test]
+    fn click_outside_window_hits_nothing() {
+        let settings = Settings::default();
+        let layout = layout(PrefsTab::General);
+        assert_eq!(hit(&layout, &settings, -10.0, 20.0), None);
+        assert_eq!(hit(&layout, &settings, WINDOW_W + 10.0, 20.0), None);
+        assert_eq!(hit(&layout, &settings, 400.0, WINDOW_H + 10.0), None);
+    }
+
+    /// 滑杆取值：两端贴边、中间线性、越界夹住。
+    #[test]
+    fn quality_at_maps_and_clamps() {
+        let layout = layout(PrefsTab::Output);
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::Quality)
+            .expect("输出页应该有质量行");
+        assert_eq!(quality_at(row.control, row.control.left()), MIN_QUALITY);
+        assert_eq!(quality_at(row.control, row.control.right()), MAX_QUALITY);
+        assert_eq!(
+            quality_at(row.control, row.control.left() - 40.0),
+            MIN_QUALITY
+        );
+        assert_eq!(
+            quality_at(row.control, row.control.right() + 40.0),
+            MAX_QUALITY
+        );
+
+        let middle = (row.control.left() + row.control.right()) / 2.0;
+        let value = quality_at(row.control, middle);
+        let span = MAX_QUALITY - MIN_QUALITY;
+        assert!((i32::from(value) - i32::from(MIN_QUALITY)).abs() <= i32::from(span) / 2 + 1);
+    }
+
+    /// 每个页签都必须真的有点东西可点，别出现空页面。
+    #[test]
+    fn every_tab_has_controls() {
+        for tab in PrefsTab::ALL {
+            let layout = layout(tab);
+            assert!(!layout.rows.is_empty(), "{tab:?} 没有任何行");
+        }
+    }
+
+    #[test]
+    fn tab_text_is_complete() {
+        for tab in PrefsTab::ALL {
+            assert!(!tab.label().is_empty(), "{tab:?} 缺侧栏标签");
+            assert!(!tab.title().is_empty(), "{tab:?} 缺标题");
+            assert!(!tab.hint().is_empty(), "{tab:?} 缺提示");
+        }
+        // 侧栏标签不能重名，否则用户点哪个都分不清。
+        let mut labels: Vec<&str> = PrefsTab::ALL.iter().map(|tab| tab.label()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), PrefsTab::ALL.len());
+    }
+}

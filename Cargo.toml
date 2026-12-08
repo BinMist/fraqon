@@ -5,6 +5,7 @@ members = [
     "crates/fraqon-capture",
     "crates/fraqon-capture-mac",
     "crates/fraqon-capture-win",
+    "crates/fraqon-config",
     "crates/fraqon-ime-probe",
     "crates/fraqon-core",
     "crates/fraqon-overlay",
@@ -23,6 +24,7 @@ repository = "https://github.com/<your-account>/fraqon"
 [workspace.dependencies]
 fraqon-capture = { path = "crates/fraqon-capture" }
 fraqon-capture-mac = { path = "crates/fraqon-capture-mac" }
+fraqon-config = { path = "crates/fraqon-config" }
 fraqon-core = { path = "crates/fraqon-core" }
 fraqon-overlay = { path = "crates/fraqon-overlay" }
 fraqon-pin = { path = "crates/fraqon-pin" }

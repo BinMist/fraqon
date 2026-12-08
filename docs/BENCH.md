@@ -284,3 +284,31 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 3. **`objc2` 的 `CFDictionary`/`CFArray` 泛型在 CGWindow 这条路上 trait 打不通。** `ConcreteType` 未实现、`list.get()` 要 `Type` 约束，试了几轮没进展，最后改纯 C FFI：`CFArrayGetValueAtIndex` + `CFDictionaryGetValue` + `CFNumberGetValue`（`CF_NUMBER_DOUBLE = 13`），键用 `CFString::from_str("X")` 现造。
 4. **合成事件的鼠标与键盘走的不是同一条路。** 这台机器上：键盘必须走 `kCGSessionEventTap`/`kCGAnnotatedSessionEventTap`（HID tap 连续自动化后静默失效，且 F1 有时干脆投不进 Carbon 热键）；**鼠标点击反而只有 `kCGHIDEventTap` 有效**，annotated tap 的合成点击覆盖层收不到（日志一行不加，光标位置却是对的）。为了不被这条卡住，应用加了 `FRAQON_AUTOCAPTURE=<ms>` 启动即抓帧的钩子，脚本只依赖鼠标 + 这个钩子就能跑完「吸附 → 点击 → 取色」。
 5. **贴底工具条翻转后再核对一次坐标。** 这次选区 1400×900 顶到 y=46，工具条翻到选区上方（y≈14），按「下方」坐标点击会命中不到按钮。
+
+## 2026-12-08 · M6 偏好设置
+
+### 首开耗时
+
+| 阶段 | 实测 |
+|---|---|
+| 建 NSWindow（`create_window`） | **62.7 ms** |
+| 全尺寸内容重排（`setStyleMask` + 标题栏透明 + 隐藏标题） | **24.3 ms** |
+| `Presenter::new`（挂 CALayer） | **< 0.1 ms** |
+| 首次绘制 + 上屏（含 Skia 首次加载中文字形） | **40.8 ms** |
+| 合计（冷启后第一次打开） | **197.3 ms** |
+| 已打开时再点菜单 | `makeKeyAndOrderFront` + 重绘，**< 1 ms** |
+
+三次独立冷启测量：229.6 / 243.2 / 217.6 ms（含 `setup()` 的其他开销），内部拆解稳定在 62 / 24 / 41 ms 三段。
+
+### 视觉验证
+
+- 离屏探针 `prefs_probe`（五页签 × 明暗 = 10 张）先定视觉，再上真机；暗色下行间发丝线从 `alpha 80` 提到 `120` 才看得见。
+- 真机窗口（`screencapture -l<windowid>` 单窗抓取，避免把桌面其他内容拍进来）：通用 / 输出 / 关于 / 深色输出四张，标题栏、红绿灯、分段选中态、滑杆与置灰态、链接行对齐全部正常。
+- 交互：点「浅色」→ 主题即时切换且 `settings.json` 里 `theme` 变为 `light`；点侧栏「输出」→ 页签切换；`Esc` 关窗。
+
+### 踩坑记录
+
+1. **Accessory 激活策略让窗口永远是「非活动」外观。** `LSUIElement` 形态下窗口收得到点击、`makeKeyAndOrderFront` 也返回成功，但标题栏与红绿灯一直是灰的，键盘焦点也不进来。开窗时 `setActivationPolicy(Regular)` + `activate()`，关窗降回 `Accessory`，红绿灯立刻变彩色（截图对比 `/tmp/m6-prefs1.png` 与 `/tmp/m6-tab-about.png`）。
+2. **合成点击在这台机器上被别的应用抢走。** 屏幕上同时有豆包、Chrome、OrbStack 菜单栏应用在活动，`CGWarpMouseCursorPosition` + HID 点击有时落到别的窗口上：一次把「深色」点成了 Chrome 的前台切换，一次把先前的菜单点开又吞掉第一次点击。结论：验证交互用 `screencapture -l<windowid>` 看结果 + `settings.json` 看副作用，别指望坐标绝对可靠；需要确定性时用 `--prefs-tab=` 直接开窗。
+3. **`NSOpenPanel::runModal()` 卡住整个事件循环。** 目录选择期间热键不响应、覆盖层不能开。模态面板本身合理，但调用方要知道这段时间主循环是停的。
+4. **`Cargo.toml` 加 `NSOpenPanel` 还不够。** `NSURL` 在 `objc2-foundation` 里是独立 feature，漏加会得到「`NSURL` 未定义」而不是「方法不存在」，排查时要先看 feature 列表。

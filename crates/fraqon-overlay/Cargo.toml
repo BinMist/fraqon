@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 fraqon-core.workspace = true
 fraqon-capture.workspace = true
+fraqon-config.workspace = true
 fraqon-ui.workspace = true
 skia-safe = "0.158"
 

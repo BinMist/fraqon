@@ -16,13 +16,18 @@ use std::time::{Duration, Instant};
 
 use crate::present::Presenter;
 use fraqon_capture::{Frame, RectInPixels};
+use fraqon_config::{DefaultTool, HotkeyPreset, SaveFormat, Settings, ThemeMode};
 use fraqon_core::annotate::{Annotator, Tool};
 use fraqon_core::geometry::{Logical, Point, Rect, Size};
 use fraqon_core::magnifier;
 use fraqon_core::selection::{Phase, SelectionMachine};
 use fraqon_core::snap;
+use fraqon_overlay::prefs::PrefsTab;
 use fraqon_overlay::{Backdrop, OverlayRenderer, OverlayScene};
-use fraqon_platform::{Hotkey, MacSystem, Permission, PermissionState, SystemIntegration};
+use fraqon_platform::{
+    Hotkey, Key as PlatformKey, MacSystem, Modifiers, Permission, PermissionState,
+    SystemIntegration,
+};
 use fraqon_ui::Theme;
 use tray_icon::TrayIcon;
 use winit::application::ApplicationHandler;
@@ -37,6 +42,7 @@ use winit::window::{CursorIcon, Window, WindowLevel};
 pub(crate) enum MenuAction {
     Capture,
     Reveal,
+    Preferences,
     Quit,
 }
 
@@ -105,6 +111,12 @@ struct App {
     snap_checked: Option<Instant>,
     /// 光标下当前吸附到的窗口（窗口坐标、逻辑点）。
     snap_rect: Option<Rect<Logical>>,
+    /// 用户偏好，启动时从磁盘读入，任何改动都立即落盘。
+    settings: Settings,
+    /// 系统当前是否深色。`ThemeMode::Auto` 用它决定实际主题。
+    system_dark: bool,
+    /// 偏好设置窗口。同一时刻最多一个，重复打开就提到前面。
+    prefs: Option<crate::prefs::PrefsWindow>,
 }
 
 impl App {
@@ -145,11 +157,28 @@ impl App {
             display_origin: (0.0, 0.0),
             snap_checked: None,
             snap_rect: None,
+            settings: Settings::default(),
+            system_dark: false,
+            prefs: None,
         }
     }
 
     /// 常驻初始化：托盘、热键、权限。只在第一个 `resumed` 里跑一次。
     fn setup(&mut self) {
+        // 0. 偏好：先读盘，热键与主题都按它来。
+        self.settings = fraqon_config::load().sanitized();
+        self.system_dark = system_is_dark();
+        tracing::info!(
+            "偏好已加载：主题={:?} 热键={} 吸附={} 放大镜={} 复制={} 自动保存={} 格式={}",
+            self.settings.theme,
+            self.settings.hotkey.label(),
+            self.settings.snap_windows,
+            self.settings.magnifier,
+            self.settings.copy_after_capture,
+            self.settings.auto_save,
+            self.settings.format.label(),
+        );
+
         // 1. 权限。没授权就直接弹系统对话框——比等抓帧失败再报错体验好。
         let permission = MacSystem::new();
         let state = permission.permission_state(Permission::ScreenRecording);
@@ -171,8 +200,9 @@ impl App {
                 let _ = proxy.send_event(AppEvent::Hotkey);
             }
         });
-        match system.register_hotkey(Hotkey::default()) {
-            Ok(()) => tracing::info!("全局热键就绪：{}", Hotkey::default().label()),
+        let hotkey = hotkey_for(self.settings.hotkey);
+        match system.register_hotkey(hotkey) {
+            Ok(()) => tracing::info!("全局热键就绪：{}", hotkey.label()),
             Err(err) => tracing::error!("全局热键注册失败：{err}"),
         }
 
@@ -278,6 +308,7 @@ impl App {
         self.scene.backdrop = None;
         self.scene.annotate = None;
         self.scene.scale = self.scale as f32;
+        self.scene.theme = self.theme();
         self.interactive_logged = false;
         self.window = Some(window);
 
@@ -422,7 +453,8 @@ impl App {
         self.scene.snap = None;
         self.scene.magnifier = None;
         self.snap_rect = None;
-        self.annotator.set_tool(Tool::Rect);
+        self.annotator
+            .set_tool(tool_for(self.settings.default_tool));
         if let Some(window) = self.window.as_ref() {
             window.set_cursor(CursorIcon::Default);
         }
@@ -772,7 +804,7 @@ impl App {
             tracing::warn!("没有可用帧，拖拽取消");
             return;
         };
-        let png = match crate::output::encode_png(&frame) {
+        let png = match crate::output::encode(&frame, SaveFormat::Png, 100) {
             Ok(png) => png,
             Err(err) => {
                 tracing::error!("拖拽编码失败：{err}");
@@ -797,28 +829,45 @@ impl App {
             return;
         };
 
-        let started = Instant::now();
-        match crate::output::write_tiff(&cropped) {
-            Ok(()) => tracing::info!(
-                "已复制 {:.0}×{:.0} 到剪贴板（TIFF），耗时 {:?}",
-                cropped.size.width,
-                cropped.size.height,
-                started.elapsed()
-            ),
-            Err(err) => tracing::error!("写剪贴板失败：{err}"),
+        if self.settings.copy_after_capture {
+            let started = Instant::now();
+            match crate::output::write_tiff(&cropped) {
+                Ok(()) => tracing::info!(
+                    "已复制 {:.0}×{:.0} 到剪贴板（TIFF），耗时 {:?}",
+                    cropped.size.width,
+                    cropped.size.height,
+                    started.elapsed()
+                ),
+                Err(err) => tracing::error!("写剪贴板失败：{err}"),
+            }
+        } else {
+            tracing::debug!("偏好关闭了自动复制，跳过剪贴板");
         }
 
-        // PNG 编码 50 ms 级，放后台：编完再追加到剪贴板 + 落盘，主线程不等它。
+        if !self.settings.auto_save {
+            tracing::debug!("偏好关闭了自动保存");
+            self.end_capture();
+            return;
+        }
+
+        // 编码几十毫秒，放后台：编完落盘，PNG 还要追加进同一个剪贴板条目。
+        // 用户中途改了目录/格式，这一张仍按「松手那一刻」的设置走，行为可预期。
+        let settings = self.settings.clone();
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || match crate::output::encode_png(&cropped) {
-            Ok(png) => {
-                match crate::output::save(&png) {
-                    Ok(saved) => tracing::info!("已保存 {}", saved.path.display()),
-                    Err(err) => tracing::warn!("落盘失败：{err}"),
+        std::thread::spawn(move || {
+            match crate::output::encode(&cropped, settings.format, settings.quality) {
+                Ok(bytes) => {
+                    match crate::output::save(&bytes, &settings) {
+                        Ok(saved) => tracing::info!("已保存 {}", saved.path.display()),
+                        Err(err) => tracing::warn!("落盘失败：{err}"),
+                    }
+                    // 只有 PNG 能无缝补进剪贴板：条目已声明 TIFF，PNG 是同一个图。
+                    if settings.copy_after_capture && settings.format == SaveFormat::Png {
+                        let _ = proxy.send_event(AppEvent::Encoded(bytes));
+                    }
                 }
-                let _ = proxy.send_event(AppEvent::Encoded(png));
+                Err(err) => tracing::error!("图片编码失败：{err}"),
             }
-            Err(err) => tracing::error!("PNG 编码失败：{err}"),
         });
         self.end_capture();
     }
@@ -828,6 +877,23 @@ impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.tray.is_none() {
             self.setup();
+        }
+        // 开发/演示用：带 `--prefs` 启动就直接打开偏好设置（供审查/回归用）；
+        // `--prefs-tab=about` 可指定页签，省得每次手动点。
+        if std::env::args().any(|arg| arg == "--prefs")
+            || std::env::args().any(|arg| arg.starts_with("--prefs-tab="))
+        {
+            let tab = std::env::args()
+                .find_map(|arg| arg.strip_prefix("--prefs-tab=").map(str::to_string))
+                .and_then(|name| match name.as_str() {
+                    "capture" => Some(PrefsTab::Capture),
+                    "output" => Some(PrefsTab::Output),
+                    "annotate" => Some(PrefsTab::Annotate),
+                    "about" => Some(PrefsTab::About),
+                    _ => None,
+                })
+                .unwrap_or(PrefsTab::General);
+            self.open_prefs_tab(event_loop, tab);
         }
         // 开发/演示用：带 `--capture` 启动就直接截一张，不用按 F1。
         if std::env::args().any(|arg| arg == "--capture") && self.window.is_none() {
@@ -842,6 +908,11 @@ impl ApplicationHandler<AppEvent> for App {
         id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        // 偏好窗口自己一套事件；先认领，别落到贴图/覆盖层上。
+        if self.prefs.as_ref().is_some_and(|p| p.window.id() == id) {
+            self.prefs_event(event_loop, event);
+            return;
+        }
         // 贴图窗是独立窗口，事件不能落到覆盖层那套状态机上。
         if self
             .window
@@ -969,7 +1040,8 @@ impl ApplicationHandler<AppEvent> for App {
                 self.trigger_at = Some(Instant::now());
                 self.begin_capture(event_loop);
             }
-            AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(),
+            AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
+            AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
             AppEvent::Frame(result) => self.handle_frame(result),
             AppEvent::Warm(capture) => {
@@ -1002,13 +1074,17 @@ impl App {
             f64::from(self.size.width) / self.scale,
             f64::from(self.size.height) / self.scale,
         );
-        // 没有底图时放大出来是空的，不如不画。
-        self.scene.magnifier = self
-            .scene
-            .backdrop
-            .as_ref()
-            .map(|_| magnifier::layout(at, viewport, magnifier::ZOOM));
+        // 没有底图时放大出来是空的，不如不画；偏好里关掉就彻底不画。
+        self.scene.magnifier = self.scene.backdrop.as_ref().and_then(|_| {
+            self.settings
+                .magnifier
+                .then(|| magnifier::layout(at, viewport, magnifier::ZOOM))
+        });
 
+        if !self.settings.snap_windows {
+            self.scene.snap = None;
+            return;
+        }
         // 拖拽开始后吸附就失效了，`SelectionMachine` 自己会清，这里也别再画高亮。
         if !matches!(self.selection.phase(), Phase::Idle | Phase::Pressed { .. }) {
             self.scene.snap = None;
@@ -1037,6 +1113,237 @@ impl App {
         self.snap_rect = snap::pick(&rects, at);
         self.selection.set_snap(self.snap_rect);
         self.scene.snap = self.snap_rect.map(|rect| self.to_skia(rect));
+    }
+
+    /// 当前该用的主题：偏好 + 系统明暗一起算。
+    fn theme(&self) -> Theme {
+        Theme::by_dark_mode(self.settings.theme.resolve(self.system_dark))
+    }
+
+    fn persist(&self) {
+        if let Err(err) = fraqon_config::save(&self.settings) {
+            tracing::warn!("保存偏好失败：{err}");
+        }
+    }
+
+    /// 主题变了：覆盖层与偏好窗口都跟着换，下一次截图也用新主题。
+    fn sync_theme(&mut self) {
+        self.scene.theme = self.theme();
+        if self.window.is_some() {
+            self.redraw();
+        }
+    }
+
+    /// 换热键：先注销再注册；注册失败就退回旧的，别让用户手里一个快捷键都没有。
+    fn switch_hotkey(&mut self, preset: HotkeyPreset) {
+        if preset == self.settings.hotkey {
+            return;
+        }
+        let old = self.settings.hotkey;
+        let system = MacSystem::new();
+        system.unregister_hotkeys();
+        match system.register_hotkey(hotkey_for(preset)) {
+            Ok(()) => {
+                self.settings.hotkey = preset;
+                tracing::info!("热键已换成 {}", preset.label());
+            }
+            Err(err) => {
+                tracing::error!(
+                    "热键 {} 注册失败：{err}，回退到 {}",
+                    preset.label(),
+                    old.label()
+                );
+                if let Err(again) = system.register_hotkey(hotkey_for(old)) {
+                    tracing::error!("回退注册也失败：{again}");
+                }
+            }
+        }
+    }
+
+    /// 打开偏好设置。已经开着就提到前面，不重复建窗。
+    fn open_prefs(&mut self, event_loop: &ActiveEventLoop) {
+        self.open_prefs_tab(event_loop, PrefsTab::General);
+    }
+
+    fn open_prefs_tab(&mut self, event_loop: &ActiveEventLoop, tab: PrefsTab) {
+        if let Some(prefs) = self.prefs.as_ref() {
+            prefs.focus_window();
+            prefs.redraw();
+            return;
+        }
+        let started = Instant::now();
+        let Some(mut prefs) = crate::prefs::PrefsWindow::new(event_loop, tab) else {
+            tracing::error!("偏好窗口创建失败");
+            return;
+        };
+        let created = started.elapsed();
+        let t_render = Instant::now();
+        prefs.render(&self.settings, self.theme());
+        tracing::info!("偏好窗：首次绘制 {:?}", t_render.elapsed());
+        tracing::info!(
+            "偏好设置已打开：建窗 {created:?}，首帧上屏 {:?}",
+            started.elapsed()
+        );
+        self.prefs = Some(prefs);
+    }
+
+    fn close_prefs(&mut self) {
+        if self.prefs.take().is_some() {
+            tracing::debug!("偏好设置已关闭");
+        }
+    }
+
+    /// 偏好窗口的事件：悬停、点击、拖滑杆、关窗。
+    fn prefs_event(&mut self, _event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(mut prefs) = self.prefs.take() else {
+            return;
+        };
+        tracing::trace!("prefs 事件：{event:?}");
+        let mut dirty = false;
+        let mut close = false;
+        match event {
+            WindowEvent::Resized(size) => {
+                let scale = prefs.window.scale_factor();
+                prefs.resize(size, scale);
+                dirty = true;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                prefs.remember_cursor(position);
+                let hover = prefs.hit(&self.settings, position);
+                if hover != prefs.hover {
+                    prefs.hover = hover;
+                    dirty = true;
+                }
+                if prefs.dragging == Some(fraqon_overlay::PrefsItem::Quality) {
+                    let value = prefs.quality_at(position.x);
+                    if value != self.settings.quality {
+                        self.settings.quality = value;
+                        self.persist();
+                        dirty = true;
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let cursor = prefs.cursor();
+                if let Some(item) = prefs.hit(&self.settings, cursor) {
+                    if item == fraqon_overlay::PrefsItem::Quality {
+                        prefs.dragging = Some(item);
+                        self.settings.quality = prefs.quality_at(cursor.x);
+                        self.persist();
+                    } else {
+                        self.apply_prefs_item(&mut prefs, item);
+                    }
+                    dirty = true;
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                ..
+            } => {
+                if prefs.dragging.take().is_some() {
+                    dirty = true;
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => close = true,
+                    Key::Character(ch)
+                        if self.modifiers.super_key() && ch.eq_ignore_ascii_case("w") =>
+                    {
+                        close = true;
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::CloseRequested => close = true,
+            _ => {}
+        }
+
+        if close {
+            self.close_prefs();
+            return;
+        }
+        if dirty {
+            prefs.render(&self.settings, self.theme());
+        }
+        self.prefs = Some(prefs);
+    }
+
+    /// 把一个交互落到设置上：改值 → 立即生效 → 落盘。
+    fn apply_prefs_item(
+        &mut self,
+        prefs: &mut crate::prefs::PrefsWindow,
+        item: fraqon_overlay::PrefsItem,
+    ) {
+        use fraqon_overlay::PrefsItem as I;
+        match item {
+            I::Tab(tab) => {
+                prefs.tab = tab;
+                return;
+            }
+            I::Theme(index) => {
+                if let Some(mode) = ThemeMode::ALL.get(index) {
+                    self.settings.theme = *mode;
+                    self.sync_theme();
+                }
+            }
+            I::Hotkey(index) => {
+                if let Some(preset) = HotkeyPreset::ALL.get(index) {
+                    self.switch_hotkey(*preset);
+                }
+            }
+            I::Launch => {
+                let want = !self.settings.launch_at_login;
+                match crate::prefs::set_launch_at_login(want) {
+                    Ok(()) => {
+                        self.settings.launch_at_login = want;
+                        tracing::info!(
+                            "登录自启动：{}（LaunchAgent {}）",
+                            if want { "已开启" } else { "已关闭" },
+                            if want { "已写入" } else { "已删除" }
+                        );
+                    }
+                    Err(err) => tracing::error!("切换登录自启动失败：{err}"),
+                }
+            }
+            I::CopyAfter => {
+                self.settings.copy_after_capture = !self.settings.copy_after_capture;
+            }
+            I::Snap => self.settings.snap_windows = !self.settings.snap_windows,
+            I::Magnifier => self.settings.magnifier = !self.settings.magnifier,
+            I::AutoSave => self.settings.auto_save = !self.settings.auto_save,
+            I::ChooseDir => {
+                if let Some(dir) = crate::prefs::choose_directory(Some(&self.settings.target_dir()))
+                {
+                    self.settings.save_dir = Some(dir);
+                }
+            }
+            I::Format(index) => {
+                if let Some(format) = SaveFormat::ALL.get(index) {
+                    self.settings.format = *format;
+                }
+            }
+            I::Quality => {}
+            I::Tool(index) => {
+                if let Some(tool) = DefaultTool::ALL.get(index) {
+                    self.settings.default_tool = *tool;
+                }
+            }
+            I::LinkSnipLite => {
+                crate::output::open_url("https://github.com/GxDongV/SnipLite");
+            }
+            I::LinkTendedero => {
+                crate::output::open_url("https://github.com/alejandroBUJAN/tendedero");
+            }
+        }
+        self.persist();
     }
 
     /// C：把光标下那一点的颜色（`#RRGGBB`）放进剪贴板。
@@ -1074,6 +1381,40 @@ impl App {
             rect.bottom() as f32 * scale,
         )
     }
+}
+
+/// 热键预设 → 平台热键。
+fn hotkey_for(preset: HotkeyPreset) -> Hotkey {
+    let key = match preset {
+        HotkeyPreset::F1 => PlatformKey::Function(1),
+        HotkeyPreset::F2 => PlatformKey::Function(2),
+        HotkeyPreset::F3 => PlatformKey::Function(3),
+    };
+    Hotkey::new(Modifiers::none(), key)
+}
+
+fn tool_for(tool: DefaultTool) -> Tool {
+    match tool {
+        DefaultTool::Rect => Tool::Rect,
+        DefaultTool::Arrow => Tool::Arrow,
+        DefaultTool::Text => Tool::Text,
+    }
+}
+
+/// 系统当前是否深色。用 AppKit 的 effectiveAppearance，而不是某个窗口的
+/// 外观状态——偏好窗口可能还没建，覆盖层也可能还没开。
+fn system_is_dark() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.effectiveAppearance()
+        .name()
+        .to_string()
+        .contains("Dark")
 }
 
 /// 抓一帧整屏。抽成函数是为了让线程体保持最小。

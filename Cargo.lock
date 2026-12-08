@@ -665,6 +665,7 @@ dependencies = [
  "chrono",
  "fraqon-capture",
  "fraqon-capture-mac",
+ "fraqon-config",
  "fraqon-core",
  "fraqon-overlay",
  "fraqon-pin",
@@ -714,6 +715,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fraqon-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "fraqon-core"
 version = "0.1.0"
 
@@ -732,6 +742,7 @@ name = "fraqon-overlay"
 version = "0.1.0"
 dependencies = [
  "fraqon-capture",
+ "fraqon-config",
  "fraqon-core",
  "fraqon-ui",
  "skia-safe",

@@ -12,6 +12,7 @@
 #![cfg(target_os = "macos")]
 
 use fraqon_capture::Frame;
+use fraqon_config::{SaveFormat, Settings};
 
 /// 截图落盘的结果。
 #[derive(Debug, Clone)]
@@ -19,9 +20,11 @@ pub(crate) struct SavedShot {
     pub path: std::path::PathBuf,
 }
 
-/// 把裁好的帧编成 PNG。慢（几十毫秒），只在后台线程调用。
-pub(crate) fn encode_png(frame: &Frame) -> Result<Vec<u8>, String> {
-    use skia_safe::{AlphaType, ColorType, Data, ImageInfo};
+/// 把裁好的帧编码成图片。慢（几十毫秒），只在后台线程调用。
+///
+/// PNG 走默认档（Skia 的 PNG 不吃 `quality`），JPEG / WebP 用用户设的质量。
+pub(crate) fn encode(frame: &Frame, format: SaveFormat, quality: u8) -> Result<Vec<u8>, String> {
+    use skia_safe::{AlphaType, ColorType, Data, EncodedImageFormat, ImageInfo};
 
     let info = ImageInfo::new(
         (frame.size.width as i32, frame.size.height as i32),
@@ -33,9 +36,16 @@ pub(crate) fn encode_png(frame: &Frame) -> Result<Vec<u8>, String> {
     let image = skia_safe::images::raster_from_data(&info, data, frame.size.width as usize * 4)
         .ok_or("raster_from_data 失败")?;
     #[allow(deprecated)]
-    let encoded = image
-        .encode_to_data(skia_safe::EncodedImageFormat::PNG)
-        .ok_or("PNG 编码失败")?;
+    let encoded = match format {
+        SaveFormat::Png => image.encode_to_data(EncodedImageFormat::PNG),
+        SaveFormat::Jpeg => {
+            image.encode_to_data_with_quality(EncodedImageFormat::JPEG, u32::from(quality))
+        }
+        SaveFormat::Webp => {
+            image.encode_to_data_with_quality(EncodedImageFormat::WEBP, u32::from(quality))
+        }
+    }
+    .ok_or("图片编码失败")?;
     Ok(encoded.as_bytes().to_vec())
 }
 
@@ -166,25 +176,15 @@ pub(crate) fn append_png(png: &[u8]) -> Result<bool, String> {
     }
 }
 
-/// 截图默认目录：`~/Pictures/Fraqon`。
-pub(crate) fn default_dir() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(home)
-        .join("Pictures")
-        .join("Fraqon")
-}
-
-pub(crate) fn default_path() -> std::path::PathBuf {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    default_dir().join(format!("fraqon-{stamp}.png"))
-}
-
 /// 写盘；同一秒内连拍两张时自动加 `-2`、`-3` 后缀，不覆盖上一张。
-pub(crate) fn save(png: &[u8]) -> Result<SavedShot, String> {
-    let dir = default_dir();
+/// 目录与格式都来自偏好设置。
+pub(crate) fn save(bytes: &[u8], settings: &Settings) -> Result<SavedShot, String> {
+    let dir = settings.target_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
 
-    let base = default_path();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let ext = settings.format.extension();
+    let base = dir.join(format!("fraqon-{stamp}.{ext}"));
     let mut path = base.clone();
     let mut index = 1;
     while path.exists() {
@@ -194,16 +194,21 @@ pub(crate) fn save(png: &[u8]) -> Result<SavedShot, String> {
             .and_then(|s| s.to_str())
             .unwrap_or("fraqon");
         let parent = base.parent().unwrap_or(std::path::Path::new("."));
-        path = parent.join(format!("{stem}-{index}.png"));
+        path = parent.join(format!("{stem}-{index}.{ext}"));
     }
 
-    std::fs::write(&path, png).map_err(|e| format!("写文件失败：{e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("写文件失败：{e}"))?;
     Ok(SavedShot { path })
 }
 
 /// 在 Finder 里打开截图目录。
-pub(crate) fn reveal_dir() {
-    let dir = default_dir();
+pub(crate) fn reveal_dir(settings: &Settings) {
+    let dir = settings.target_dir();
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::process::Command::new("open").arg(&dir).spawn();
+}
+
+/// 用系统浏览器打开一个 URL。
+pub(crate) fn open_url(url: &str) {
+    let _ = std::process::Command::new("open").arg(url).spawn();
 }
