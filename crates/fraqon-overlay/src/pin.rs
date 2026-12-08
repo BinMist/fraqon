@@ -7,7 +7,7 @@
 
 use fraqon_capture::Frame;
 use fraqon_core::geometry::{Logical, Point, Rect as LogicalRect, Size};
-use fraqon_ui::{Color, Theme};
+use fraqon_ui::Color;
 use skia_safe::{
     AlphaType, Canvas, ColorType, Data, FilterMode, ImageInfo, Paint, PaintStyle, Rect,
     SamplingOptions,
@@ -80,7 +80,6 @@ pub fn render_pin(
     width: u32,
     height: u32,
     frame: &Frame,
-    theme: Theme,
     hover: Option<PinButton>,
     opacity: f32,
     // 圆角半径（物理像素）。0 就是直角。
@@ -140,17 +139,6 @@ pub fn render_pin(
             );
         }
     }
-
-    // 1px 边框：贴着缓冲内沿画，缩放到 4x 时也不会被裁掉。
-    let mut border = Paint::default();
-    border.set_anti_alias(false);
-    border.set_style(PaintStyle::Stroke);
-    border.set_stroke_width(1.0);
-    border.set_color(skia_to_color(theme.border));
-    canvas.draw_rect(
-        Rect::from_ltrb(0.5, 0.5, width as f32 - 0.5, height as f32 - 0.5),
-        &border,
-    );
 
     if show_buttons && hover.is_some() {
         // 缓冲是物理像素，控件按逻辑点布局，得把 scale 传进来。

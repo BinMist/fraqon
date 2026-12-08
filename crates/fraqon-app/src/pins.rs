@@ -15,7 +15,6 @@ use fraqon_capture::Frame;
 use fraqon_core::Point;
 use fraqon_overlay::pin::PinButton;
 use fraqon_pin::{Logical, PinState};
-use fraqon_ui::Theme;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowLevel};
@@ -108,7 +107,6 @@ impl PinWindow {
             w,
             h,
             &self.frame,
-            Theme::DARK,
             self.hover,
             self.state.opacity(),
             self.options.corner * self.frame.scale as f32,
