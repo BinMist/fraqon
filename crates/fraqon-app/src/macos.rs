@@ -1882,32 +1882,69 @@ impl App {
             return;
         }
         let shown = usize::from(self.settings.shelf_keep.max(1));
-        let items: Vec<(skia_safe::Image, String, usize, Vec<u8>, bool)> = self
-            .history
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.kind == crate::history::Kind::Image)
-            .filter_map(|(index, entry)| {
-                // 卡片按 2× 像素画，128px 的列表缩略图会糊；这里按需重解一张高清的。
-                let thumb = crate::history::preview_image(&entry.bytes, 1024.0)
-                    .or_else(|| entry.thumb.clone())?;
-                let label = format!(
-                    "{} · {}",
-                    crate::history::when(entry.at),
-                    entry.preview()
-                );
-                Some((thumb, label, index, entry.bytes.clone(), entry.png))
-            })
-            .take(shown)
-            .collect();
-        if items.is_empty() {
+        // 照片在前、便签在后：绳上先看截图，再看最近复制的文字 / 网址。
+        let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
+        for (index, entry) in self.history.entries.iter().enumerate() {
+            if cards.len() >= shown {
+                break;
+            }
+            if entry.kind != crate::history::Kind::Image {
+                continue;
+            }
+            // 卡片按 2× 像素画，128px 的列表缩略图会糊；这里按需重解一张高清的。
+            let Some(thumb) = crate::history::preview_image(&entry.bytes, 1024.0)
+                .or_else(|| entry.thumb.clone())
+            else {
+                continue;
+            };
+            let label = format!(
+                "{} · {}",
+                crate::history::when(entry.at),
+                entry.preview()
+            );
+            cards.push(crate::panels::ShelfCard::Photo {
+                image: thumb,
+                label,
+                index,
+                bytes: entry.bytes.clone(),
+                png: entry.png,
+            });
+        }
+        // 文字卡最多挂 3 张，别把照片挤没了。
+        const NOTES: usize = 3;
+        let mut notes = 0usize;
+        for (index, entry) in self.history.entries.iter().enumerate() {
+            if notes >= NOTES {
+                break;
+            }
+            if !matches!(entry.kind, crate::history::Kind::Text | crate::history::Kind::Link) {
+                continue;
+            }
+            let text = entry.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let link = entry.kind == crate::history::Kind::Link;
+            let label = format!(
+                "{} · {}",
+                crate::history::when(entry.at),
+                if link { "网址" } else { "文本" }
+            );
+            cards.push(crate::panels::ShelfCard::Note {
+                text: text.to_string(),
+                label,
+                index,
+                link,
+            });
+            notes += 1;
+        }
+        if cards.is_empty() {
             tracing::info!("晾衣绳：还没有截图");
         }
         let width = crate::panels::screen_width();
         let size = self.settings.shelf_size;
         let Some(panel) =
-            crate::panels::Panel::new_shelf(event_loop, items, width, size.height(), size.card_width())
+            crate::panels::Panel::new_shelf(event_loop, cards, width, size.height(), size.card_width())
         else {
             tracing::error!("晾衣绳建不出来");
             return;

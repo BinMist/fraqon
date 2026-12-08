@@ -23,10 +23,14 @@ const CLOSE_R: f32 = 9.5;
 const CLOSE_INSET: f32 = 13.0;
 const MARGIN: f32 = 26.0;
 
-/// 一张挂上来的截图。
+/// 绳上的一张卡：有图就是照片，没图就是便签（剪贴板文字或网址）。
 #[allow(missing_debug_implementations)]
 pub struct Item<'a> {
-    pub image: &'a Image,
+    pub image: Option<&'a Image>,
+    /// 便签正文；照片为空。
+    pub text: &'a str,
+    /// 是不是网址卡：右下角标域名、左沿加一道强调色。
+    pub link: bool,
     pub label: String,
 }
 
@@ -268,61 +272,170 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             &blur,
         );
 
-        // 白相框
-        let mut frame = Paint::default();
-        frame.set_anti_alias(true);
-        frame.set_color(if hovered {
-            Color::WHITE
-        } else {
-            Color::from_argb(245, 252, 252, 254)
-        });
-        canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &frame);
+        if let Some(image) = item.image {
+            // 白相框
+            let mut frame = Paint::default();
+            frame.set_anti_alias(true);
+            frame.set_color(if hovered {
+                Color::WHITE
+            } else {
+                Color::from_argb(245, 252, 252, 254)
+            });
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &frame);
 
-        // 照片本体：居中裁剪，铺满白边以内。
-        let inner = Rect::from_xywh(
-            rect.left() + FRAME,
-            rect.top() + FRAME,
-            cw - FRAME * 2.0,
-            ch - FRAME * 2.0,
-        );
-        let (iw, ih) = (item.image.width() as f32, item.image.height() as f32);
-        if iw > 0.0 && ih > 0.0 {
-            let fit = (inner.width() / iw).max(inner.height() / ih);
-            let (tw, th) = (iw * fit, ih * fit);
-            let tx = inner.left() + (inner.width() - tw) / 2.0;
-            let ty = inner.top() + (inner.height() - th) / 2.0;
-            canvas.save();
-            canvas.clip_rect(inner, ClipOp::Intersect, true);
-            canvas.draw_image_rect_with_sampling_options(
-                item.image,
-                None,
-                Rect::from_xywh(tx, ty, tw, th),
-                skia_safe::SamplingOptions::from(skia_safe::CubicResampler::mitchell()),
-                &Paint::default(),
+            // 照片本体：居中裁剪，铺满白边以内。
+            let inner = Rect::from_xywh(
+                rect.left() + FRAME,
+                rect.top() + FRAME,
+                cw - FRAME * 2.0,
+                ch - FRAME * 2.0,
             );
-            canvas.restore();
-        }
+            let (iw, ih) = (image.width() as f32, image.height() as f32);
+            if iw > 0.0 && ih > 0.0 {
+                let fit = (inner.width() / iw).max(inner.height() / ih);
+                let (tw, th) = (iw * fit, ih * fit);
+                let tx = inner.left() + (inner.width() - tw) / 2.0;
+                let ty = inner.top() + (inner.height() - th) / 2.0;
+                canvas.save();
+                canvas.clip_rect(inner, ClipOp::Intersect, true);
+                canvas.draw_image_rect_with_sampling_options(
+                    image,
+                    None,
+                    Rect::from_xywh(tx, ty, tw, th),
+                    skia_safe::SamplingOptions::from(skia_safe::CubicResampler::mitchell()),
+                    &Paint::default(),
+                );
+                canvas.restore();
+            }
 
-        // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
-        let clip_w = 16.0;
-        let clip_h = 28.0;
-        // 夹子跨在绳上：绳比照片上沿高 18px，夹子拉长到 44 才像真夹子那样探出绳头、咬住相框。
-        let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 28.0, clip_w, clip_h + 16.0);
-        let mut clip_paint = Paint::default();
-        clip_paint.set_anti_alias(true);
-        clip_paint.set_color(if dark {
-            Color::from_argb(230, 92, 94, 102)
+            // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
+            let clip_w = 16.0;
+            let clip_h = 28.0;
+            // 夹子跨在绳上：绳比照片上沿高 18px，夹子拉长到 44 才像真夹子那样探出绳头、咬住相框。
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 28.0, clip_w, clip_h + 16.0);
+            let mut clip_paint = Paint::default();
+            clip_paint.set_anti_alias(true);
+            clip_paint.set_color(if dark {
+                Color::from_argb(230, 92, 94, 102)
+            } else {
+                Color::from_argb(235, 124, 126, 134)
+            });
+            canvas.draw_rrect(RRect::new_rect_xy(clip, 4.0, 4.0), &clip_paint);
+            let mut shine = Paint::default();
+            shine.set_anti_alias(true);
+            shine.set_color(Color::from_argb(120, 255, 255, 255));
+            canvas.draw_rect(
+                Rect::from_xywh(clip.left() + 3.0, clip.top() + 3.0, 2.0, clip.height() - 10.0),
+                &shine,
+            );
         } else {
-            Color::from_argb(235, 124, 126, 134)
-        });
-        canvas.draw_rrect(RRect::new_rect_xy(clip, 4.0, 4.0), &clip_paint);
-        let mut shine = Paint::default();
-        shine.set_anti_alias(true);
-        shine.set_color(Color::from_argb(120, 255, 255, 255));
-        canvas.draw_rect(
-            Rect::from_xywh(clip.left() + 3.0, clip.top() + 3.0, 2.0, clip.height() - 10.0),
-            &shine,
-        );
+            // 便签：一张纸，不装相框。网址卡在左沿加一道强调色，一眼能和普通文字分开。
+            let mut paper = Paint::default();
+            paper.set_anti_alias(true);
+            let base = if dark {
+                Color::from_argb(238, 52, 54, 62)
+            } else {
+                Color::from_argb(246, 255, 247, 219)
+            };
+            paper.set_color(if hovered {
+                if dark {
+                    Color::from_argb(244, 62, 64, 74)
+                } else {
+                    Color::from_argb(252, 255, 250, 226)
+                }
+            } else {
+                base
+            });
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &paper);
+            if item.link {
+                let mut edge = Paint::default();
+                edge.set_anti_alias(true);
+                edge.set_color(skia_color(scene.theme.accent));
+                canvas.draw_rrect(
+                    RRect::new_rect_xy(Rect::from_xywh(rect.left(), rect.top(), 3.0, ch), 1.5, 1.5),
+                    &edge,
+                );
+            }
+            // 夹子同款，只是不压相框。
+            let clip_w = 16.0;
+            let clip_h = 28.0;
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 28.0, clip_w, clip_h + 16.0);
+            let mut clip_paint = Paint::default();
+            clip_paint.set_anti_alias(true);
+            clip_paint.set_color(if dark {
+                Color::from_argb(230, 92, 94, 102)
+            } else {
+                Color::from_argb(235, 124, 126, 134)
+            });
+            canvas.draw_rrect(RRect::new_rect_xy(clip, 4.0, 4.0), &clip_paint);
+
+            // 正文：按卡宽折行，行数按卡高截断；最后一行放不下的字用省略号收尾。
+            let body = ui_font(10.5, false);
+            let mut ink = Paint::default();
+            ink.set_anti_alias(true);
+            ink.set_color(if dark {
+                Color::from_argb(235, 233, 234, 238)
+            } else {
+                Color::from_argb(240, 44, 46, 52)
+            });
+            let pad = 9.0;
+            let limit = cw - pad * 2.0 - if item.link { 3.0 } else { 0.0 };
+            let line_h = 14.0;
+            let top = rect.top() + pad;
+            let bottom = rect.bottom() - 17.0;
+            let max_lines = (((bottom - top) / line_h).floor() as usize).max(1);
+            let mut lines: Vec<String> = Vec::new();
+            let mut current = String::new();
+            let mut clipped = false;
+            'wrap: for ch in item.text.chars() {
+                if ch == '\n' {
+                    lines.push(std::mem::take(&mut current));
+                    if lines.len() >= max_lines {
+                        clipped = true;
+                        break 'wrap;
+                    }
+                    continue;
+                }
+                let mut probe = current.clone();
+                probe.push(ch);
+                if body.measure_str(&probe, None).0 > limit && !current.is_empty() {
+                    lines.push(std::mem::take(&mut current));
+                    if lines.len() >= max_lines {
+                        clipped = true;
+                        break 'wrap;
+                    }
+                }
+                current.push(ch);
+            }
+            if !current.is_empty() && lines.len() < max_lines {
+                lines.push(current);
+            }
+            if clipped {
+                if let Some(last) = lines.last_mut() {
+                    let mut chars: Vec<char> = last.chars().collect();
+                    while !chars.is_empty()
+                        && body.measure_str(&format!("{}…", chars.iter().collect::<String>()), None).0
+                            > limit
+                    {
+                        chars.pop();
+                    }
+                    *last = format!("{}…", chars.into_iter().collect::<String>().trim_end());
+                }
+            }
+            for (row, text) in lines.iter().enumerate() {
+                if text.is_empty() {
+                    continue;
+                }
+                text_at(
+                    canvas,
+                    text,
+                    &body,
+                    rect.left() + pad + if item.link { 3.0 } else { 0.0 },
+                    top + line_h * (row as f32 + 1.0) - 4.0,
+                    &ink,
+                );
+            }
+        }
 
         // 标签：相框底下单独一行小字，悬停时换成强调色。
         let mut label = Paint::default();

@@ -93,6 +93,24 @@ pub(crate) enum Action {
     ToggleExclude(usize),
 }
 
+/// 绳上的一张卡：照片来自剪贴板图片，便签来自剪贴板文字 / 网址。
+pub(crate) enum ShelfCard {
+    Photo {
+        image: Image,
+        label: String,
+        /// 剪贴板历史里的下标，点击时写回它。
+        index: usize,
+        bytes: Vec<u8>,
+        png: bool,
+    },
+    Note {
+        text: String,
+        label: String,
+        index: usize,
+        link: bool,
+    },
+}
+
 pub(crate) struct Panel {
     pub(crate) window: Arc<Window>,
     presenter: Presenter,
@@ -117,6 +135,8 @@ pub(crate) struct Panel {
     clip_query: String,
     /// 排除应用窗的行。
     exclude_rows: Vec<fraqon_overlay::applist::Row>,
+    /// 晾衣绳上的卡（照片 / 便签 / 网址），顺序即从左到右。
+    shelf_cards: Vec<ShelfCard>,
     /// 晾衣绳每张卡片对应的「历史下标 + PNG 字节」，拖拽和预览要用。
     shelf_meta: Vec<(usize, Vec<u8>, bool)>,
 
@@ -157,10 +177,10 @@ impl Panel {
         Some(panel)
     }
 
-    /// 晾衣绳：`items` 是（历史下标、PNG 字节、说明）。
+    /// 晾衣绳：照片与便签混排，顺序即从左到右。
     pub(crate) fn new_shelf(
         event_loop: &ActiveEventLoop,
-        items: Vec<(Image, String, usize, Vec<u8>, bool)>,
+        cards: Vec<ShelfCard>,
         width: f64,
         height: f64,
         card: f32,
@@ -173,14 +193,15 @@ impl Panel {
             Kind::Shelf,
         )?;
         panel.shelf_card = card;
-        // 缩略图已经是解码好的小图，直接用，不重新解原图。
-        panel.images = items.iter().map(|(image, ..)| image.clone()).collect();
-        panel.labels = items.iter().map(|(_, label, ..)| label.clone()).collect();
         set_nonactivating(&panel.window);
-        panel.shelf_meta = items
-            .into_iter()
-            .map(|(_, _, index, bytes, png)| (index, bytes, png))
+        panel.shelf_meta = cards
+            .iter()
+            .map(|card| match card {
+                ShelfCard::Photo { index, bytes, png, .. } => (*index, bytes.clone(), *png),
+                ShelfCard::Note { index, .. } => (*index, Vec::new(), false),
+            })
             .collect();
+        panel.shelf_cards = cards;
         panel.slide_from_top();
         Some(panel)
     }
@@ -331,6 +352,7 @@ impl Panel {
             clip_all: Vec::new(),
             clip_query: String::new(),
             exclude_rows: Vec::new(),
+            shelf_cards: Vec::new(),
             shelf_meta: Vec::new(),
             hover_record: None,
             opened: std::time::Instant::now(),
@@ -518,12 +540,21 @@ impl Panel {
             }
             Kind::Shelf => {
                 let items: Vec<fraqon_overlay::shelfview::Item> = self
-                    .images
+                    .shelf_cards
                     .iter()
-                    .zip(self.labels.iter())
-                    .map(|(image, label)| fraqon_overlay::shelfview::Item {
-                        image,
-                        label: label.clone(),
+                    .map(|card| match card {
+                        ShelfCard::Photo { image, label, .. } => fraqon_overlay::shelfview::Item {
+                            image: Some(image),
+                            text: "",
+                            link: false,
+                            label: label.clone(),
+                        },
+                        ShelfCard::Note { text, label, link, .. } => fraqon_overlay::shelfview::Item {
+                            image: None,
+                            text,
+                            link: *link,
+                            label: label.clone(),
+                        },
                     })
                     .collect();
                 let scene = fraqon_overlay::shelfview::Scene {
@@ -761,11 +792,10 @@ impl Panel {
     /// 晾衣绳要整窗透明，不能铺毛玻璃底。
     /// 从绳上摘掉一张：图、标签、原始字节三份对齐着删，然后重排。
     pub(crate) fn remove_shelf(&mut self, index: usize) {
-        if !self.is_shelf() || index >= self.images.len() {
+        if !self.is_shelf() || index >= self.shelf_cards.len() {
             return;
         }
-        self.images.remove(index);
-        self.labels.remove(index);
+        self.shelf_cards.remove(index);
         if index < self.shelf_meta.len() {
             self.shelf_meta.remove(index);
         }
@@ -793,7 +823,7 @@ impl Panel {
         let layout = fraqon_overlay::shelfview::layout(
             self.lw(),
             self.lh(),
-            self.images.len(),
+            self.shelf_cards.len(),
             self.shelf_card,
         );
         // 光标在菜单栏那一条（窗内 y<0）时不算悬停任何一张。
@@ -813,7 +843,7 @@ impl Panel {
 
     /// 绳上还有没有照片（摘光了就该收）。
     pub(crate) fn shelf_empty(&self) -> bool {
-        self.is_shelf() && self.images.is_empty()
+        self.is_shelf() && self.shelf_cards.is_empty()
     }
 
     pub(crate) fn is_shelf(&self) -> bool {
@@ -890,7 +920,7 @@ impl Panel {
                 let layout = fraqon_overlay::shelfview::layout(
             self.lw(),
             self.lh(),
-            self.images.len(),
+            self.shelf_cards.len(),
             self.shelf_card,
         );
                 self.hover = fraqon_overlay::shelfview::hit(&layout, x, y);
@@ -952,7 +982,7 @@ impl Panel {
                 let layout = fraqon_overlay::shelfview::layout(
             self.lw(),
             self.lh(),
-            self.images.len(),
+            self.shelf_cards.len(),
             self.shelf_card,
         );
                 if let Some(index) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
@@ -964,8 +994,11 @@ impl Panel {
                 };
                 self.selected = Some(index);
                 if self.modifiers.alt_key() {
-                    self.drag_shelf(index);
-                    return Action::None;
+                    // 便签没有文件可拖，按住 ⌥ 就当普通点击。
+                    if matches!(self.shelf_cards.get(index), Some(ShelfCard::Photo { .. })) {
+                        self.drag_shelf(index);
+                        return Action::None;
+                    }
                 }
                 // 点一下就是「拿这张去用」：写回剪贴板并收起晾衣绳。
                 match self.shelf_meta.get(index) {
@@ -1043,7 +1076,9 @@ impl Panel {
         if let (Key::Named(winit::keyboard::NamedKey::Space), Kind::Shelf, Some(index)) =
             (key, &self.kind, self.selected.or(self.hover))
         {
-            self.shelf_quick_look(index);
+            if matches!(self.shelf_cards.get(index), Some(ShelfCard::Photo { .. })) {
+                self.shelf_quick_look(index);
+            }
             return Action::None;
         }
         if let (Key::Named(winit::keyboard::NamedKey::Escape), Kind::Shelf) = (key, &self.kind) {
