@@ -1336,3 +1336,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 搜索窗打开即默认选中第一条（hover 态有浅底），回车直接写回剪贴板。
 - 热键改成开关：⌥K 开着再按收起；⌥P 对命令面板 / 插件市场同样开关，不重建窗。
 - 验证：`FRAQON_AUTOSEARCH=1500 FRAQON_SEARCHQ="截图 索引"` → 1 条命中、「截图」蓝色高亮，截图 `/tmp/fq/search5.png`；空查询占位词与引导窗无搜索框一并回归。
+
+## §50 插件市场：安装前确认页
+
+- 流程：市场点条目/回车 → 先弹「安装插件」确认窗（560×220，居上），列出「安装『名称 v版本』」与「取消」两行，右侧标 SHA-256 前 8 位；点「安装」（或回车）才真正下载，点「取消」、Esc、右上 × 都只关窗不下载。
+- 实现：`panels::Kind::Confirm`、`Action::ConfirmYes/ConfirmNo`、`Panel::new_confirm`；`clipview::Scene.count` 新增开关，确认窗不画「N 条」；`macos.rs` 的记录 `pending_market`、事件 `MarketConfirm`，`Action::MarketInstall` 改为先确认。
+- 联调钩子：`FRAQON_AUTOCONFIRM=1`（市场开出 900ms 后自动进确认窗）。
+- 验证：本地索引 + demo 包，确认窗截图 `/tmp/fq/confirm4.png`；`AUTOINSTALL=1 + AUTOCONFIRM=1` 走完确认后安装，日志「插件已安装：市场示例」，`plugins/marketdemo` 重新落地。
+- 未做：已安装条目的「升级/重装」文案区分、确认页展示插件命令清单。

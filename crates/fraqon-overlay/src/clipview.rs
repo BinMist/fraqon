@@ -125,6 +125,8 @@ pub struct Scene<'a> {
     pub icons: bool,
     /// 搜索框占位词；`None` 用默认的「搜索」。
     pub placeholder: Option<&'a str>,
+    /// 标题右边画不画「N 条」计数（确认窗这种按钮列表不画）。
+    pub count: bool,
     /// 需要高亮的关键词（空格分词），`None` 不画。
     pub highlight: Option<&'a str>,
     /// 画不画右上角关闭按钮。
@@ -170,17 +172,19 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         scene.theme.text_primary,
     );
     let title = scene.title.unwrap_or_else(|| t(Key::ClipTitle));
-    let count = i18n::count(scene.rows.len());
-    let cw = ui_font(12.0, false).measure_str(&count, None).0;
-    text_at(
-        canvas,
-        &count,
-        PAD + ui_font(15.0, false).measure_str(title, None).0 + 10.0,
-        30.0,
-        12.0,
-        scene.theme.text_secondary,
-    );
-    let _ = cw;
+    if scene.count {
+        let count = i18n::count(scene.rows.len());
+        let cw = ui_font(12.0, false).measure_str(&count, None).0;
+        text_at(
+            canvas,
+            &count,
+            PAD + ui_font(15.0, false).measure_str(title, None).0 + 10.0,
+            30.0,
+            12.0,
+            scene.theme.text_secondary,
+        );
+        let _ = cw;
+    }
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_color(skia_color(scene.theme.border));

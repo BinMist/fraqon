@@ -58,6 +58,8 @@ pub(crate) enum Kind {
     Market,
     /// 首启权限引导：两行按钮，不走搜索框输入。
     Guide,
+    /// 安装前确认：一行「安装」、一行「取消」。
+    Confirm,
 }
 
 /// 录屏后处理面板的状态。图片只在这里留一份像素。
@@ -103,6 +105,9 @@ pub(crate) enum Action {
     MarketInstall(usize),
     /// 权限引导：第 n 行（0 = 打开系统设置，1 = 重新检查）。
     Guide(usize),
+    /// 确认安装 / 取消。
+    ConfirmYes,
+    ConfirmNo,
     /// 按当前裁剪框 + 压缩档导出。
     RecordSave {
         x: u32,
@@ -318,6 +323,35 @@ impl Panel {
 
     pub(crate) fn is_note_edit(&self) -> bool {
         matches!(self.kind, Kind::NoteEdit)
+    }
+
+    /// 安装前确认窗：标题「安装插件」，两行按钮。
+    pub(crate) fn new_confirm(
+        event_loop: &ActiveEventLoop,
+        rows: Vec<clipview::Row>,
+    ) -> Option<Self> {
+        let mut panel = Self::new_styled(
+            event_loop,
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ConfirmTitle)),
+            f64::from(clipview::PANEL_W),
+            220.0,
+            Kind::Confirm,
+            false,
+            true,
+        )?;
+        panel.center_top();
+        let _ = panel
+            .window
+            .request_inner_size(winit::dpi::LogicalSize::new(
+                f64::from(clipview::PANEL_W),
+                220.0,
+            ));
+        panel.center_top();
+        panel.clip_all = rows;
+        panel.apply_clip_filter();
+        focus(&panel.window);
+        panel.join_all_spaces();
+        Some(panel)
     }
 
     /// 权限引导窗：和搜索窗同一套列表，只放两行操作。
@@ -808,7 +842,11 @@ impl Panel {
                     icons: true,
                     placeholder: None,
                     highlight: None,
-                    close: true,
+                    close: matches!(
+                        &self.kind,
+                        Kind::Confirm | Kind::Search | Kind::Palette | Kind::Market
+                    ),
+                    count: !matches!(&self.kind, Kind::Confirm),
                 };
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
                 let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll)
@@ -891,8 +929,12 @@ impl Panel {
                     &scene,
                 );
             }
-            Kind::Search | Kind::Palette | Kind::Market | Kind::Guide => {
+            Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Confirm => {
                 let (title, empty) = match &self.kind {
+                    Kind::Confirm => (
+                        fraqon_i18n::t(fraqon_i18n::Key::ConfirmTitle),
+                        fraqon_i18n::t(fraqon_i18n::Key::ConfirmEmpty),
+                    ),
                     Kind::Guide => (
                         fraqon_i18n::t(fraqon_i18n::Key::GuideTitle),
                         fraqon_i18n::t(fraqon_i18n::Key::GuideEmpty),
@@ -920,7 +962,8 @@ impl Panel {
                     title: Some(title),
                     clear: false,
                     empty: Some(empty),
-                    search: !matches!(&self.kind, Kind::Guide),
+                    search: matches!(&self.kind, Kind::Search | Kind::Palette | Kind::Market),
+                    count: !matches!(&self.kind, Kind::Confirm),
                     icons: matches!(&self.kind, Kind::Palette | Kind::Market),
                     placeholder: matches!(&self.kind, Kind::Search)
                         .then(|| fraqon_i18n::t(fraqon_i18n::Key::SearchPlaceholder)),
@@ -1354,6 +1397,14 @@ impl Panel {
             }
             Kind::Record => {}
             Kind::NoteEdit => {}
+            Kind::Confirm => {
+                let layout =
+                    clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
+                self.hover = match clipview::hit(&layout, x, y) {
+                    Some(clipview::Hit::Row(index)) => Some(index),
+                    _ => None,
+                };
+            }
             Kind::Exclude => {
                 let layout = fraqon_overlay::applist::layout(
                     self.lw(),
@@ -1465,7 +1516,7 @@ impl Panel {
                     None => Action::None,
                 }
             }
-            Kind::Search | Kind::Palette | Kind::Market | Kind::Guide => {
+            Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Confirm => {
                 let layout =
                     clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 match clipview::hit(&layout, x, y) {
@@ -1476,6 +1527,13 @@ impl Panel {
                                 Kind::Palette => Action::PaletteRun(row.index),
                                 Kind::Market => Action::MarketInstall(row.index),
                                 Kind::Guide => Action::Guide(row.index),
+                                Kind::Confirm => {
+                                    if row.index == 0 {
+                                        Action::ConfirmYes
+                                    } else {
+                                        Action::ConfirmNo
+                                    }
+                                }
                                 _ => Action::CopySearch(row.index as u64),
                             };
                         }
@@ -1527,6 +1585,13 @@ impl Panel {
             }
             self.window.request_redraw();
             return Action::None;
+        }
+        if matches!(self.kind, Kind::Confirm) {
+            return match key {
+                Key::Named(winit::keyboard::NamedKey::Escape) => Action::ConfirmNo,
+                Key::Named(winit::keyboard::NamedKey::Enter) => Action::ConfirmYes,
+                _ => Action::None,
+            };
         }
         if self.is_guide() {
             if matches!(key, Key::Named(winit::keyboard::NamedKey::Escape)) {
@@ -1666,7 +1731,7 @@ impl Panel {
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
                         Kind::Record | Kind::Exclude | Kind::Shelf | Kind::NoteEdit => Action::None,
-                        Kind::Search | Kind::Palette | Kind::Market | Kind::Guide => self
+                        Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Confirm => self
                             .clip_rows
                             .first()
                             .map_or(Action::None, |row| Action::CopySearch(row.index as u64)),
@@ -1698,7 +1763,8 @@ impl Panel {
             | Kind::Search
             | Kind::Palette
             | Kind::Market
-            | Kind::Guide => None,
+            | Kind::Guide
+            | Kind::Confirm => None,
         }
     }
 

@@ -145,6 +145,8 @@ pub(crate) enum AppEvent {
     UpdateChecked(Result<crate::updates::Release, String>),
     /// 插件市场：装第 n 个条目（回事件循环起线程）。
     MarketInstall(usize),
+    /// 插件市场：先弹确认窗（记下待装下标）。
+    MarketConfirm(usize),
     /// 插件市场：索引拉回来了。
     MarketLoaded(Result<Vec<crate::market::Entry>, String>),
     /// 插件市场：某个插件装完了。
@@ -408,6 +410,8 @@ struct App {
     plugins: Vec<crate::plugins::Plugin>,
     /// 市场索引条目（面板打开时拉一次）。
     market: Vec<crate::market::Entry>,
+    /// 确认窗正在等哪个条目的「安装」。
+    pending_market: Option<usize>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -484,6 +488,7 @@ impl App {
             palette: Vec::new(),
             plugins: Vec::new(),
             market: Vec::new(),
+            pending_market: None,
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -2299,7 +2304,16 @@ impl App {
             crate::panels::Action::Close => self.close_panel(),
             crate::panels::Action::Guide(index) => self.run_guide(index),
             crate::panels::Action::MarketInstall(index) => {
-                let _ = self.proxy.send_event(AppEvent::MarketInstall(index));
+                let _ = self.proxy.send_event(AppEvent::MarketConfirm(index));
+            }
+            crate::panels::Action::ConfirmYes => {
+                if let Some(index) = self.pending_market.take() {
+                    let _ = self.proxy.send_event(AppEvent::MarketInstall(index));
+                }
+            }
+            crate::panels::Action::ConfirmNo => {
+                self.pending_market = None;
+                self.close_panel();
             }
             crate::panels::Action::PaletteRun(index) => {
                 // 这里没有 event_loop，转一圈再执行。
@@ -3066,6 +3080,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::UpdateChecked(result) => self.show_update(result),
             AppEvent::MarketLoaded(result) => self.show_market(event_loop, result),
             AppEvent::MarketInstall(index) => self.install_market(index),
+            AppEvent::MarketConfirm(index) => self.confirm_market(event_loop, index),
             AppEvent::MarketInstalled { name, result } => match result {
                 Ok(path) => {
                     tracing::info!("插件已安装：{name} -> {path}");
@@ -3660,6 +3675,57 @@ impl App {
         }
     }
 
+    /// 安装前确认：列清名字 / 版本 / 下载来源，点「安装」才真下载。
+    fn confirm_market(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+        let Some(entry) = self.market.get(index).cloned() else {
+            return;
+        };
+        self.pending_market = Some(index);
+        use fraqon_overlay::clipview;
+        let version = if entry.version.is_empty() {
+            String::new()
+        } else {
+            format!(" v{}", entry.version)
+        };
+        let rows = vec![
+            clipview::Row {
+                text: format!(
+                    "{}「{}{}」",
+                    fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall),
+                    entry.name,
+                    version
+                ),
+                when: String::new(),
+                kind: clipview::Kind::Text,
+                thumb: None,
+                index: 0,
+                source: format!(
+                    "SHA-256 {}",
+                    entry.sha256.chars().take(8).collect::<String>()
+                ),
+            },
+            clipview::Row {
+                text: fraqon_i18n::t(fraqon_i18n::Key::ConfirmCancel).to_owned(),
+                when: String::new(),
+                kind: clipview::Kind::Text,
+                thumb: None,
+                index: 1,
+                source: String::new(),
+            },
+        ];
+        match crate::panels::Panel::new_confirm(event_loop, rows) {
+            Some(panel) => {
+                panel.window.focus_window();
+                self.show_panel(panel);
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            None => tracing::error!("安装确认窗建不出来"),
+        }
+    }
+
     /// 装一个市场条目：下载 + 校验 + 解包都在线程里，回来再通知。
     fn install_market(&mut self, index: usize) {
         let Some(entry) = self.market.get(index).cloned() else {
@@ -3728,8 +3794,22 @@ impl App {
             .collect();
         tracing::info!("插件市场：{} 个条目", rows.len());
         // 自动化钩子：`FRAQON_AUTOINSTALL=1` 建完窗立刻装第一个（安装链路自检）。
+        if std::env::var("FRAQON_AUTOCONFIRM").is_ok() {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                let _ = proxy.send_event(AppEvent::MarketConfirm(0));
+            });
+        }
         if std::env::var("FRAQON_AUTOINSTALL").is_ok() {
-            self.install_market(0);
+            self.confirm_market(event_loop, 0);
+            if std::env::var("FRAQON_AUTOCONFIRM").is_ok() {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    let _ = proxy.send_event(AppEvent::MarketInstall(0));
+                });
+            }
             return;
         }
         match crate::panels::Panel::new_market(event_loop, rows) {
