@@ -234,20 +234,49 @@ impl Panel {
         event_loop: &ActiveEventLoop,
         editing: Option<(u64, &str)>,
     ) -> Option<Self> {
-        let mut panel = Self::new(
+        // 要能打字就得是真 key 窗口，所以这里走带激活的建窗：无边框，但把 App 拉到前台。
+        let mut panel = Self::new_styled(
             event_loop,
-            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ShelfTitle)),
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::NewNote)),
             f64::from(fraqon_overlay::noteedit::PW),
             f64::from(fraqon_overlay::noteedit::PH),
             Kind::NoteEdit,
+            false,
+            true,
         )?;
         panel.window.set_ime_allowed(true);
+        panel.center_top();
+        // AppKit 有时会把无边框窗拉成整屏宽，这里再钉一次尺寸。
+        let _ = panel
+            .window
+            .request_inner_size(winit::dpi::LogicalSize::new(
+                f64::from(fraqon_overlay::noteedit::PW),
+                f64::from(fraqon_overlay::noteedit::PH),
+            ));
+        // 摆位和改尺寸之后 AppKit 可能把 key 状态弄丢，再抢一次。
+        focus(&panel.window);
+        tracing::info!("便签编辑窗：{:?}", panel.window.inner_size());
         if let Some((id, text)) = editing {
             panel.note_editing = Some(id);
             panel.note_text = text.to_string();
         }
         panel.join_all_spaces();
         Some(panel)
+    }
+
+    /// 便签编辑窗：水平居中、离屏幕顶 120pt，别压住菜单栏。
+    fn center_top(&self) {
+        let Some(monitor) = self.window.current_monitor() else {
+            return;
+        };
+        let size = monitor.size();
+        let scale = monitor.scale_factor();
+        let (w, h) = (self.lw(), self.lh());
+        let x = (f64::from(size.width) / scale - f64::from(w)) / 2.0;
+        let y = 120.0 + crate::panels::top_inset() as f64;
+        self.window
+            .set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+        let _ = h;
     }
 
     /// 编辑窗里的草稿，回车时由 macos 取走落盘。
@@ -1142,6 +1171,7 @@ impl Panel {
     fn key(&mut self, key: &Key) -> Action {
         // 便签编辑窗：自己吃键盘，别让 Ctrl+C、Backspace 落到别处。
         if self.is_note_edit() {
+            tracing::info!("便签编辑窗收到按键：{key:?}");
             match key {
                 Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
                 Key::Named(winit::keyboard::NamedKey::Enter) => return Action::SaveNote,
@@ -1614,6 +1644,16 @@ fn focus(window: &Window) {
         }
         #[allow(deprecated)]
         let app = NSApplication::sharedApplication(mtm);
+        // 菜单栏应用（LSUIElement）默认是 accessory，系统不给它键盘焦点；
+        // 编辑便签这种要打字的窗得临时转成 regular 才能收到按键，关窗时再退回去。
+        #[allow(deprecated)]
+        app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+        tracing::info!("focus(): 抢前台（policy 已改）");
+        let running = objc2_app_kit::NSRunningApplication::currentApplication();
+        #[allow(deprecated)]
+        running.activateWithOptions(
+            objc2_app_kit::NSApplicationActivationOptions::ActivateIgnoringOtherApps,
+        );
         // `activate()` 在后台进程里常被系统忽略，先按老接口强行抢一次前台，
         // 否则录屏后处理窗弹出来时焦点还在别的 App 上，第一次点击只能用来激活。
         #[allow(deprecated)]

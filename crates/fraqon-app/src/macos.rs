@@ -3154,7 +3154,7 @@ impl App {
     fn show_panel(&mut self, panel: crate::panels::Panel) {
         self.downgrade_at = None;
         // 晾衣绳是「绳子挂在桌面上」，整窗透明，铺毛玻璃就成一块灰板了。
-        if self.settings.material && !panel.is_shelf() {
+        if self.settings.material && !panel.is_shelf() && !panel.is_note_edit() {
             crate::vibrancy::install(&panel.window);
         }
         self.panel = Some(panel);
