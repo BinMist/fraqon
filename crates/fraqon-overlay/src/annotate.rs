@@ -600,6 +600,30 @@ fn draw_arrow_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) 
     canvas.draw_path(&head.detach(), &fill);
 }
 
+/// 画笔图标：用户给的毛笔轮廓（笔头 + 斜笔杆），两条子路径合并成一条填充路径。
+fn draw_brush_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
+    let left = cx - size / 2.0;
+    let top = cy - size / 2.0;
+    let p = |x: f32, y: f32| (left + x * size, top + y * size);
+    let mut path = PathBuilder::new();
+    path.move_to(p(0.2388, 0.6336));
+    path.cubic_to(p(0.1904, 0.7174), p(0.2295, 1.0000), p(0.2399, 0.9821));
+    path.cubic_to(p(0.3237, 0.8369), p(0.4524, 0.9459), p(0.5422, 0.8088));
+    path.cubic_to(p(0.5905, 0.7250), p(0.5619, 0.6179), p(0.4781, 0.5697));
+    path.cubic_to(p(0.3943, 0.5212), p(0.2872, 0.5498), p(0.2388, 0.6336));
+    path.line_to(p(0.2388, 0.6336));
+    path.move_to(p(0.4986, 0.5338));
+    path.cubic_to(p(0.4506, 0.5061), p(0.3951, 0.5039), p(0.3473, 0.5225));
+    path.line_to(p(0.7018, 0.0277));
+    path.cubic_to(p(0.7182, 0.0057), p(0.7496, 0.0000), p(0.7746, 0.0145));
+    path.cubic_to(p(0.7985, 0.0282), p(0.8096, 0.0562), p(0.8009, 0.0809));
+    path.line_to(p(0.5819, 0.6477));
+    path.cubic_to(p(0.5716, 0.6015), p(0.5428, 0.5594), p(0.4986, 0.5338));
+    path.line_to(p(0.4986, 0.5338));
+
+    fill(canvas, &mut path, color);
+}
+
 fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
     let cx = rect.center_x();
     let cy = rect.center_y();
@@ -630,18 +654,7 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
         ToolbarButton::Ellipse => {
             canvas.draw_oval(Rect::from_xywh(cx - 8.0, cy - 6.5, 16.0, 13.0), &paint);
         }
-        ToolbarButton::Pen => {
-            // 笔身 + 笔尖：一根斜线加一个小实心三角，别画成「箭头」。
-            canvas.draw_line((cx - 7.0, cy + 7.0), (cx + 5.0, cy - 5.0), &paint);
-            let mut nib = PathBuilder::new();
-            nib.move_to((cx + 8.0, cy - 8.0));
-            nib.line_to((cx + 2.0, cy - 6.0));
-            nib.line_to((cx + 6.0, cy - 2.0));
-            nib.close();
-            let mut fill = paint.clone();
-            fill.set_style(PaintStyle::Fill);
-            canvas.draw_path(&nib.detach(), &fill);
-        }
+        ToolbarButton::Pen => draw_brush_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Highlight => draw_highlighter_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Mosaic => draw_mosaic_glyph(canvas, cx, cy, 19.0, fg),
         ToolbarButton::Arrow => draw_arrow_glyph(canvas, cx, cy, 19.0, fg),
