@@ -1168,3 +1168,21 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 新增离屏探针 `cargo run --release -p fraqon-app --example clip_probe`，出 `clip-probe-search-empty.png` / `clip-probe-fraqon.png` / `clip-probe-exclude.png` 三张。
 - 真机 `FRAQON_AUTOPREFS=6` 启动截图确认「剪贴板」页签在真实窗口里排版正常。
 - `cargo test --workspace` 全绿，clippy 零告警。
+
+## 39. 材质铺开到另外三块表面
+
+### 39.1 托盘下拉面板
+- 面板卡片原先用写死的 `argb(250)` 铺底，改读 `theme.surface.a`：材质开着时 surface 自带 180 的 alpha，模糊才透得出来；关掉材质就是原来的不透明观感。
+- 新建窗时把 `panel_theme()` 与 `material` 一起传进去，`vibrancy::install_rounded(window, 0.0, 10.0)` 在内容视图底层挂一层圆角 10pt 的 `NSVisualEffectView`，跟卡片同形，卡片外不会多出一圈方形模糊。
+
+### 39.2 贴图窗
+- `PinOptions` 增 `material`，建窗时按贴图圆角挂模糊层。贴图内容不透明时这层被完全盖住；把透明度降到 100% 以下才看得见。
+- `sync_material` 不再只看面板，已经钉在屏上的贴图也一并挂上 / 拆掉。
+
+### 39.3 录屏后处理窗
+- 这条路径本来就吃 `panel_theme()` + `show_panel` 里的 `vibrancy::install`；这轮顺手修掉贴图库删除分支用 `theme()` 而非 `panel_theme()`、导致一删就变回实底的问题。
+
+### 39.4 附带修的测试抖动
+- `fraqon-i18n` 的语言是全局原子量，三个 `set_lang` 的用例并行跑会互相踩（`tr_follows_every_non_chinese_language` 偶发失败）。加一把 `LANG_LOCK`，涉及切语言的用例先抢锁。
+
+验证：`cargo test --workspace` 全绿、clippy 零告警；真机以 `FRAQON_AUTOPREFS=3` 启动，材质开关在「效果」页可复验。
