@@ -49,6 +49,8 @@ pub(crate) enum MenuAction {
     CaptureLast,
     /// 滚动长截图：先框一条，之后自动滚着抓、拼成一张长图。
     CaptureLong,
+    /// 多窗口：点几个窗口，排成一列拼成一张。
+    CaptureMulti,
     Reveal,
     Preferences,
     Quit,
@@ -133,6 +135,8 @@ enum CaptureMode {
     LastRegion,
     /// 框完选区之后不标注，改成自动滚动抓帧拼长图。
     Long,
+    /// 点窗口累积选区，回车拼成一张。
+    Multi,
 }
 
 struct App {
@@ -149,6 +153,8 @@ struct App {
     tray: Option<TrayIcon>,
     /// 托盘里「预设区域 x × y」那条，改了尺寸要同步标题。
     tray_preset: Option<muda::MenuItem>,
+    /// 多窗口模式已选中的窗口（窗口坐标、逻辑点）。
+    multi: Vec<Rect<Logical>>,
     /// 热键/菜单触发到覆盖层首帧可交互的计时起点。
     trigger_at: Option<Instant>,
     /// 延时装截：到点再开工。`(到点时间, 这次怎么定选区)`。
@@ -194,6 +200,7 @@ impl App {
             presenter: None,
             renderer: None,
             scene: OverlayScene {
+                marks: Vec::new(),
                 theme: Theme::DARK,
                 selection: skia_safe::Rect::from_wh(0.0, 0.0),
                 cursor: (0.0, 0.0),
@@ -213,6 +220,7 @@ impl App {
             proxy,
             tray: None,
             tray_preset: None,
+            multi: Vec::new(),
             trigger_at: None,
             pending: None,
             mode: CaptureMode::Area,
@@ -500,6 +508,8 @@ impl App {
         self.scene.annotate = None;
         self.scene.hover = None;
         self.scene.snap = None;
+        self.scene.marks.clear();
+        self.multi.clear();
         self.scene.magnifier = None;
         self.snap_rect = None;
         self.snap_checked = None;
@@ -584,7 +594,7 @@ impl App {
                     CaptureMode::WindowUnderCursor => self.window_under_cursor(),
                     CaptureMode::Preset => Some(self.preset_rect()),
                     CaptureMode::LastRegion => self.last_region_rect(),
-                    CaptureMode::Long | CaptureMode::Area => None,
+                    CaptureMode::Long | CaptureMode::Multi | CaptureMode::Area => None,
                 };
                 if let Some(rect) = auto {
                     tracing::info!(
@@ -846,6 +856,8 @@ impl App {
                     && let Some(rect) = self.selection_logical
                 {
                     self.commit(rect);
+                } else if self.mode == CaptureMode::Multi && !self.multi.is_empty() {
+                    self.commit_multi(event_loop);
                 }
             }
             Key::Character(ch) if cmd => {
@@ -975,6 +987,88 @@ impl App {
         }
     }
 
+    /// 点一下窗口：没选就加进来，已选就摘掉。
+    fn toggle_multi(&mut self) {
+        let Some(rect) = self.snap_rect else {
+            tracing::debug!("这里没有可选的窗口");
+            return;
+        };
+        if let Some(pos) = self.multi.iter().position(|r| *r == rect) {
+            self.multi.remove(pos);
+            tracing::debug!("取消选中，剩 {} 个窗口", self.multi.len());
+        } else if self.multi.len() >= 6 {
+            tracing::info!("最多拼 6 个窗口，先按回车出图");
+            return;
+        } else {
+            self.multi.push(rect);
+            tracing::debug!("选中窗口，共 {} 个", self.multi.len());
+        }
+        self.scene.marks = self.multi.iter().map(|r| self.to_skia(*r)).collect();
+        self.redraw();
+    }
+
+    /// 多窗口拼图：按选中顺序竖着排一列，窗口之间留 16 pt 透明缝。
+    fn commit_multi(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(frame) = self.composed_multi() else {
+            tracing::warn!("多窗口拼图失败");
+            self.end_capture();
+            return;
+        };
+        tracing::info!(
+            "多窗口出图：{} 个窗口拼成 {:.0}×{:.0} px",
+            self.multi.len(),
+            frame.size.width,
+            frame.size.height
+        );
+        self.end_capture();
+        if self.settings.sound {
+            crate::output::play_capture_sound();
+        }
+        let preview = frame.clone();
+        self.commit_frame(frame);
+        self.show_result_preview(event_loop, preview);
+    }
+
+    fn composed_multi(&self) -> Option<Frame> {
+        let frame = self.frame.as_ref()?;
+        let scale = self.scale;
+        let gap = (16.0 * scale).round() as usize;
+        // 先把每块裁出来，再算画布：宽度取最宽的那块。
+        let mut pieces = Vec::with_capacity(self.multi.len());
+        for rect in &self.multi {
+            let crop = frame.crop(RectInPixels::new(
+                rect.origin.x * scale,
+                rect.origin.y * scale,
+                rect.size.width * scale,
+                rect.size.height * scale,
+            ))?;
+            pieces.push(crop);
+        }
+        let width = pieces.iter().map(|f| f.size.width as usize).max()?;
+        let height = pieces
+            .iter()
+            .map(|f| f.size.height as usize)
+            .sum::<usize>()
+            + gap * pieces.len().saturating_sub(1);
+        let mut canvas = vec![0u8; width * height * 4];
+        let mut top = 0;
+        for piece in &pieces {
+            let pw = piece.size.width as usize;
+            let ph = piece.size.height as usize;
+            for row in 0..ph {
+                let src = &piece.rgba[row * pw * 4..(row + 1) * pw * 4];
+                let dst = ((top + row) * width) * 4;
+                canvas[dst..dst + pw * 4].copy_from_slice(src);
+            }
+            top += ph + gap;
+        }
+        Some(Frame {
+            size: Size::new(width as f64, height as f64),
+            scale,
+            rgba: canvas.into(),
+        })
+    }
+
     /// 框完选区后切进长截图：覆盖层先收起，后台一边滚一边抓。
     ///
     /// 滚动靠合成滚轮事件打给光标所在的应用窗口，所以覆盖层必须先隐藏，
@@ -1037,7 +1131,7 @@ impl App {
                 }
                 let preview = frame.clone();
                 self.commit_frame(frame);
-                self.show_long_preview(event_loop, preview);
+                self.show_result_preview(event_loop, preview);
             }
             Err(err) => {
                 tracing::warn!("长截图中断：{err}");
@@ -1048,7 +1142,7 @@ impl App {
 
     /// 长图预览：按屏高 60% 等比缩小后钉在屏幕中间。缩放走 `frame.scale`，
     /// 贴图窗拿到的是「像素 / 该比例」，窗口尺寸自然跟着变。
-    fn show_long_preview(&mut self, event_loop: &ActiveEventLoop, mut frame: Frame) {
+    fn show_result_preview(&mut self, event_loop: &ActiveEventLoop, mut frame: Frame) {
         let vh = f64::from(self.size.height) / self.scale;
         let vw = f64::from(self.size.width) / self.scale;
         let natural = frame.size.height / frame.scale;
@@ -1372,6 +1466,10 @@ impl ApplicationHandler<AppEvent> for App {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::Area);
         }
+        if std::env::args().any(|arg| arg == "--capture-multi") && self.window.is_none() {
+            self.trigger_at = Some(Instant::now());
+            self.begin_capture(event_loop, CaptureMode::Multi);
+        }
         if std::env::args().any(|arg| arg == "--capture-long") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::Long);
@@ -1458,6 +1556,8 @@ impl ApplicationHandler<AppEvent> for App {
                     );
                     if self.editing() {
                         self.edit_press(event_loop, at);
+                    } else if self.mode == CaptureMode::Multi {
+                        // 多窗口是点选，不拖框：按下只留着，松手再算。
                     } else {
                         self.selection.press(self.to_logical(at));
                         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
@@ -1473,6 +1573,8 @@ impl ApplicationHandler<AppEvent> for App {
                             }
                             self.sync_annotate_view();
                         }
+                    } else if self.mode == CaptureMode::Multi {
+                        self.toggle_multi();
                     } else if let Some(rect) = self.selection.release() {
                         if self.mode == CaptureMode::Long {
                             self.start_long(rect);
@@ -1547,6 +1649,9 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::CaptureLong) => {
                 self.schedule_capture(event_loop, CaptureMode::Long)
             }
+            AppEvent::Menu(MenuAction::CaptureMulti) => {
+                self.schedule_capture(event_loop, CaptureMode::Multi)
+            }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
@@ -1603,7 +1708,7 @@ impl App {
                 .then(|| magnifier::layout(at, viewport, magnifier::ZOOM))
         });
 
-        if !self.settings.snap_windows {
+        if !self.settings.snap_windows && self.mode != CaptureMode::Multi {
             self.scene.snap = None;
             return;
         }

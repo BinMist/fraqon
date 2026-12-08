@@ -52,6 +52,8 @@ pub struct OverlayScene {
     pub magnifier: Option<Magnifier>,
     /// 是否从光标拉出十字辅助线（跟随偏好 `crosshair`）。
     pub crosshair: bool,
+    /// 多窗口模式里已经选中的窗口（物理像素），画成高亮描边。
+    pub marks: Vec<Rect>,
 }
 
 impl OverlayScene {
@@ -75,6 +77,7 @@ impl OverlayScene {
             snap: None,
             magnifier: None,
             crosshair: true,
+            marks: Vec::new(),
         }
     }
 }
@@ -201,6 +204,9 @@ impl OverlayRenderer {
         }
 
         draw_selection(canvas, scene);
+        for mark in &scene.marks {
+            draw_mark(canvas, *mark, scene.theme, scene.scale);
+        }
         if let Some(snap) = scene.snap {
             draw_snap(canvas, snap, scene.theme, scene.scale);
         }
@@ -312,6 +318,16 @@ fn draw_selection_border(canvas: &Canvas, sel: Rect, theme: Theme) {
 }
 
 /// 吸附高亮：整窗描边 + 四角加粗刻线，和「自己拖出来的选区」区分开。
+/// 已选中的窗口：细一号的实线描边，和悬停那套 L 形角标区分开。
+fn draw_mark(canvas: &Canvas, mark: Rect, theme: Theme, scale: f32) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(2.0 * scale);
+    paint.set_color(skia_color(theme.accent));
+    canvas.draw_rect(mark, &paint);
+}
+
 fn draw_snap(canvas: &Canvas, snap: Rect, theme: Theme, scale: f32) {
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
