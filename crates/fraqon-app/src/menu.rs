@@ -27,6 +27,9 @@ pub(crate) struct MenuWindow {
     /// 是否真的拿到过焦点。刚展开时 App 还在激活中，会先来一发
     /// `Focused(false)`；只有先 `true` 过，后面的 `false` 才是「点了别处」。
     pub(crate) focused: bool,
+    /// 面板展开的时刻。激活策略切换期间焦点会抖一下，这段时间里的
+    /// `Focused(false)` 不能当成「点了别处」。
+    pub(crate) shown_at: std::time::Instant,
     /// 最近一次光标位置（窗口内物理像素）。`MouseInput` 不带坐标，靠它命中。
     pub(crate) cursor: PhysicalPosition<f64>,
     size: (u32, u32),
@@ -95,6 +98,7 @@ impl MenuWindow {
             hover: None,
             theme,
             focused: false,
+            shown_at: std::time::Instant::now(),
             cursor: PhysicalPosition::new(0.0, 0.0),
             size: (size.width, size.height),
             scale,
@@ -131,11 +135,12 @@ impl MenuWindow {
         self.window.set_outer_position(PhysicalPosition::new(x, y));
     }
 
-    pub(crate) fn show(&self) {
+    pub(crate) fn show(&mut self) {
         use objc2::MainThreadMarker;
         use objc2_app_kit::{NSApplication, NSView};
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+        self.shown_at = std::time::Instant::now();
         self.window.set_visible(true);
         self.window.focus_window();
         // 无边框窗默认成不了 key window，鼠标移动/点击就都收不到。
@@ -148,6 +153,7 @@ impl MenuWindow {
             unsafe {
                 let view = &*appkit.ns_view.as_ptr().cast::<NSView>();
                 if let Some(ns) = view.window() {
+                    ns.orderFrontRegardless();
                     ns.makeKeyAndOrderFront(None);
                 }
                 NSApplication::sharedApplication(mtm).activate();

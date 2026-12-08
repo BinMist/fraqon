@@ -87,6 +87,7 @@ impl PrefsWindow {
         set_activation_policy(true);
         shown.set_visible(true);
         focus(&shown);
+        order_front(&shown);
         Some(this)
     }
 
@@ -176,6 +177,32 @@ impl Drop for PrefsWindow {
 ///
 /// `fullSizeContentView` 之后 `contentView` 从窗口顶边开始，标题栏是叠在上面的
 /// 独立视图（红绿灯可见、可点），所以我们要自己给顶部留出 56 pt。
+/// 强制上屏：激活策略刚切换时 `makeKeyAndOrderFront` 可能被系统推迟，
+/// 窗口会「建好了但看不见」，用 orderFrontRegardless 兜一层。
+fn order_front(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSView;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let Some(_mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: 主线程；ns_view 由 winit 持有且此刻存活。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        if let Some(ns) = view.window() {
+            ns.orderFrontRegardless();
+            ns.makeKeyWindow();
+        }
+    }
+}
+
 fn use_full_size_content(window: &Window) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSView, NSWindowStyleMask, NSWindowTitleVisibility};

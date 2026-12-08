@@ -300,6 +300,9 @@ struct App {
     history: crate::history::History,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
+    /// 关掉最后一个窗口后，隔一小会儿再退回 Accessory。
+    /// 立刻退会和「马上要开的窗口」抢激活策略，导致首开窗口不出现。
+    downgrade_at: Option<Instant>,
     /// 下一次扫截图目录的时间。
     collect_next: Instant,
     /// 已经见过的截图文件（含启动前的基线），只收之后新出现的。
@@ -363,6 +366,7 @@ impl App {
             pending_edit: None,
             history: crate::history::History::load(),
             clip_next: Instant::now(),
+            downgrade_at: None,
             collect_next: Instant::now(),
             collect_seen: std::collections::HashSet::new(),
             collect_since: std::time::SystemTime::now(),
@@ -2559,6 +2563,15 @@ impl ApplicationHandler<AppEvent> for App {
             self.open_record_editor(event_loop, &path);
         }
         let now = Instant::now();
+        // 真正该退 Accessory 了：所有窗口都关着，且已过缓冲期。
+        if let Some(at) = self.downgrade_at
+            && now >= at {
+                self.downgrade_at = None;
+                if self.prefs.is_none() && self.panel.is_none() && self.menu.is_none() {
+                    tracing::debug!("激活策略：已退回 Accessory");
+                    crate::prefs::set_activation_policy(false);
+                }
+            }
         // 剪贴板轮询：0.8 秒一次整数比较，比任何监听都便宜。
         if now >= self.clip_next {
             self.clip_next = now + std::time::Duration::from_millis(800);
@@ -2763,6 +2776,7 @@ impl App {
 
     /// 面板上屏前的统一收尾：开了材质就先把模糊层挂上，再交给 Presenter 画。
     fn show_panel(&mut self, panel: crate::panels::Panel) {
+        self.downgrade_at = None;
         if self.settings.material {
             crate::vibrancy::install(&panel.window);
         }
@@ -2857,9 +2871,13 @@ impl App {
         if self.menu.take().is_some() {
             tracing::debug!("下拉面板收起");
             
-            // 设置窗还开着就保持 Regular，否则退回 Accessory（不留 Dock 图标）。
-            if self.prefs.is_none() {
-                crate::prefs::set_activation_policy(false);
+            // 不立刻退回 Accessory：紧接着可能要开设置窗/面板，一退一升之间
+            // 新窗会卡在「已建但不上屏」，表现就是第一次点不开、第二次才出来。
+            if self.prefs.is_none() && self.panel.is_none() {
+                self.downgrade_at = Some(
+                    Instant::now() + std::time::Duration::from_millis(400),
+                );
+                tracing::debug!("激活策略：延后 400ms 再评估是否退回 Accessory");
             }
         }
     }
@@ -2900,7 +2918,9 @@ impl App {
             WindowEvent::Focused(focused) => {
                 if focused {
                     menu.focused = true;
-                } else if menu.focused {
+                } else if menu.focused
+                    && menu.shown_at.elapsed() > std::time::Duration::from_millis(250)
+                {
                     self.close_menu();
                 }
             }
@@ -2918,6 +2938,7 @@ impl App {
             prefs.redraw();
             return;
         }
+        self.downgrade_at = None;
         let started = Instant::now();
         let Some(mut prefs) = crate::prefs::PrefsWindow::new(event_loop, tab) else {
             tracing::error!("偏好窗口创建失败");
