@@ -411,12 +411,53 @@ pub fn tooltip_rect(button: Rect, w: f32, h: f32, viewport_w: f32, viewport_h: f
     Rect::from_xywh(left, top, w, h)
 }
 
-/// 贴图图标：用户给的「退回」图标（左向箭头 + 圆环），按 0..1 归一化后填充绘制。
-/// 原先是一个实心多边形，这里保留同样的填充语义：路径本身就是闭合轮廓，不需要描边。
+/// 重做图标：用户给的「左向回环箭头」，按 0..1 归一化后填充绘制。
+/// 路径本身是闭合轮廓（带宽度的箭头轮廓），所以填色不需要再描边。
+/// 贴图图标：用户给的图钉（闭合多边形，按 0..1 归一化，y 轴向下与 Skia 一致）。
+const PIN_GLYPH: [(f32, f32); 16] = [
+    (0.3543, 0.3961),
+    (0.1786, 0.3961),
+    (0.1367, 0.4388),
+    (0.3101, 0.6153),
+    (0.0000, 0.9999),
+    (0.3968, 0.7037),
+    (0.5693, 0.8791),
+    (0.6125, 0.8351),
+    (0.6152, 0.6590),
+    (0.8814, 0.3099),
+    (0.9613, 0.3912),
+    (1.0000, 0.3519),
+    (0.6542, 0.0000),
+    (0.6156, 0.0393),
+    (0.7018, 0.1278),
+    (0.3543, 0.3961),
+];
+
 fn draw_pin_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
     let left = cx - size / 2.0;
     let top = cy - size / 2.0;
-    let p = |x: f32, y: f32| (left + x * size, top + y * size);
+    let mut path = PathBuilder::new();
+    for (i, (x, y)) in PIN_GLYPH.iter().enumerate() {
+        let point = (left + x * size, top + y * size);
+        if i == 0 {
+            path.move_to(point);
+        } else {
+            path.line_to(point);
+        }
+    }
+    path.close();
+    fill(&canvas, &mut path, color);
+}
+
+/// 撤销 / 重做图标：用户给的回环箭头轮廓，按 0..1 归一后填充绘制。
+/// 原图向左指：撤销保持原朝向，重做水平镜像，和传统的一对镜像箭头一致。
+fn draw_return_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color, mirror: bool) {
+    let left = cx - size / 2.0;
+    let top = cy - size / 2.0;
+    let p = |x: f32, y: f32| {
+        let x = if mirror { 1.0 - x } else { x };
+        (left + x * size, top + y * size)
+    };
     let mut path = PathBuilder::new();
     path.move_to(p(0.2343, 0.3959));
     path.cubic_to(p(0.2474, 0.4089), p(0.2474, 0.4301), p(0.2343, 0.4432));
@@ -439,10 +480,14 @@ fn draw_pin_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
     path.line_to(p(0.1144, 0.2760));
     path.line_to(p(0.2343, 0.3959));
     path.close();
-    let mut fill = Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_color(skia_color(color));
-    canvas.draw_path(&path.detach(), &fill);
+    fill(canvas, &mut path, color);
+}
+
+fn fill(canvas: &Canvas, path: &mut PathBuilder, color: Color) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    canvas.draw_path(&path.detach(), &paint);
 }
 
 fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
@@ -522,22 +567,8 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
             let (w, _) = font.measure_str("T", None);
             canvas.draw_str("T", (cx - w / 2.0, cy + 5.5), &font, &paint);
         }
-        ToolbarButton::Undo | ToolbarButton::Redo => {
-            let dir = if button == ToolbarButton::Undo {
-                -1.0
-            } else {
-                1.0
-            };
-            let mut arc = PathBuilder::new();
-            arc.add_arc(Rect::from_xywh(cx - 6.5, cy - 4.0, 13.0, 11.0), 20.0, 140.0);
-            canvas.draw_path(&arc.detach(), &paint);
-            let mut tip = PathBuilder::new();
-            let tx = cx + dir * 6.5;
-            tip.move_to((tx - dir * 3.0, cy + 4.0));
-            tip.line_to((tx, cy - 1.0));
-            tip.line_to((tx + dir * 3.0, cy + 4.0));
-            canvas.draw_path(&tip.detach(), &paint);
-        }
+        ToolbarButton::Undo => draw_return_glyph(canvas, cx, cy, 17.0, fg, false),
+        ToolbarButton::Redo => draw_return_glyph(canvas, cx, cy, 17.0, fg, true),
         ToolbarButton::Done | ToolbarButton::Cancel => {
             paint.set_style(PaintStyle::Fill);
             let font = ui_font(12.5, false);
