@@ -35,15 +35,28 @@ pub(crate) fn encode(frame: &Frame, format: SaveFormat, quality: u8) -> Result<V
     let data = Data::new_copy(&frame.rgba);
     let image = skia_safe::images::raster_from_data(&info, data, frame.size.width as usize * 4)
         .ok_or("raster_from_data 失败")?;
+    // WebP：Skia 这套预编译包没有 WebP 编码器（返回 None），退回纯 Rust 的
+    // VP8L 无损编码。无损对 UI 文字/锐利边缘反而更好，质量滑块在这一档不生效。
+    if format == SaveFormat::Webp {
+        let mut out = Vec::new();
+        image_webp::WebPEncoder::new(&mut out)
+            .encode(
+                &frame.rgba,
+                frame.size.width as u32,
+                frame.size.height as u32,
+                image_webp::ColorType::Rgba8,
+            )
+            .map_err(|err| format!("WebP 编码失败：{err}"))?;
+        return Ok(out);
+    }
     #[allow(deprecated)]
     let encoded = match format {
         SaveFormat::Png => image.encode_to_data(EncodedImageFormat::PNG),
         SaveFormat::Jpeg => {
             image.encode_to_data_with_quality(EncodedImageFormat::JPEG, u32::from(quality))
         }
-        SaveFormat::Webp => {
-            image.encode_to_data_with_quality(EncodedImageFormat::WEBP, u32::from(quality))
-        }
+        // 上面已经单独处理过 WebP，这里只是补一个不可达分支。
+        SaveFormat::Webp => None,
     }
     .ok_or("图片编码失败")?;
     Ok(encoded.as_bytes().to_vec())
@@ -331,5 +344,45 @@ pub(crate) fn play_capture_sound() {
     }
     if let Some(sound) = NSSound::soundNamed(&NSString::from_str("Tink")) {
         sound.play();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Frame {
+        let width = 8.0;
+        let height = 8.0;
+        let mut rgba = Vec::with_capacity((width * height) as usize * 4);
+        for i in 0..(width * height) as usize {
+            rgba.extend_from_slice(&[(i % 250) as u8, 40, 200, 255]);
+        }
+        Frame {
+            size: fraqon_core::geometry::Size { width, height },
+            scale: 1.0,
+            rgba: rgba.into(),
+        }
+    }
+
+    /// WebP 走 Skia 的编码器；先用魔数确认它真的产出 WebP，不是空字节。
+    #[test]
+    fn webp_export_produces_a_riff_container() {
+        let bytes = encode(&sample(), SaveFormat::Webp, 80).expect("WebP 编码失败");
+        assert!(bytes.len() > 12);
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WEBP");
+        // 光有容器不够，得能被解回来，尺寸还要对得上。
+        let decoder =
+            image_webp::WebPDecoder::new(std::io::Cursor::new(&bytes)).expect("WebP 解不回来");
+        assert_eq!(decoder.dimensions(), (8, 8));
+    }
+
+    #[test]
+    fn jpeg_and_png_keep_their_signatures() {
+        let jpeg = encode(&sample(), SaveFormat::Jpeg, 80).expect("JPEG 编码失败");
+        assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
+        let png = encode(&sample(), SaveFormat::Png, 80).expect("PNG 编码失败");
+        assert_eq!(&png[0..4], &[0x89, b'P', b'N', b'G']);
     }
 }

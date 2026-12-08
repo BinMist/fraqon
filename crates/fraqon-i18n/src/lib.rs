@@ -258,7 +258,7 @@ tr_rows! {
     "保存位置" => ["Save location", "保存先", "저장 위치", "Emplacement", "Speicherort", "Ubicación"],
     "图片格式" => ["Image format", "画像形式", "이미지 형식", "Format d'image", "Bildformat", "Formato de imagen"],
     "图片质量" => ["Image quality", "画質", "이미지 품질", "Qualité d'image", "Bildqualität", "Calidad de imagen"],
-    "仅 JPEG / WebP 生效，PNG 总是无损" => ["Applies to JPEG and WebP; PNG is always lossless", "JPEG / WebP のみ有効、PNG は常に可逆", "JPEG/WebP에만 적용, PNG는 항상 무손실", "Vaut pour JPEG / WebP ; PNG reste sans perte", "Gilt für JPEG / WebP, PNG bleibt verlustfrei", "Solo JPEG / WebP; PNG siempre sin pérdida"],
+    "仅 JPEG 生效，PNG 与 WebP 都是无损" => ["Applies to JPEG only; PNG and WebP are lossless", "JPEG のみ有効、PNG と WebP は常に可逆", "JPEG에만 적용, PNG와 WebP는 항상 무손실", "Vaut pour JPEG seulement ; PNG et WebP restent sans perte", "Gilt nur für JPEG; PNG und WebP bleiben verlustfrei", "Solo JPEG; PNG y WebP siempre sin pérdida"],
     "默认工具" => ["Default tool", "既定のツール", "기본 도구", "Outil par défaut", "Standardwerkzeug", "Herramienta predeterminada"],
     "工具快捷键" => ["Tool shortcuts", "ツールのショートカット", "도구 단축키", "Raccourcis des outils", "Werkzeug-Tasten", "Atajos de herramientas"],
     "贴图剪贴板内容" => ["Pin clipboard content", "クリップボードをピン", "클립보드 고정", "Épingler le presse-papiers", "Zwischenablage anheften", "Fijar portapapeles"],

@@ -345,8 +345,8 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::RecordFormat(0),
                 label: fraqon_i18n::tr("录屏格式"),
-                hint: Some(fraqon_i18n::tr("GIF 只留画面、体积小；MP4 带音轨")),
-                kind: Select { count: 3 },
+                hint: Some(fraqon_i18n::tr("动图三种只留画面、体积小；MP4 / MOV 带音轨")),
+                kind: Select { count: 5 },
             },
             RowSpec {
                 item: PrefsItem::RecordFps(0),
@@ -433,7 +433,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::Quality,
                 label: fraqon_i18n::tr("图片质量"),
-                hint: Some(fraqon_i18n::tr("仅 JPEG / WebP 生效，PNG 总是无损")),
+                hint: Some(fraqon_i18n::tr("仅 JPEG 生效，PNG 与 WebP 都是无损")),
                 kind: Slider,
             },
         ],
@@ -2072,7 +2072,7 @@ mod tests {
 
     /// PNG 是无损的，质量滑杆置灰后不该被点中；换成 JPEG 立刻可点。
     #[test]
-    fn quality_is_inert_for_lossless_formats() {
+    fn quality_only_works_for_jpeg() {
         let layout = layout(PrefsTab::Output);
         let row = layout
             .rows
@@ -2087,7 +2087,11 @@ mod tests {
         let mut png = Settings::default();
         assert_eq!(hit(&layout, &png, x, y), None);
 
+        // WebP 也是无损（VP8L），滑块同样不该接。
         png.format = SaveFormat::Webp;
+        assert_eq!(hit(&layout, &png, x, y), None);
+
+        png.format = SaveFormat::Jpeg;
         assert_eq!(hit(&layout, &png, x, y), Some(PrefsItem::Quality));
     }
 

@@ -1186,3 +1186,23 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - `fraqon-i18n` 的语言是全局原子量，三个 `set_lang` 的用例并行跑会互相踩（`tr_follows_every_non_chinese_language` 偶发失败）。加一把 `LANG_LOCK`，涉及切语言的用例先抢锁。
 
 验证：`cargo test --workspace` 全绿、clippy 零告警；真机以 `FRAQON_AUTOPREFS=3` 启动，材质开关在「效果」页可复验。
+
+## 40. APNG / WebP 导出（✅ 2026-12-08）
+
+### 40.1 录屏动图扩到三种
+- `RecordFormat` 由 `Mp4/Mov/Gif` 扩成 `Mp4/Mov/Gif/Apng/Webp`，新增 `is_animated()`（Gif/Apng/Webp 为真）；`has_audio()` 改成 `!is_animated()`，动图统一 `max_fps() = 30`。
+- 录屏流程不变：动图仍旧先落 MP4 中间文件，停录时再抽帧转码；跳过后处理裁剪面板的判据改成 `!record_format.is_animated()`（动图没有音轨也没有二次压缩的意义）。
+- 偏好「输出」页录屏格式行 `Select { count: 5 }`（超过两个选项一律下拉），hint 写清「动图三种只留画面、体积小；MP4 / MOV 带音轨」。
+
+### 40.2 转码工具 fraqon-anim
+- `tools/fraqon-gif.swift` 更名为 `tools/fraqon-anim.swift`，按输出扩展名分派：
+  - `gif` / `apng` 走 ImageIO（APNG 用 `UTType.png` + `kCGImagePropertyAPNGDelayTime/APNGLoopCount` 逐帧属性）；
+  - `webp` 先抽帧落临时 PNG，再调 `img2webp -lossy -q Q -d delayMs -loop 0`（候选 `/opt/homebrew/bin`、`/usr/local/bin`），找不到就 die 提示 `brew install webp`。
+- `scripts/bundle.sh` 的工具列表与 codesign 列表同步改名。
+
+### 40.3 静图 WebP 之前是坏的
+- Skia 这套预编译包没编进 WebP 编码器，`encode_to_data_with_quality(WEBP)` 直接返回 `None`，也就是选 WebP 存图必然失败。
+- 改为纯 Rust 的 `image-webp` VP8L 无损编码，零外部依赖。新增单测 `webp_export_produces_a_riff_container`：校验 `RIFF`/`WEBP` 魔数并用自家解码器解回、尺寸对齐。
+- 因此 `SaveFormat::Webp` 从「有损」改为「无损」：`is_lossy()` 只留 JPEG，质量滑块在 WebP 下置灰，文案改成「仅 JPEG 生效，PNG 与 WebP 都是无损」。
+
+验证：`cargo test --workspace` 全绿、`cargo clippy --all-targets` 零告警；`dist/Fraqon.app/Contents/MacOS/fraqon-anim` 对 `/tmp/src.mp4` 产出 25 帧 APNG 与动图 WebP（Pillow 可读）。

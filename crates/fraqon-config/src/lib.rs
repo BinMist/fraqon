@@ -109,23 +109,34 @@ pub enum SaveFormat {
     Webp,
 }
 
-/// 录屏落盘格式。GIF 走「先录 MP4 再抽帧转码」，没有音轨。
+/// 录屏落盘格式。动图三种（GIF / APNG / 动图 WebP）都是「先录 MP4 再抽帧转码」，
+/// 没有音轨。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordFormat {
     #[default]
     Mp4,
     Mov,
     Gif,
+    Apng,
+    Webp,
 }
 
 impl RecordFormat {
-    pub const ALL: [RecordFormat; 3] = [RecordFormat::Mp4, RecordFormat::Mov, RecordFormat::Gif];
+    pub const ALL: [RecordFormat; 5] = [
+        RecordFormat::Mp4,
+        RecordFormat::Mov,
+        RecordFormat::Gif,
+        RecordFormat::Apng,
+        RecordFormat::Webp,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             RecordFormat::Mp4 => "MP4",
             RecordFormat::Mov => "MOV",
             RecordFormat::Gif => "GIF",
+            RecordFormat::Apng => "APNG",
+            RecordFormat::Webp => "WebP",
         }
     }
 
@@ -134,20 +145,27 @@ impl RecordFormat {
             RecordFormat::Mp4 => "mp4",
             RecordFormat::Mov => "mov",
             RecordFormat::Gif => "gif",
+            RecordFormat::Apng => "apng",
+            RecordFormat::Webp => "webp",
         }
     }
 
-    /// GIF 没有音轨：录之前就把系统声音 / 麦克风关掉，省得白开两路音频。
+    /// 动图没有音轨：录之前就把系统声音 / 麦克风关掉，省得白开两路音频。
     pub const fn has_audio(self) -> bool {
-        !matches!(self, RecordFormat::Gif)
+        !self.is_animated()
     }
 
-    /// 帧率越高文件越大，GIF 还多一道抽帧；只有 MP4 / MOV 给 60。
+    /// 要不要走「录 MP4 → 抽帧转码」这条路径。
+    pub const fn is_animated(self) -> bool {
+        matches!(
+            self,
+            RecordFormat::Gif | RecordFormat::Apng | RecordFormat::Webp
+        )
+    }
+
+    /// 帧率越高文件越大，动图还多一道抽帧；只有 MP4 / MOV 给 60。
     pub const fn max_fps(self) -> u8 {
-        match self {
-            RecordFormat::Gif => 30,
-            _ => 60,
-        }
+        if self.is_animated() { 30 } else { 60 }
     }
 }
 
@@ -175,9 +193,9 @@ impl SaveFormat {
         }
     }
 
-    /// 有损格式才有质量参数；PNG 走滑块也没用，界面上要置灰。
+    /// 有损格式才有质量参数。PNG 与 WebP 都是无损（WebP 走 VP8L），置灰滑块。
     pub const fn is_lossy(self) -> bool {
-        matches!(self, SaveFormat::Jpeg | SaveFormat::Webp)
+        matches!(self, SaveFormat::Jpeg)
     }
 }
 
@@ -991,7 +1009,8 @@ mod tests {
         assert_eq!(SaveFormat::Webp.extension(), "webp");
         assert!(!SaveFormat::Png.is_lossy());
         assert!(SaveFormat::Jpeg.is_lossy());
-        assert!(SaveFormat::Webp.is_lossy());
+        // WebP 走 VP8L 无损，质量滑块对它不生效。
+        assert!(!SaveFormat::Webp.is_lossy());
     }
 
     #[test]

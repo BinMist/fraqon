@@ -33,6 +33,8 @@ workspace = true
 # 覆盖层要压过菜单栏，winit 的 WindowLevel 只到 NSFloatingWindowLevel，
 # 够不到 NSStatusWindowLevel，只能直接拿 NSWindow 改。
 objc2 = "0.6"
+# Skia 这套 build 没编进 WebP 编码器，静图 WebP 退回纯 Rust 的 VP8L（无损）。
+image-webp = "0.2"
 objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFDictionary", "CFString", "CFNumber"] }
 objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace", "CGWindow", "CGWindowLevel", "CGEvent", "CGEventTypes"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }

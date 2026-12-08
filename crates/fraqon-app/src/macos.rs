@@ -1556,12 +1556,14 @@ impl App {
             50 | 75 => self.settings.record_scale,
             _ => 100,
         };
-        let gif_temp = (format == fraqon_config::RecordFormat::Gif)
+        // 动图三种都先录成 MP4，停了再抽帧转码。
+        let anim_temp = format
+            .is_animated()
             .then(|| dir.join(format!("fraqon-{}.mp4", stamp())));
 
         // 优先走 SCK helper：它是唯一能内录系统声音的路子；screencapture 只留作兜底。
         if let Some(bin) = tool_path("fraqon-cap") {
-            let target = gif_temp.as_ref().unwrap_or(&out);
+            let target = anim_temp.as_ref().unwrap_or(&out);
             let mut command = std::process::Command::new(bin);
             command.arg("--out").arg(target);
             if let Some((x, y, w, h)) = region {
@@ -1607,7 +1609,7 @@ impl App {
                         child,
                         stop_file: Some(stop_file),
                         out,
-                        temp: gif_temp,
+                        temp: anim_temp,
                     });
                 }
                 Err(err) => tracing::error!("启动录屏失败：{err}"),
@@ -1682,27 +1684,29 @@ impl App {
             let _ = std::fs::remove_file(stop);
         }
         if let Some(temp) = recording.temp.take() {
-            match run_tool(
-                "fraqon-gif",
-                &[temp.to_string_lossy().as_ref(), recording.out.to_string_lossy().as_ref()],
-            ) {
+            let quality = self.settings.quality.to_string();
+            let args = [
+                temp.to_string_lossy().into_owned(),
+                recording.out.to_string_lossy().into_owned(),
+                "--quality".to_owned(),
+                quality,
+            ];
+            match run_tool("fraqon-anim", &args.iter().map(String::as_str).collect::<Vec<_>>()) {
                 Ok(text) => {
-                    tracing::info!("GIF 转码完成：{} {}", recording.out.display(), text.trim());
+                    tracing::info!("动图转码完成：{} {}", recording.out.display(), text.trim());
                     let _ = std::fs::remove_file(&temp);
                 }
                 Err(err) => {
-                    tracing::error!("GIF 转码失败：{err}（中间文件留在 {}）", temp.display());
-                    notify("Fraqon", "GIF 转码失败，中间 MP4 还在录屏目录里");
+                    tracing::error!("动图转码失败：{err}（中间文件留在 {}）", temp.display());
+                    notify("Fraqon", "动图转码失败，中间 MP4 还在录屏目录里");
                     return;
                 }
             }
         }
         notify("Fraqon", "录屏已停止，存到 ~/Movies/Fraqon");
         tracing::info!("录屏已停止：{}", recording.out.display());
-        // GIF 已经是最终形态（抽帧转码过），不再进裁剪压缩。MP4 / MOV 才值得再加工。
-        if recording.out.is_file()
-            && !matches!(self.settings.record_format, fraqon_config::RecordFormat::Gif)
-        {
+        // 动图已经是最终形态（抽帧转码过），不再进裁剪压缩。MP4 / MOV 才值得再加工。
+        if recording.out.is_file() && !self.settings.record_format.is_animated() {
             self.pending_edit = Some(recording.out.clone());
         }
     }
