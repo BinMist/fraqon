@@ -77,6 +77,8 @@ pub(crate) enum AppEvent {
     OpenPrefs(PrefsTab),
     /// 长图拼好了。
     LongDone(Result<Frame, String>),
+    /// 自动化钩子：事件循环起来后回报托盘图标的真实矩形（起跑时 `rect()` 还是 0）。
+    ProbeTray,
 }
 
 pub(crate) fn run() {
@@ -335,6 +337,14 @@ impl App {
         }
 
         // 5. 托盘。
+        if std::env::var_os("FRAQON_TRAYPOS").is_some() {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                let _ = proxy.send_event(AppEvent::ProbeTray);
+            });
+        }
+
         // 自动化钩子：`FRAQON_AUTOMENU=<毫秒>` 直接弹一次下拉面板（托盘点不到时用）。
         if let Some(ms) = std::env::var("FRAQON_AUTOMENU")
             .ok()
@@ -354,6 +364,9 @@ impl App {
             Ok(tray) => {
                 self.tray = Some(tray);
                 tracing::info!("托盘就绪");
+                if let Some(r) = self.tray.as_ref().and_then(|t| t.rect()) {
+                    tracing::info!("托盘矩形：物理 {:?}", r);
+                }
             }
             Err(err) => tracing::error!("托盘创建失败：{err}"),
         }
@@ -1663,6 +1676,15 @@ impl ApplicationHandler<AppEvent> for App {
                     self.schedule_capture(event_loop, CaptureMode::Area);
                 } else {
                     self.schedule_capture(event_loop, CaptureMode::LastRegion);
+                }
+            }
+            AppEvent::ProbeTray => {
+                let rect = self.tray.as_ref().and_then(|t| t.rect());
+                tracing::info!("托盘矩形（事件循环后）：物理 {rect:?}");
+                if let Some(rect) = rect
+                    && std::env::var_os("FRAQON_SHOWMENU").is_some()
+                {
+                    self.toggle_menu(event_loop, rect);
                 }
             }
             AppEvent::TrayClick(rect) => self.toggle_menu(event_loop, rect),

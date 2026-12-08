@@ -101,26 +101,27 @@ impl MenuWindow {
         })
     }
 
-    /// 面板左上角落在托盘图标右对齐、正下方 4 pt 处，超出屏幕就往回挪。
+    /// 面板卡片左边缘对齐图标左边缘、正下方 8 pt，超出屏幕就往回挪。
     ///
     /// 全部用物理像素算：新窗口没上屏之前 `scale_factor()` 未必已经是 2，
     /// 拿它换算会把面板甩到屏外。
     pub(crate) fn place(&self, anchor: tray_icon::Rect) {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
-        // 面板右手边贴住图标的左边，整体往左展开——和参考图一样，
-        // 菜单不会往图标右边顶出去（右边本来就没地方）。
+        // 卡片左边缘和图标左边缘对齐，往右展开（和参考图一致）。
+        // 只有贴近屏幕右边时才整体往左挪，保证不出屏。
+        let scale = f64::from(self.scale);
+        let pad = 12.0 * scale; // OUTER：窗口里给投影留的透明边
         let left = anchor.position.x;
-        let top = anchor.position.y + anchor.size.height as f64 + 8.0;
-        let mut x = left - w + 12.0;
-        let mut y = top;
+        let mut x = left - pad;
+        let mut y = anchor.position.y + anchor.size.height as f64 - pad + 8.0;
         if let Some(monitor) = self.window.current_monitor() {
             let pos = monitor.position();
             let size = monitor.size();
             x = x.clamp(
-                f64::from(pos.x) + 8.0,
-                (f64::from(pos.x) + f64::from(size.width) - w - 8.0).max(f64::from(pos.x) + 8.0),
+                f64::from(pos.x) + pad,
+                (f64::from(pos.x) + f64::from(size.width) - w - pad).max(f64::from(pos.x) + pad),
             );
-            let max_y = f64::from(pos.y) + f64::from(size.height) - 8.0;
+            let max_y = f64::from(pos.y) + f64::from(size.height) - pad;
             if y + h > max_y {
                 // 菜单比屏还高：贴着屏底，宁可上面被裁也不出屏。
                 y = (max_y - h).max(f64::from(pos.y) + 8.0);
