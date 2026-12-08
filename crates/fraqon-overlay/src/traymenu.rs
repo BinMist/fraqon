@@ -9,7 +9,7 @@ use skia_safe::{
     AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, RRect, Rect,
 };
 
-use crate::annotate::ui_font;
+use crate::annotate::{latin_font, ui_font};
 
 /// 取某个槽位的显示文案。空组合就不显示提示。
 fn keys_slot(keys: &fraqon_config::Hotkeys, slot: fraqon_config::HotkeySlot) -> String {
@@ -307,7 +307,7 @@ pub fn render(
             theme.text_primary,
         );
         if let Some(hint) = &entry.hint {
-            let font = ui_font(12.0, false);
+            let font = latin_font(12.0);
             let (width, _) = font.measure_str(hint, None);
             let mut paint = Paint::default();
             paint.set_anti_alias(true);

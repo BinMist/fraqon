@@ -1128,6 +1128,28 @@ pub(crate) fn ui_font(size: f32, bold: bool) -> Font {
     font
 }
 
+/// 拉丁字体：⌥⌘⇧ 这类符号在苹方里没有字形，快捷键提示得换一套字。
+pub(crate) fn latin_font(size: f32) -> Font {
+    use std::sync::OnceLock;
+    static TYPEFACE: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
+
+    let typeface = TYPEFACE.get_or_init(|| {
+        let manager = FontMgr::new();
+        [".AppleSystemUIFont", "Menlo", "Arial Unicode MS", "Helvetica Neue"]
+            .iter()
+            .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+    });
+
+    let mut font = match typeface.as_ref() {
+        Some(tf) => Font::new(tf.clone(), size),
+        None => ui_font(size, false),
+    };
+    font.set_size(size);
+    font.set_subpixel(true);
+    font.set_edging(skia_safe::font::Edging::AntiAlias);
+    font
+}
+
 /// 把标注烧进裁剪结果，得到最终导出的帧。
 ///
 /// `frame` 是选区裁剪后的物理像素帧，`shapes` 的坐标是相对选区的逻辑点，

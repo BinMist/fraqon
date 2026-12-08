@@ -2128,12 +2128,21 @@ impl App {
         }
     }
 
+    /// 录制快捷键期间挂起全部全局热键。
+    fn suspend_hotkeys(&self) {
+        MacSystem::new().unregister_hotkeys();
+    }
+
+    /// 把当前设置里的热键重新挂上。
+    fn resume_hotkeys(&self) {
+        let system = MacSystem::new();
+        system.unregister_hotkeys();
+        let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
+    }
+
     /// 换某一个槽位的快捷键：先注销全部再注册；有一个注册失败就整体回退到旧设置，
     /// 别让用户手里一半快捷键能用、一半不能用。
     fn apply_hotkey(&mut self, slot: HotkeySlot, combo: KeyCombo) {
-        if slot.get(&self.settings.hotkeys) == &combo {
-            return;
-        }
         let mut next = self.settings.hotkeys.clone();
         slot.set(&mut next, combo);
         let next = next.sanitized();
@@ -2146,6 +2155,9 @@ impl App {
             self.persist();
         } else {
             tracing::error!("新快捷键有注册失败的，整体回退");
+            // 回退前必须先把这次刚挂上的注销掉，否则旧键会撞成「已注册」全部失败，
+            // 结果是一条热键都不剩。
+            system.unregister_hotkeys();
             let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
         }
         let theme = self.theme();
@@ -2338,16 +2350,27 @@ impl App {
                 if let Some(slot) = prefs.capturing {
                     // 快捷键行的录制：组合键（⌃⌥⇧⌘ + 主键/F 键）。
                     if let fraqon_overlay::PrefsItem::HotkeySlot(index) = slot {
-                        let combo = recorded_combo(&event.logical_key, self.modifiers);
+                        let combo = recorded_combo(
+                            &event.logical_key,
+                            Some(&event.physical_key),
+                            self.modifiers,
+                        );
                         prefs.capturing = None;
                         self.prefs = Some(prefs);
                         match combo {
                             Some(combo) => {
                                 if let Some(hotkey_slot) = HotkeySlot::ALL.get(index) {
+                                    // apply_hotkey 会重新注册全部热键，不用再单独恢复。
                                     self.apply_hotkey(*hotkey_slot, combo);
+                                } else {
+                                    self.resume_hotkeys();
                                 }
                             }
-                            None => tracing::info!("这次按键记不下（Esc 或纯字母无修饰键）"),
+                            None => {
+                                tracing::info!("这次按键记不下（Esc 或纯字母无修饰键）");
+                                // 没改成，把录制期间挂起的热键原样挂回去。
+                                self.resume_hotkeys();
+                            }
                         }
                         return;
                     }
@@ -2432,9 +2455,13 @@ impl App {
                     // 键帽点击进入录制态，真正的改键发生在按键回调里。
                     if prefs.capturing == Some(item) {
                         prefs.capturing = None;
+                        self.resume_hotkeys();
                     } else {
                         prefs.capturing = Some(item);
                         let _ = slot;
+                        // 录制期间先摘掉全局热键：否则按到已占用的组合会直接被系统吃掉，
+                        // 录制窗根本收不到这一下，想改回去都改不了。
+                        self.suspend_hotkeys();
                     }
                     prefs.render(&self.settings, self.theme());
                 }
@@ -2662,7 +2689,11 @@ fn action_for(id: &str) -> Option<MenuAction> {
 ///
 /// 规则：Esc 取消录制；字母键必须带修饰键（否则一按 A 就把全系统输入法吃掉）；
 /// F 键可以单独用。其余空格、回车、删除按名字记。
-fn recorded_combo(key: &Key, mods: ModifiersState) -> Option<KeyCombo> {
+fn recorded_combo(
+    key: &Key,
+    physical: Option<&winit::keyboard::PhysicalKey>,
+    mods: ModifiersState,
+) -> Option<KeyCombo> {
     let key_name = match key {
         Key::Named(NamedKey::Escape) => return None,
         Key::Named(NamedKey::Space) => "Space".to_owned(),
@@ -2676,11 +2707,17 @@ fn recorded_combo(key: &Key, mods: ModifiersState) -> Option<KeyCombo> {
             format!("F{n}")
         }
         Key::Character(ch) => {
+            // 按住 ⌥ 时逻辑键会变成「˚」「◊」这类组合字符，直接记下来没法注册；
+            // 所以字母数字一律按物理键位还原成 A–Z / 0–9。
+            let physical_char = physical.and_then(physical_char);
             let mut chars = ch.chars();
             let first = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
+            let single = chars.next().is_none();
+            let first = match (physical_char, single && first.is_ascii_alphanumeric()) {
+                (Some(pc), _) => pc,
+                (None, true) => first,
+                (None, false) => return None,
+            };
             if first.is_ascii_alphabetic()
                 && !(mods.alt_key() || mods.control_key() || mods.super_key())
             {
@@ -2705,6 +2742,64 @@ fn recorded_combo(key: &Key, mods: ModifiersState) -> Option<KeyCombo> {
     }
     combo.push_str(&key_name);
     Some(KeyCombo::new(&combo))
+}
+
+/// 物理键位 → 字符。只覆盖字母、数字和常用符号，够录制快捷键用。
+fn physical_char(key: &winit::keyboard::PhysicalKey) -> Option<char> {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let PhysicalKey::Code(code) = key else {
+        return None;
+    };
+    let c = match code {
+        KeyCode::KeyA => 'A',
+        KeyCode::KeyB => 'B',
+        KeyCode::KeyC => 'C',
+        KeyCode::KeyD => 'D',
+        KeyCode::KeyE => 'E',
+        KeyCode::KeyF => 'F',
+        KeyCode::KeyG => 'G',
+        KeyCode::KeyH => 'H',
+        KeyCode::KeyI => 'I',
+        KeyCode::KeyJ => 'J',
+        KeyCode::KeyK => 'K',
+        KeyCode::KeyL => 'L',
+        KeyCode::KeyM => 'M',
+        KeyCode::KeyN => 'N',
+        KeyCode::KeyO => 'O',
+        KeyCode::KeyP => 'P',
+        KeyCode::KeyQ => 'Q',
+        KeyCode::KeyR => 'R',
+        KeyCode::KeyS => 'S',
+        KeyCode::KeyT => 'T',
+        KeyCode::KeyU => 'U',
+        KeyCode::KeyV => 'V',
+        KeyCode::KeyW => 'W',
+        KeyCode::KeyX => 'X',
+        KeyCode::KeyY => 'Y',
+        KeyCode::KeyZ => 'Z',
+        KeyCode::Digit0 => '0',
+        KeyCode::Digit1 => '1',
+        KeyCode::Digit2 => '2',
+        KeyCode::Digit3 => '3',
+        KeyCode::Digit4 => '4',
+        KeyCode::Digit5 => '5',
+        KeyCode::Digit6 => '6',
+        KeyCode::Digit7 => '7',
+        KeyCode::Digit8 => '8',
+        KeyCode::Digit9 => '9',
+        KeyCode::Minus => '-',
+        KeyCode::Equal => '=',
+        KeyCode::BracketLeft => '[',
+        KeyCode::BracketRight => ']',
+        KeyCode::Semicolon => ';',
+        KeyCode::Quote => '\'',
+        KeyCode::Comma => ',',
+        KeyCode::Period => '.',
+        KeyCode::Slash => '/',
+        KeyCode::Backslash => '\\',
+        _ => return None,
+    };
+    Some(c)
 }
 
 /// 数字键 → 工具栏按钮。键位表来自偏好，改键后这里自动跟着变。
@@ -3053,6 +3148,44 @@ fn release_free_memory() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hotkey_recording_restores_physical_key() {
+        use super::recorded_combo;
+        use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+
+        // 按住 ⌥ 时逻辑键是组合字符，要按物理键位还原成 Opt+K。
+        let combo = recorded_combo(
+            &Key::Character("˚".into()),
+            Some(&PhysicalKey::Code(KeyCode::KeyK)),
+            ModifiersState::ALT,
+        );
+        assert_eq!(combo.map(|c| c.label()), Some("Opt+K".to_owned()));
+
+        // 纯字母不许录：不然一按就把全系统输入法吃了。
+        let plain = recorded_combo(
+            &Key::Character("k".into()),
+            Some(&PhysicalKey::Code(KeyCode::KeyK)),
+            ModifiersState::empty(),
+        );
+        assert!(plain.is_none());
+
+        // Esc 是退出录制。
+        assert!(recorded_combo(
+            &Key::Named(NamedKey::Escape),
+            Some(&PhysicalKey::Code(KeyCode::Escape)),
+            ModifiersState::ALT,
+        )
+        .is_none());
+
+        // F 键可以单独用。
+        let f8 = recorded_combo(
+            &Key::Named(NamedKey::F8),
+            Some(&PhysicalKey::Code(KeyCode::F8)),
+            ModifiersState::empty(),
+        );
+        assert_eq!(f8.map(|c| c.label()), Some("F8".to_owned()));
+    }
+
     use super::*;
     use fraqon_capture_mac::DisplayInfo;
 
