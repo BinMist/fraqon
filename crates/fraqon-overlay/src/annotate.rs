@@ -936,19 +936,19 @@ fn draw_arrow(canvas: &Canvas, from: (f32, f32), to: (f32, f32), paint: &Paint) 
         return;
     }
     let (ux, uy) = (dx / len, dy / len);
-    // 线身缩短一点，别从箭头尖里穿出来。
-    let head = (len * 0.28).clamp(9.0, 26.0);
-    let body_end = (to.0 - ux * head * 0.85, to.1 - uy * head * 0.85);
-    canvas.draw_line(from, body_end, paint);
+    // 杆身通到尖端；头部是两笔开放式倒钩（不闭合、不填三角），
+    // 与参考图一致：细杆 + 短撇式箭头，圆头收笔。
+    canvas.draw_line(from, to, paint);
 
-    let (nx, ny) = (-uy, ux);
-    let wing = head * 0.5;
-    let base = (to.0 - ux * head, to.1 - uy * head);
-    let mut path = PathBuilder::new();
-    path.move_to((base.0 + nx * wing, base.1 + ny * wing));
-    path.line_to(to);
-    path.line_to((base.0 - nx * wing, base.1 - ny * wing));
-    canvas.draw_path(&path.detach(), paint);
+    let head = (len * 0.17).max(9.0);
+    let angle: f32 = 30.0_f32.to_radians();
+    for sign in [-1.0_f32, 1.0_f32] {
+        let theta = angle * sign;
+        let (vx, vy) = (-ux, -uy);
+        let ex = to.0 + (vx * theta.cos() - vy * theta.sin()) * head;
+        let ey = to.1 + (vx * theta.sin() + vy * theta.cos()) * head;
+        canvas.draw_line(to, (ex, ey), paint);
+    }
 }
 
 fn to_skia_rect(rect: fraqon_core::Rect<fraqon_core::Logical>) -> Rect {
