@@ -194,6 +194,18 @@ impl<S: Copy> Rect<S> {
         }
     }
 
+    /// 以 `at` 为中心摆一块 `width × height` 的矩形，再整体夹进 `bounds`。
+    ///
+    /// 预设区域截图用它：光标在屏幕边缘时块不能骑到屏幕外，只能往里贴。
+    /// 块比 `bounds` 还大时缩到 `bounds` 的尺寸。
+    pub fn centered_at(at: Point<S>, width: f64, height: f64, bounds: Self) -> Self {
+        let w = width.min(bounds.size.width);
+        let h = height.min(bounds.size.height);
+        let x = (at.x - w / 2.0).clamp(bounds.left(), bounds.right() - w);
+        let y = (at.y - h / 2.0).clamp(bounds.top(), bounds.bottom() - h);
+        Self::new(x, y, w, h)
+    }
+
     pub fn inset(&self, by: f64) -> Self {
         let w = (self.size.width - by * 2.0).max(0.0);
         let h = (self.size.height - by * 2.0).max(0.0);
@@ -267,6 +279,26 @@ pub fn to_image_space(rect: Rect<Global>) -> Rect<ImageSpace> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preset_block_centers_on_the_cursor() {
+        let bounds = Rect::<Logical>::new(0.0, 0.0, 1512.0, 982.0);
+        let rect = Rect::centered_at(Point::new(700.0, 500.0), 400.0, 300.0, bounds);
+        assert_eq!(rect.size.width, 400.0);
+        assert_eq!(rect.size.height, 300.0);
+        assert_eq!(rect.center(), Point::new(700.0, 500.0));
+    }
+
+    #[test]
+    fn preset_block_is_pushed_inside_near_the_edges() {
+        let bounds = Rect::<Logical>::new(0.0, 0.0, 1512.0, 982.0);
+        let top_left = Rect::centered_at(Point::new(10.0, 10.0), 400.0, 300.0, bounds);
+        assert_eq!(top_left.left(), 0.0);
+        assert_eq!(top_left.top(), 0.0);
+        let bottom_right = Rect::centered_at(Point::new(1500.0, 970.0), 400.0, 300.0, bounds);
+        assert_eq!(bottom_right.right(), 1512.0);
+        assert_eq!(bottom_right.bottom(), 982.0);
+    }
 
     #[test]
     fn retina_single_display_maps_global_to_double_pixels() {

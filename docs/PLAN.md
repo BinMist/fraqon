@@ -881,3 +881,13 @@ M11 里没做的「截图模式整组」拆开做，这一轮先落两个最常�
 - 调试入口：`--capture-window`（和 `--capture` 一样是给脚本用的）。
 
 **测试**：config 新增 `capture_delay_only_accepts_the_offered_steps`；总计 118 通过。
+
+## 26. M14 第二批：预设区域 400 × 300（✅ 2026-12-08）
+
+- 托盘菜单新增「预设区域 400 × 300」，对应 `MenuAction::CapturePreset` / `CaptureMode::Preset`。
+- 抓帧上屏后直接定选区：以**光标**为中心摆 400 × 300 的块，再整体夹进当前屏（`fraqon_core::geometry::Rect::centered_at`）。光标贴边时不是裁掉一半，而是整块往里贴；块比屏幕还大时缩到屏大小。
+- `centered_at` 是纯几何，放在 core 里好测：新增「居中」「贴边被推回屏内」两条用例。
+- 尺寸先写死 400 × 300（`PRESET_W`/`PRESET_H`），后面要做自定义尺寸的话再抽成偏好。
+- 调试入口：`--capture-preset`。
+- 实测：光标在 (700, 400)，选中 400 × 300 @ (500, 250)，直接进标注态。
+- 总计 120 通过。

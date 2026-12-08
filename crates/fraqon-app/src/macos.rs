@@ -43,6 +43,8 @@ pub(crate) enum MenuAction {
     Capture,
     /// 直接截光标下面的那块窗口，不用框选。
     CaptureWindow,
+    /// 以光标为中心截一块 400 × 300。
+    CapturePreset,
     Reveal,
     Preferences,
     Quit,
@@ -119,7 +121,13 @@ enum CaptureMode {
     Area,
     /// 抓帧后直接选光标下的窗口。
     WindowUnderCursor,
+    /// 抓帧后直接选光标周围一块固定尺寸。
+    Preset,
 }
+
+/// 预设区域截图的尺寸（逻辑点）。
+const PRESET_W: f64 = 400.0;
+const PRESET_H: f64 = 300.0;
 
 struct App {
     window: Option<Arc<Window>>,
@@ -431,6 +439,18 @@ impl App {
         Some(Rect::new(x, y, w, h))
     }
 
+    /// 以光标为中心、夹在屏内的 400 × 300 预设块（窗口坐标、逻辑点）。
+    fn preset_rect(&self) -> Rect<Logical> {
+        let vw = f64::from(self.size.width) / self.scale;
+        let vh = f64::from(self.size.height) / self.scale;
+        let bounds = Rect::new(0.0, 0.0, vw, vh);
+        let at = match global_cursor_points() {
+            Some((cx, cy)) => Point::new(cx - self.display_origin.0, cy - self.display_origin.1),
+            None => Point::new(vw / 2.0, vh / 2.0),
+        };
+        Rect::centered_at(at, PRESET_W, PRESET_H, bounds)
+    }
+
     /// 挂掉窗口，回到待机。
     fn end_capture(&mut self) {
         if let Some(window) = self.window.as_ref() {
@@ -531,11 +551,15 @@ impl App {
                 if self.settings.sound {
                     crate::output::play_capture_sound();
                 }
-                if self.mode == CaptureMode::WindowUnderCursor
-                    && let Some(rect) = self.window_under_cursor()
-                {
+                let auto = match self.mode {
+                    CaptureMode::WindowUnderCursor => self.window_under_cursor(),
+                    CaptureMode::Preset => Some(self.preset_rect()),
+                    CaptureMode::Area => None,
+                };
+                if let Some(rect) = auto {
                     tracing::info!(
-                        "窗口模式：选中 {:.0}×{:.0} @ ({:.0}, {:.0})",
+                        "自动选区（{:?}）：{:.0}×{:.0} @ ({:.0}, {:.0})",
+                        self.mode,
                         rect.size.width,
                         rect.size.height,
                         rect.origin.x,
@@ -1204,6 +1228,10 @@ impl ApplicationHandler<AppEvent> for App {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::Area);
         }
+        if std::env::args().any(|arg| arg == "--capture-preset") && self.window.is_none() {
+            self.trigger_at = Some(Instant::now());
+            self.begin_capture(event_loop, CaptureMode::Preset);
+        }
         if std::env::args().any(|arg| arg == "--capture-window") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::WindowUnderCursor);
@@ -1348,6 +1376,9 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::CaptureWindow) => {
                 self.schedule_capture(event_loop, CaptureMode::WindowUnderCursor)
+            }
+            AppEvent::Menu(MenuAction::CapturePreset) => {
+                self.schedule_capture(event_loop, CaptureMode::Preset)
             }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
