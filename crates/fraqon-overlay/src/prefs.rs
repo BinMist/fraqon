@@ -267,6 +267,7 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
         S::Clipboard => t(Key::TrayClipboard),
         S::Shelf => t(Key::TrayShelf),
         S::NewNote => t(Key::NewNote),
+        S::Search => t(Key::TraySearch),
     }
 }
 

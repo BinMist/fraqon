@@ -19,6 +19,7 @@ mod pins;
 #[cfg(target_os = "macos")]
 mod prefs;
 mod present;
+mod search;
 mod snap;
 mod tray;
 #[cfg(target_os = "macos")]

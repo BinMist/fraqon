@@ -70,6 +70,8 @@ pub(crate) enum MenuAction {
     /// ⌥F：把贴图库（所有贴图）提到前面。
     PinLib,
     Shelf,
+    /// ⌥K：OCR 索引里搜字。
+    Search,
     /// ⌥⇧V：打开剪贴板历史。
     Clipboard,
     Reveal,
@@ -103,6 +105,10 @@ pub(crate) enum AppEvent {
     TrayClick(tray_icon::Rect),
     /// 新建便签（需要 ActiveEventLoop 建窗，先转一圈）。
     NewNote,
+    /// 全局搜索：OCR 索引里找字。
+    Search,
+    /// 后台 OCR 完的文字，回主线程追加进全文索引。
+    IndexText(String),
     /// 贴图缩放攒到一帧了，可以落地。
     PinZoom,
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
@@ -313,6 +319,8 @@ struct App {
     history: crate::history::History,
     /// 自己手写的便签（长住在绳上）。
     notes: Vec<crate::notes::Note>,
+    /// OCR 全文索引（搜索窗的数据源）。
+    search: Vec<crate::search::Entry>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
@@ -385,6 +393,7 @@ impl App {
             pending_edit: None,
             history: crate::history::History::load(),
             notes: crate::notes::load(),
+            search: crate::search::load(),
             clip_next: Instant::now(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
@@ -451,6 +460,7 @@ impl App {
                     17 => AppEvent::Menu(MenuAction::Clipboard),
                     18 => AppEvent::Menu(MenuAction::Shelf),
                     19 => AppEvent::NewNote,
+                    20 => AppEvent::Search,
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
@@ -1559,6 +1569,10 @@ impl App {
                 }
                 Err(err) => tracing::error!("写剪贴板失败：{err}"),
             }
+            // OCR 出来的字进全文索引；翻译结果不进，免得中英两份抢命中。
+            if post == PostProcess::Ocr {
+                let _ = proxy.send_event(AppEvent::IndexText(body.clone()));
+            }
             // 除了剪贴板，再开一个结果窗——长文本只看通知没法核对。
             let _ = proxy.send_event(AppEvent::TextResult { title, body });
             let _ = std::fs::remove_file(&path);
@@ -2107,6 +2121,16 @@ impl App {
         match action {
             crate::panels::Action::None => {}
             crate::panels::Action::Close => self.close_panel(),
+            crate::panels::Action::CopySearch(id) => {
+                if let Some(entry) = self.search.iter().find(|entry| entry.id == id) {
+                    let text = entry.text.clone();
+                    match crate::output::write_text(&text) {
+                        Ok(()) => tracing::info!("搜索命中：已复制 {} 字", text.chars().count()),
+                        Err(err) => tracing::error!("写剪贴板失败：{err}"),
+                    }
+                }
+                self.close_panel();
+            }
             crate::panels::Action::ShelfRemove(index) => {
                 if let Some(panel) = self.panel.as_mut() {
                     panel.remove_shelf(index);
@@ -2825,6 +2849,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
             AppEvent::Menu(MenuAction::Clipboard) => self.clipboard_panel(event_loop),
             AppEvent::Menu(MenuAction::Shelf) => self.shelf(event_loop),
+            AppEvent::Menu(MenuAction::Search) => self.open_search(event_loop),
             AppEvent::ShelfRefresh => {
                 if let Some(panel) = self.panel.as_ref() {
                     panel.window.request_redraw();
@@ -2836,6 +2861,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
             AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
             AppEvent::NewNote => self.open_note(event_loop),
+            AppEvent::Search => self.open_search(event_loop),
+            AppEvent::IndexText(text) => {
+                crate::search::add(&mut self.search, &text);
+                tracing::info!("全文索引 +1 条（共 {} 条）", self.search.len());
+            }
             AppEvent::PinZoom => {
                 self.pin_zoom_scheduled = false;
                 self.flush_pin_zoom();
@@ -3160,6 +3190,37 @@ impl App {
                 }
             }
             None => tracing::error!("便签编辑窗建不出来"),
+        }
+    }
+
+    /// 全局搜索：把 OCR 索引摊成一行一条，交给搜索窗过滤。
+    fn open_search(&mut self, event_loop: &ActiveEventLoop) {
+        let rows: Vec<fraqon_overlay::clipview::Row> = self
+            .search
+            .iter()
+            .map(|entry| {
+                let when = crate::history::when(entry.at);
+                fraqon_overlay::clipview::Row {
+                    text: entry.text.replace('\n', " "),
+                    when,
+                    kind: fraqon_overlay::clipview::Kind::Text,
+                    thumb: None,
+                    index: entry.id as usize,
+                    source: "OCR".to_owned(),
+                }
+            })
+            .collect();
+        tracing::info!("全局搜索：索引 {} 条", rows.len());
+        match crate::panels::Panel::new_search(event_loop, rows) {
+            Some(panel) => {
+                panel.window.focus_window();
+                self.show_panel(panel);
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            None => tracing::error!("搜索窗建不出来"),
         }
     }
 
@@ -3922,6 +3983,7 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "pinlib" => MenuAction::PinLib,
         "clipboard" => MenuAction::Clipboard,
         "shelf" => MenuAction::Shelf,
+        "search" => MenuAction::Search,
         "reveal" => MenuAction::Reveal,
         "prefs" => MenuAction::Preferences,
         "quit" => MenuAction::Quit,

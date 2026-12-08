@@ -364,10 +364,12 @@ pub enum HotkeySlot {
     Shelf,
     /// 手写便签：⌥N 直接开一张空便签写。
     NewNote,
+    /// 全局搜索：OCR 索引里找字。
+    Search,
 }
 
 impl HotkeySlot {
-    pub const ALL: [HotkeySlot; 19] = [
+    pub const ALL: [HotkeySlot; 20] = [
         HotkeySlot::Area,
         HotkeySlot::Window,
         HotkeySlot::Preset,
@@ -387,6 +389,7 @@ impl HotkeySlot {
         HotkeySlot::Clipboard,
         HotkeySlot::Shelf,
         HotkeySlot::NewNote,
+        HotkeySlot::Search,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -410,6 +413,7 @@ impl HotkeySlot {
             HotkeySlot::Clipboard => "剪贴板历史",
             HotkeySlot::Shelf => "晾衣绳（最近截图）",
             HotkeySlot::NewNote => "新建便签",
+            HotkeySlot::Search => "全局搜索",
         }
     }
 
@@ -443,6 +447,7 @@ impl HotkeySlot {
             HotkeySlot::Clipboard => 17,
             HotkeySlot::Shelf => 18,
             HotkeySlot::NewNote => 19,
+            HotkeySlot::Search => 20,
         }
     }
 
@@ -467,6 +472,7 @@ impl HotkeySlot {
             HotkeySlot::Clipboard => &keys.clipboard,
             HotkeySlot::Shelf => &keys.shelf,
             HotkeySlot::NewNote => &keys.new_note,
+            HotkeySlot::Search => &keys.search,
         }
     }
 
@@ -491,6 +497,7 @@ impl HotkeySlot {
             HotkeySlot::Clipboard => keys.clipboard = combo,
             HotkeySlot::Shelf => keys.shelf = combo,
             HotkeySlot::NewNote => keys.new_note = combo,
+            HotkeySlot::Search => keys.search = combo,
         }
     }
 }
@@ -518,6 +525,7 @@ pub struct Hotkeys {
     pub clipboard: KeyCombo,
     pub shelf: KeyCombo,
     pub new_note: KeyCombo,
+    pub search: KeyCombo,
 }
 
 impl Hotkeys {
@@ -570,6 +578,7 @@ impl Default for Hotkeys {
             clipboard: KeyCombo::new("Alt+Shift+V"),
             shelf: KeyCombo::new("Alt+A"),
             new_note: KeyCombo::new("Alt+N"),
+            search: KeyCombo::new("Alt+K"),
         }
     }
 }

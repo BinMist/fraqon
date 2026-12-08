@@ -48,6 +48,8 @@ pub(crate) enum Kind {
     Shelf,
     /// 新建 / 编辑便签的小窗。
     NoteEdit,
+    /// 全局搜索：OCR 全文索引的命中列表（视觉复用剪贴板列表）。
+    Search,
 }
 
 /// 录屏后处理面板的状态。图片只在这里留一份像素。
@@ -85,6 +87,8 @@ pub(crate) enum Action {
     SaveNote,
     /// 复制文字窗的全部内容。
     CopyText,
+    /// 搜索命中：把这条索引的文字写回剪贴板（id 是索引条目 id）。
+    CopySearch(u64),
     /// 按当前裁剪框 + 压缩档导出。
     RecordSave {
         x: u32,
@@ -288,6 +292,37 @@ impl Panel {
 
     pub(crate) fn is_note_edit(&self) -> bool {
         matches!(self.kind, Kind::NoteEdit)
+    }
+
+    /// 全局搜索窗：UI 和剪贴板列表同一套（搜索框 + 命中行），只是数据来自 OCR 索引。
+    pub(crate) fn new_search(
+        event_loop: &ActiveEventLoop,
+        rows: Vec<clipview::Row>,
+    ) -> Option<Self> {
+        let mut panel = Self::new_styled(
+            event_loop,
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::SearchTitle)),
+            f64::from(clipview::PANEL_W),
+            f64::from(clipview::PANEL_H),
+            Kind::Search,
+            false,
+            true,
+        )?;
+        panel.window.set_ime_allowed(true);
+        panel.center_top();
+        // AppKit 有时把无边框窗拉成整屏宽，再钉一次尺寸。
+        let _ = panel
+            .window
+            .request_inner_size(winit::dpi::LogicalSize::new(
+                f64::from(clipview::PANEL_W),
+                f64::from(clipview::PANEL_H),
+            ));
+        panel.center_top();
+        panel.clip_all = rows;
+        panel.apply_clip_filter();
+        focus(&panel.window);
+        panel.join_all_spaces();
+        Some(panel)
     }
 
     /// 排除应用窗。
@@ -638,6 +673,9 @@ impl Panel {
                     theme,
                     scale: self.scale as f32,
                     query: &self.clip_query,
+                    title: None,
+                    clear: true,
+                    empty: None,
                 };
                 clipview::render(self.presenter.buffer_mut(), w, h, &scene);
                 let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll;
@@ -710,6 +748,24 @@ impl Panel {
                 };
                 fraqon_overlay::shelfview::render(bytes, w as usize, h as usize, self.scale as f32, &scene);
 
+            }
+            Kind::Search => {
+                let scene = clipview::Scene {
+                    rows: &self.clip_rows,
+                    hover: self.hover,
+                    scroll: self.scroll,
+                    theme,
+                    scale: self.scale as f32,
+                    query: &self.clip_query,
+                    title: Some(fraqon_i18n::t(fraqon_i18n::Key::SearchTitle)),
+                    clear: false,
+                    // 索引是空的：告诉用户「先去 OCR 一张」，而不是让他以为搜索坏了。
+                    empty: Some(fraqon_i18n::t(fraqon_i18n::Key::SearchEmpty)),
+                };
+                clipview::render(self.presenter.buffer_mut(), w, h, &scene);
+                let max =
+                    clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll;
+                self.scroll = self.scroll.min(max);
             }
             Kind::Exclude => {
                 let scene = fraqon_overlay::applist::Scene {
@@ -804,6 +860,14 @@ impl Panel {
             WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_note_edit() => {
                 self.note_text.push_str(&text);
                 self.window.request_redraw();
+            }
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_search() => {
+                if !text.is_empty() {
+                    self.clip_query.push_str(&text);
+                    self.apply_clip_filter();
+                    self.redraw();
+                }
+                return Action::None;
             }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.is_clipboard() => {
                 if !text.is_empty() {
@@ -921,6 +985,11 @@ impl Panel {
     /// 当前面板是不是剪贴板历史。
     pub(crate) fn is_clipboard(&self) -> bool {
         matches!(self.kind, Kind::Clipboard)
+    }
+
+    /// 当前面板是不是全局搜索。
+    pub(crate) fn is_search(&self) -> bool {
+        matches!(self.kind, Kind::Search)
     }
 
     /// 晾衣绳要整窗透明，不能铺毛玻璃底。
@@ -1097,7 +1166,7 @@ impl Panel {
         );
                 self.hover = fraqon_overlay::shelfview::hit(&layout, x, y);
             }
-            Kind::Clipboard => {
+            Kind::Search | Kind::Clipboard => {
                 let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 self.hover = match clipview::hit(&layout, x, y) {
                     Some(clipview::Hit::Row(index)) => Some(index),
@@ -1189,6 +1258,15 @@ impl Panel {
                     None => Action::None,
                 }
             }
+            Kind::Search => {
+                let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
+                if let Some(clipview::Hit::Row(index)) = clipview::hit(&layout, x, y) {
+                    if let Some(row) = self.clip_rows.get(index) {
+                        return Action::CopySearch(row.index as u64);
+                    }
+                }
+                Action::None
+            }
             Kind::Clipboard => {
                 let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
                 match clipview::hit(&layout, x, y) {
@@ -1230,6 +1308,34 @@ impl Panel {
             }
             self.window.request_redraw();
             return Action::None;
+        }
+        if self.is_search() {
+            match key {
+                Key::Named(winit::keyboard::NamedKey::Escape) => return Action::Close,
+                Key::Named(winit::keyboard::NamedKey::Backspace) => {
+                    if self.clip_query.pop().is_some() {
+                        self.apply_clip_filter();
+                        self.redraw();
+                    }
+                    return Action::None;
+                }
+                Key::Named(winit::keyboard::NamedKey::Enter) => {
+                    // 回车直接拿第一条：搜索窗的用途就是「找到 -> 用上」。
+                    if let Some(row) = self.clip_rows.first() {
+                        return Action::CopySearch(row.index as u64);
+                    }
+                    return Action::None;
+                }
+                Key::Character(text)
+                    if !self.modifiers.super_key() && !self.modifiers.control_key() =>
+                {
+                    self.clip_query.push_str(text);
+                    self.apply_clip_filter();
+                    self.redraw();
+                    return Action::None;
+                }
+                _ => {}
+            }
         }
         if self.is_clipboard() {
             match key {
@@ -1307,6 +1413,10 @@ impl Panel {
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
                         Kind::Record | Kind::Exclude | Kind::Shelf | Kind::NoteEdit => Action::None,
+                        Kind::Search => self
+                            .clip_rows
+                            .first()
+                            .map_or(Action::None, |row| Action::CopySearch(row.index as u64)),
                         Kind::Clipboard => self
                             .selected
                             .or(self.hover)
@@ -1331,7 +1441,8 @@ impl Panel {
             | Kind::Clipboard
             | Kind::Exclude
             | Kind::Shelf
-            | Kind::NoteEdit => None,
+            | Kind::NoteEdit
+            | Kind::Search => None,
         }
     }
 

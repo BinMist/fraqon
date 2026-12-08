@@ -155,6 +155,12 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
             section: false,
         },
         Entry {
+            label: t(Key::TraySearch).into(),
+            hint: hint(HotkeySlot::Search),
+            id: "search",
+            section: false,
+        },
+        Entry {
             label: t(Key::TrayPinLib).into(),
             hint: hint(HotkeySlot::PinLib),
             id: "pinlib",

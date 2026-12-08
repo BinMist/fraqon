@@ -123,6 +123,9 @@ keys! {
     // —— 窗口标题 ——
     WinPrefs       => ["偏好设置", "Preferences", "環境設定", "偏好設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
     TrayShelf         => ["晾衣绳", "Clothesline", "物干しロープ", "晾衣繩", "빨래줄", "Corde à linge", "Wäscheleine", "Tendedero"],
+    SearchTitle       => ["搜索 · 截图里的字", "Search · text in captures", "検索 · キャプチャ内の文字", "搜尋 · 截圖裡的文字", "검색 · 캡처 속 글자", "Recherche · texte des captures", "Suche · Text in Aufnahmen", "Buscar · texto en capturas"],
+    SearchEmpty       => ["还没有识别过文字 · OCR 一次就会进索引", "Nothing indexed yet — run OCR once", "まだ文字を認識していません · OCR すると索引に入ります", "還沒有辨識過文字 · OCR 一次就會進索引", "아직 인식한 텍스트 없음 · OCR 한 번이면 색인됩니다", "Aucun texte indexé — lancez un OCR", "Noch kein Text indexiert — einmal OCR ausführen", "Nada indexado — ejecuta un OCR"],
+    TraySearch        => ["全局搜索", "Global search", "グローバル検索", "全域搜尋", "전체 검색", "Recherche globale", "Globale Suche", "Búsqueda global"],
     NewNote           => ["新建便签", "New note", "メモを追加", "新增便籤", "새 메모", "Nouveau mémo", "Neue Notiz", "Nueva nota"],
     ShelfTitle        => ["晾衣绳 · 最近截图", "Clothesline · Recent captures", "物干しロープ · 最近の撮影", "晾衣繩 · 最近截圖", "빨래줄 · 최근 캡처", "Corde à linge · Captures récentes", "Wäscheleine · Letzte Aufnahmen", "Tendedero · Capturas recientes"],
     ShelfEmpty        => ["还没有截图 · 截一张就会挂上来", "No captures yet — take one and it hangs here", "まだ撮影がありません · 撮るとここに掛かります", "還沒有截圖 · 截一張就會掛上來", "아직 캡처가 없습니다 · 캡처하면 여기에 걸립니다", "Aucune capture — prenez-en une et elle s'affichera ici", "Noch keine Aufnahmen — eine Aufnahme erscheint hier", "Aún no hay capturas — toma una y aparecerá aquí"],

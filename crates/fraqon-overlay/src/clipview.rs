@@ -103,6 +103,12 @@ pub struct Scene<'a> {
     pub scale: f32,
     /// 当前搜索词，空串表示没在搜。
     pub query: &'a str,
+    /// 标题；`None` 用默认的「剪贴板历史」。
+    pub title: Option<&'a str>,
+    /// 右上角「清空」按钮画不画（搜索窗没有可清的数据）。
+    pub clear: bool,
+    /// 空列表时的那句话；`None` 用剪贴板的默认文案。
+    pub empty: Option<&'a str>,
 }
 
 pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
@@ -137,18 +143,19 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     // 头部：标题 + 条数 + 清空按钮。
     text_at(
         canvas,
-        t(Key::ClipTitle),
+        scene.title.unwrap_or_else(|| t(Key::ClipTitle)),
         PAD,
         30.0,
         15.0,
         scene.theme.text_primary,
     );
+    let title = scene.title.unwrap_or_else(|| t(Key::ClipTitle));
     let count = i18n::count(scene.rows.len());
     let cw = ui_font(12.0, false).measure_str(&count, None).0;
     text_at(
         canvas,
         &count,
-        PAD + ui_font(15.0, false).measure_str(t(Key::ClipTitle), None).0 + 10.0,
+        PAD + ui_font(15.0, false).measure_str(title, None).0 + 10.0,
         30.0,
         12.0,
         scene.theme.text_secondary,
@@ -211,25 +218,23 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         );
     }
 
-    stroke_round(
-        canvas,
-        layout.clear,
-        6.0,
-        scene.theme.border,
-        1.0,
-    );
-    let tw = ui_font(12.0, false).measure_str(t(Key::ClipClear), None).0;
-    text_at(
-        canvas,
-        t(Key::ClipClear),
-        layout.clear.left() + (layout.clear.width() - tw) / 2.0,
-        layout.clear.top() + layout.clear.height() / 2.0 + 4.5,
-        12.0,
-        scene.theme.text_primary,
-    );
+    if scene.clear {
+        stroke_round(canvas, layout.clear, 6.0, scene.theme.border, 1.0);
+        let tw = ui_font(12.0, false).measure_str(t(Key::ClipClear), None).0;
+        text_at(
+            canvas,
+            t(Key::ClipClear),
+            layout.clear.left() + (layout.clear.width() - tw) / 2.0,
+            layout.clear.top() + layout.clear.height() / 2.0 + 4.5,
+            12.0,
+            scene.theme.text_primary,
+        );
+    }
 
     if scene.rows.is_empty() {
-        let hint = if scene.query.is_empty() {
+        let hint = if let Some(text) = scene.empty {
+            text
+        } else if scene.query.is_empty() {
             t(Key::ClipEmpty)
         } else {
             t(Key::ClipNoMatch)
