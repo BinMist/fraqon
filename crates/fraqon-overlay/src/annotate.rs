@@ -772,14 +772,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             }
         }
         Shape::Arrow { from, to, stroke } => {
-            paint.set_stroke_width(stroke + 1.5);
-            paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
-            draw_arrow(
-                canvas,
-                (from.x as f32, from.y as f32),
-                (to.x as f32, to.y as f32),
-                &paint,
-            );
+            // 箭头是平涂实心块，不再垫黑边：垫边会给轮廓加一圈脏边。
             paint.set_stroke_width(*stroke);
             paint.set_color(skia_color(theme.accent));
             draw_arrow(
@@ -936,19 +929,44 @@ fn draw_arrow(canvas: &Canvas, from: (f32, f32), to: (f32, f32), paint: &Paint) 
         return;
     }
     let (ux, uy) = (dx / len, dy / len);
-    // 杆身通到尖端；头部是两笔开放式倒钩（不闭合、不填三角），
-    // 与参考图一致：细杆 + 短撇式箭头，圆头收笔。
-    canvas.draw_line(from, to, paint);
+    let (nx, ny) = (-uy, ux);
 
-    let head = (len * 0.17).max(9.0);
-    let angle: f32 = 30.0_f32.to_radians();
-    for sign in [-1.0_f32, 1.0_f32] {
-        let theta = angle * sign;
-        let (vx, vy) = (-ux, -uy);
-        let ex = to.0 + (vx * theta.cos() - vy * theta.sin()) * head;
-        let ey = to.1 + (vx * theta.sin() + vy * theta.cos()) * head;
-        canvas.draw_line(to, (ex, ey), paint);
-    }
+    // 笔锋式箭头：杆身从尾部细端渐宽，头部是带后掠倒钩的实心三角。
+    let stroke = paint.stroke_width();
+    let w_tail = (len * 0.013).max(stroke * 0.9);
+    let w_neck = (len * 0.036).max(stroke * 1.7);
+    let w_head = (len * 0.112).max(stroke * 3.6);
+    let head_len = (len * 0.24).max(stroke * 4.0).min(len * 0.45);
+    let neck = len - head_len * 0.92;
+
+    let at = |s: f32, n: f32| (from.0 + ux * s + nx * n, from.1 + uy * s + ny * n);
+
+    let mut path = PathBuilder::new();
+    path.move_to(at(0.0, -w_tail));
+    path.line_to(at(neck, -w_neck));
+    // 倒钩：从头三角后缘往里收一点，再向尖端收拢。
+    path.line_to(at(len - head_len, -w_head));
+    path.line_to((to.0, to.1));
+    path.line_to(at(len - head_len, w_head));
+    path.line_to(at(neck, w_neck));
+    path.line_to(at(0.0, w_tail));
+    // 尾部圆头收笔：半圆回勾到起点。
+    let k = 0.552;
+    path.cubic_to(
+        at(-k * w_tail, w_tail),
+        at(-w_tail, k * w_tail),
+        at(-w_tail, 0.0),
+    );
+    path.cubic_to(
+        at(-w_tail, -k * w_tail),
+        at(-k * w_tail, -w_tail),
+        at(0.0, -w_tail),
+    );
+    path.close();
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_color(paint.color());
+    canvas.draw_path(&path.detach(), &fill);
 }
 
 fn to_skia_rect(rect: fraqon_core::Rect<fraqon_core::Logical>) -> Rect {
