@@ -11,6 +11,23 @@ use skia_safe::{
 
 use crate::annotate::ui_font;
 
+/// 取某个槽位的显示文案。空组合就不显示提示。
+fn keys_slot(keys: &fraqon_config::Hotkeys, slot: fraqon_config::HotkeySlot) -> String {
+    let combo = slot.get(keys);
+    if combo.is_empty() {
+        String::new()
+    } else {
+        // 面板上走 macOS 的符号写法（⌥S / ⌘⇧Z），比「Opt+S」更像系统菜单。
+        combo
+            .label()
+            .replace("Opt", "⌥")
+            .replace("Cmd", "⌘")
+            .replace("Ctrl", "⌃")
+            .replace("Shift", "⇧")
+            .replace('+', "")
+    }
+}
+
 /// 面板宽度（逻辑点）。刚好放下最长的「截取光标下的窗口」加上提示。
 pub const PANEL_W: f32 = 236.0;
 /// 面板外留给阴影的边距；窗口比面板大这么多。
@@ -35,44 +52,94 @@ pub struct Entry {
 }
 
 /// 当前菜单内容。预设尺寸随偏好变化，所以每次打开都重新拼一遍。
-pub fn entries(preset: (u16, u16)) -> Vec<Entry> {
+pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> {
+    use fraqon_config::HotkeySlot;
     let (pw, ph) = preset;
+    let hint = |slot: HotkeySlot| Some(keys_slot(keys, slot));
     vec![
         Entry {
             label: "截图".into(),
-            hint: Some("F1".into()),
+            hint: hint(HotkeySlot::Area),
             id: "capture",
             section: false,
         },
         Entry {
             label: "截取光标下的窗口".into(),
-            hint: None,
+            hint: hint(HotkeySlot::Window),
             id: "window",
             section: false,
         },
         Entry {
             label: format!("预设区域 {pw} × {ph}"),
-            hint: None,
+            hint: hint(HotkeySlot::Preset),
             id: "preset",
             section: false,
         },
         Entry {
             label: "重复上次区域".into(),
-            hint: None,
+            hint: hint(HotkeySlot::Last),
             id: "last",
             section: false,
         },
         Entry {
             label: "滚动长截图".into(),
-            hint: None,
+            hint: hint(HotkeySlot::Long),
             id: "long",
             section: false,
         },
         Entry {
             label: "多窗口截图".into(),
-            hint: None,
+            hint: hint(HotkeySlot::Multi),
             id: "multi",
             section: false,
+        },
+        Entry {
+            label: "从剪切板贴图".into(),
+            hint: hint(HotkeySlot::Pin),
+            id: "pinclip",
+            section: true,
+        },
+        Entry {
+            label: "延时全屏截图".into(),
+            hint: hint(HotkeySlot::DelayFull),
+            id: "delayfull",
+            section: false,
+        },
+        Entry {
+            label: "带壳截图".into(),
+            hint: hint(HotkeySlot::Frame),
+            id: "frame",
+            section: false,
+        },
+        Entry {
+            label: "截图 OCR".into(),
+            hint: hint(HotkeySlot::Ocr),
+            id: "ocr",
+            section: false,
+        },
+        Entry {
+            label: "截图翻译".into(),
+            hint: hint(HotkeySlot::Translate),
+            id: "translate",
+            section: false,
+        },
+        Entry {
+            label: "开始 / 停止 录屏".into(),
+            hint: hint(HotkeySlot::Record),
+            id: "record",
+            section: true,
+        },
+        Entry {
+            label: "开始 / 停止 录音".into(),
+            hint: hint(HotkeySlot::Audio),
+            id: "audio",
+            section: false,
+        },
+        Entry {
+            label: "打开贴图库".into(),
+            hint: hint(HotkeySlot::PinLib),
+            id: "pinlib",
+            section: true,
         },
         Entry {
             label: "打开截图文件夹".into(),

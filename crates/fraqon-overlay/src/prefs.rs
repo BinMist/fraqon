@@ -107,7 +107,8 @@ impl PrefsTab {
 pub enum PrefsItem {
     Tab(PrefsTab),
     Theme(usize),
-    Hotkey(usize),
+    /// 全局快捷键表：参数是 `fraqon_config::HotkeySlot::ALL` 的下标。
+    HotkeySlot(usize),
     Launch,
     CopyAfter,
     Snap,
@@ -188,6 +189,7 @@ pub struct Layout {
     pub content_right: f32,
 }
 
+#[derive(Clone)]
 struct RowSpec {
     item: PrefsItem,
     label: &'static str,
@@ -198,32 +200,40 @@ struct RowSpec {
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
     use RowKind::{Action, Button, KeyChip, Link, Path, Segment, Slider, Toggle};
     match tab {
-        PrefsTab::General => vec![
-            RowSpec {
-                item: PrefsItem::Theme(0),
-                label: "外观",
-                hint: Some("跟随系统时随 macOS 明暗自动切换"),
-                kind: Segment { count: 3 },
-            },
-            RowSpec {
-                item: PrefsItem::Hotkey(0),
-                label: "截图快捷键",
-                hint: Some("全局生效，任何应用前台时都能按"),
-                kind: Segment { count: 3 },
-            },
-            RowSpec {
-                item: PrefsItem::Launch,
-                label: "登录时自动启动",
-                hint: Some("常驻菜单栏，不弹出任何窗口"),
-                kind: Toggle,
-            },
-            RowSpec {
-                item: PrefsItem::CopyAfter,
-                label: "截图后复制到剪贴板",
-                hint: Some("TIFF 先行，PNG 随后追加到同一条目"),
-                kind: Toggle,
-            },
-        ],
+        PrefsTab::General => {
+            let mut rows = vec![
+                RowSpec {
+                    item: PrefsItem::Theme(0),
+                    label: "外观",
+                    hint: Some("跟随系统时随 macOS 明暗自动切换"),
+                    kind: Segment { count: 3 },
+                },
+            ];
+            for (index, slot) in fraqon_config::HotkeySlot::ALL.iter().enumerate() {
+                rows.push(RowSpec {
+                    item: PrefsItem::HotkeySlot(index),
+                    label: slot.label(),
+                    // 两列排布时行宽只有一半，说明文字会压到键帽上，索性只留标题。
+                    hint: None,
+                    kind: KeyChip { editable: true },
+                });
+            }
+            rows.extend([
+                RowSpec {
+                    item: PrefsItem::Launch,
+                    label: "登录时自动启动",
+                    hint: Some("常驻菜单栏，不弹出任何窗口"),
+                    kind: Toggle,
+                },
+                RowSpec {
+                    item: PrefsItem::CopyAfter,
+                    label: "截图后复制到剪贴板",
+                    hint: Some("TIFF 先行，PNG 随后追加到同一条目"),
+                    kind: Toggle,
+                },
+            ]);
+            rows
+        }
         PrefsTab::Capture => vec![
             RowSpec {
                 item: PrefsItem::Snap,
@@ -461,6 +471,8 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         (PrefsTab::Annotate, PrefsItem::Tool(_)) => ROW_H,
         // 按钮行留高一点，否则描边贴着卡片边显得挤。
         (PrefsTab::Annotate, PrefsItem::ResetKeys) => 36.0,
+        // 通用页十五条快捷键，38 会顶出页脚，压到 33 刚好装下。
+        (PrefsTab::General, PrefsItem::HotkeySlot(_)) => 28.0,
         // 25 pt 时十二行挤在一起、标签几乎贴着分隔线；32 pt 之后每行有呼吸。
         (PrefsTab::Annotate, _) => 32.0,
         // 贴图页八行，按 42 挤一挤刚好落在卡片里；两行只读键帽与按钮再矮一点。
@@ -485,6 +497,70 @@ fn glyph_for(item: PrefsItem) -> Option<ToolbarButton> {
 }
 
 /// 算一次布局。`tab` 决定右侧的行。
+/// 把一行规格和它的矩形拼成可绘制 / 可命中的 `Row`，控件统一贴右。
+fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
+    let cy = row.top() + h / 2.0;
+    let (control, value_right) = match spec.kind {
+        RowKind::Toggle => {
+            let w = 40.0;
+            (
+                Rect::from_xywh(right - 16.0 - w, cy - 12.0, w, 24.0),
+                right - 16.0 - w - 12.0,
+            )
+        }
+        RowKind::Segment { count } => {
+            let total = segment_total(count);
+            (
+                Rect::from_xywh(right - 16.0 - total, cy - 14.0, total, 28.0),
+                right - 16.0 - total - 12.0,
+            )
+        }
+        RowKind::Action | RowKind::Button | RowKind::Link => {
+            let w = 84.0;
+            let bh = (h - 4.0).min(30.0);
+            (
+                Rect::from_xywh(right - 16.0 - w, cy - bh / 2.0, w, bh),
+                right - 16.0 - w - 12.0,
+            )
+        }
+        RowKind::Path => {
+            let w = 84.0;
+            let bh = (h - 4.0).min(30.0);
+            (
+                Rect::from_xywh(right - 16.0 - w, cy - bh / 2.0, w, bh),
+                right - 16.0 - w - 12.0,
+            )
+        }
+        RowKind::Slider => {
+            let w = 168.0;
+            (
+                Rect::from_xywh(right - 16.0 - 30.0 - w, cy - 10.0, w, 20.0),
+                right - 16.0 - 30.0 - w - 12.0,
+            )
+        }
+        RowKind::KeyChip { .. } => {
+            // 整宽行给 92 pt 放得下「Shift+Cmd+Z」；两列排布时收窄到 78，别顶掉标题。
+            let w = if row.width() < 300.0 { 78.0 } else { 92.0 };
+            (
+                Rect::from_xywh(right - 16.0 - w, cy - 13.0, w, 26.0),
+                right - 16.0 - w - 12.0,
+            )
+        }
+    };
+    Row {
+        item: spec.item,
+        glyph: glyph_for(spec.item),
+        h,
+        label: spec.label,
+        hint: spec.hint,
+        kind: spec.kind,
+        row,
+        control,
+        value_right,
+    }
+}
+
+#[allow(unused_assignments)]
 pub fn layout(tab: PrefsTab) -> Layout {
     let mut tabs = Vec::with_capacity(PrefsTab::ALL.len());
     for (index, t) in PrefsTab::ALL.iter().enumerate() {
@@ -497,73 +573,62 @@ pub fn layout(tab: PrefsTab) -> Layout {
     let mut rows = Vec::with_capacity(specs.len());
     let mut top = ROWS_TOP;
     let mut rows_end = ROWS_TOP;
-    for spec in specs.into_iter() {
-        let h = row_height(tab, spec.item);
-        let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
-        let cy = top + h / 2.0;
-        // 控件统一贴右，宽度按类型定。
-        let (control, value_right) = match spec.kind {
-            RowKind::Toggle => {
-                let w = 40.0;
-                (
-                    Rect::from_xywh(content_right - 16.0 - w, cy - 12.0, w, 24.0),
-                    content_right - 16.0 - w - 12.0,
-                )
+
+    // 通用页十五条快捷键排两列，否则整页顶出页脚。
+    if tab == PrefsTab::General {
+        let mut hot = Vec::new();
+        let mut others = Vec::new();
+        for spec in specs {
+            if matches!(spec.item, PrefsItem::HotkeySlot(_)) {
+                hot.push(spec);
+            } else {
+                others.push(spec);
             }
-            RowKind::Segment { count } => {
-                let total = segment_total(count);
-                (
-                    Rect::from_xywh(content_right - 16.0 - total, cy - 14.0, total, 28.0),
-                    content_right - 16.0 - total - 12.0,
-                )
-            }
-            RowKind::Action | RowKind::Button | RowKind::Link => {
-                let w = 84.0;
-                // 紧凑行里按钮跟着缩，但不能超出行的上下边。
-                let bh = (h - 4.0).min(30.0);
-                (
-                    Rect::from_xywh(content_right - 16.0 - w, cy - bh / 2.0, w, bh),
-                    content_right - 16.0 - w - 12.0,
-                )
-            }
-            RowKind::Path => {
-                let w = 84.0;
-                let bh = (h - 4.0).min(30.0);
-                (
-                    Rect::from_xywh(content_right - 16.0 - w, cy - bh / 2.0, w, bh),
-                    content_right - 16.0 - w - 12.0,
-                )
-            }
-            RowKind::Slider => {
-                let w = 168.0;
-                (
-                    Rect::from_xywh(content_right - 16.0 - 30.0 - w, cy - 10.0, w, 20.0),
-                    content_right - 16.0 - 30.0 - w - 12.0,
-                )
-            }
-            RowKind::KeyChip { editable } => {
-                // 可改的键帽只放一个数字，只读的要放下「Shift Cmd Z」。
-                let w = if editable { 40.0 } else { 74.0 };
-                (
-                    Rect::from_xywh(content_right - 16.0 - w, cy - 13.0, w, 26.0),
-                    content_right - 16.0 - w - 12.0,
-                )
-            }
-        };
-        rows.push(Row {
-            item: spec.item,
-            glyph: glyph_for(spec.item),
-            h,
-            label: spec.label,
-            hint: spec.hint,
-            kind: spec.kind,
-            row,
-            control,
-            value_right,
-        });
-        top += h;
+        }
+        // 外观行横着占满一行。
+        if let Some(spec) = others.first().cloned() {
+            let h = row_height(tab, spec.item);
+            let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
+            rows.push(build_row(spec, row, h, content_right));
+            top += h;
+            rows_end = top;
+            others.remove(0);
+        }
+
+        // 快捷键：左 8 右 7，两列等宽。
+        const COL_GAP: f32 = 20.0;
+        let col_w = (content_right - CONTENT_X - COL_GAP) / 2.0;
+        let per_col = hot.len().div_ceil(2);
+        let col_top = top;
+        for (index, spec) in hot.into_iter().enumerate() {
+            let col = index / per_col;
+            let offset = index % per_col;
+            let x = CONTENT_X + col as f32 * (col_w + COL_GAP);
+            let h = 34.0;
+            let row = Rect::from_xywh(x, col_top + offset as f32 * h, col_w, h);
+            rows.push(build_row(spec, row, h, x + col_w));
+        }
+        top = col_top + per_col as f32 * 34.0;
         rows_end = top;
+
+        // 关掉的两个开关和剩下的行，整宽排在下面。
+        for spec in others {
+            let h = row_height(tab, spec.item);
+            let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
+            rows.push(build_row(spec, row, h, content_right));
+            top += h;
+            rows_end = top;
+        }
+    } else {
+        for spec in specs.into_iter() {
+            let h = row_height(tab, spec.item);
+            let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
+            rows.push(build_row(spec, row, h, content_right));
+            top += h;
+            rows_end = top;
+        }
     }
+
     let card = Rect::from_ltrb(
         CONTENT_X - 4.0,
         ROWS_TOP - CARD_PAD,
@@ -636,7 +701,7 @@ fn inside(rect: Rect, x: f32, y: f32) -> bool {
 fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
     match item {
         PrefsItem::Theme(_) => PrefsItem::Theme(index),
-        PrefsItem::Hotkey(_) => PrefsItem::Hotkey(index),
+        PrefsItem::HotkeySlot(_) => PrefsItem::HotkeySlot(index),
         PrefsItem::Format(_) => PrefsItem::Format(index),
         PrefsItem::Tool(_) => PrefsItem::Tool(index),
         PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
@@ -1041,11 +1106,6 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
     let pick = |found: Option<usize>| found.unwrap_or(0);
     match item {
         PrefsItem::Theme(_) => pick(ThemeMode::ALL.iter().position(|t| *t == settings.theme)),
-        PrefsItem::Hotkey(_) => pick(
-            fraqon_config::HotkeyPreset::ALL
-                .iter()
-                .position(|h| *h == settings.hotkey),
-        ),
         PrefsItem::Format(_) => pick(SaveFormat::ALL.iter().position(|f| *f == settings.format)),
         PrefsItem::Tool(_) => pick(
             DefaultTool::ALL
@@ -1070,10 +1130,6 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
 fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
     match item {
         PrefsItem::Theme(_) => ThemeMode::ALL.iter().map(|t| t.label()).collect(),
-        PrefsItem::Hotkey(_) => fraqon_config::HotkeyPreset::ALL
-            .iter()
-            .map(|h| h.label())
-            .collect(),
         PrefsItem::Format(_) => SaveFormat::ALL.iter().map(|f| f.label()).collect(),
         PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
         PrefsItem::ShadowColor(_) => ShadowColor::ALL.iter().map(|c| c.label()).collect(),
@@ -1269,6 +1325,10 @@ const PIN_KEYS: [&str; 2] = ["Option S", "Option H"];
 
 fn chip_text(item: PrefsItem, settings: &Settings) -> String {
     match item {
+        PrefsItem::HotkeySlot(index) => fraqon_config::HotkeySlot::ALL
+            .get(index)
+            .map(|slot| slot.get(&settings.hotkeys).label())
+            .unwrap_or_default(),
         PrefsItem::PinKey(index) => PIN_KEYS.get(index).copied().unwrap_or_default().to_string(),
         PrefsItem::KeyRow(index) => KEY_ROWS
             .get(index)
@@ -1409,13 +1469,21 @@ mod tests {
     fn rows_stack_without_overlapping() {
         for tab in PrefsTab::ALL {
             let layout = layout(tab);
-            let mut previous: Option<f32> = None;
-            for row in &layout.rows {
-                if let Some(bottom) = previous {
-                    assert!(row.row.top() >= bottom, "{tab:?} 的行叠在一起了");
+            // 通用页的快捷键是两列，所以按两两求交判断，而不是只看纵向顺序。
+            for (i, a) in layout.rows.iter().enumerate() {
+                for b in layout.rows.iter().skip(i + 1) {
+                    let w = a.row.right().min(b.row.right()) - a.row.left().max(b.row.left());
+                    let h = a.row.bottom().min(b.row.bottom()) - a.row.top().max(b.row.top());
+                    assert!(w <= 0.0 || h <= 0.0, "{tab:?} 的行叠在一起了");
                 }
-                previous = Some(row.row.bottom());
             }
+            // 卡片要包住所有行。
+            let bottom = layout
+                .rows
+                .iter()
+                .map(|row| row.row.bottom())
+                .fold(0.0_f32, f32::max);
+            assert!(layout.card.bottom() >= bottom, "{tab:?} 的卡片没包住最后一行");
         }
     }
 

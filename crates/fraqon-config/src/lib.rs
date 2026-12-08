@@ -100,25 +100,319 @@ impl DefaultTool {
     }
 }
 
-/// 截图热键的预设。V1 不做任意组合录制：Carbon 注册失败时没有回滚路径，
-/// 让用户随便按一个已被占用的组合，比只给几个安全候选更糟。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HotkeyPreset {
-    #[default]
-    F1,
-    F2,
-    F3,
+/// 一个快捷键组合，存成可读的字符串（`F1`、`Alt+S`、`Shift+Meta+Z`）。
+///
+/// 为什么不存结构体：这份字符串既是磁盘格式、也是界面上的释义来源，手改
+/// `settings.json` 时一看就懂。规范化放在 [`KeyCombo::new`] 里，写进来的是
+/// 什么写法都会被折成同一套（修饰键顺序 ⌃⌥⇧⌘，主键大写）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyCombo(String);
+
+impl KeyCombo {
+    pub fn new(raw: &str) -> Self {
+        Self(normalize_combo(raw))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 界面与菜单里显示的样子。用 `Opt`/`Cmd` 而不是 ⌥⌘：PingFang 缺这些
+    /// 符号字形，画出来会掉字（真机上就是只剩一个 `S`）。
+    pub fn label(&self) -> String {
+        pretty_combo(&self.0)
+    }
+
+    /// 主键部分（去掉修饰键）。空组合时返回空串。
+    pub fn key(&self) -> &str {
+        self.0.rsplit('+').next().unwrap_or("")
+    }
+
+    /// 有没有修饰键。全局热键里字母键必须带修饰符，否则会把正常打字吃掉。
+    pub fn has_modifier(&self) -> bool {
+        self.0.contains('+')
+    }
 }
 
-impl HotkeyPreset {
-    pub const ALL: [HotkeyPreset; 3] = [HotkeyPreset::F1, HotkeyPreset::F2, HotkeyPreset::F3];
+impl Serialize for KeyCombo {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyCombo {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::new(&raw))
+    }
+}
+
+/// 把各种写法折成规范形式：修饰键按 ⌃⌥⇧⌘ 排、主键大写。
+fn normalize_combo(raw: &str) -> String {
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut meta = false;
+    let mut key = String::new();
+    for token in raw.split(['+', ' ']).filter(|t| !t.is_empty()) {
+        let lower = token.to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "control" | "⌃" => ctrl = true,
+            "alt" | "opt" | "option" | "⌥" => alt = true,
+            "shift" | "⇧" => shift = true,
+            "meta" | "cmd" | "command" | "super" | "⌘" => meta = true,
+            "escape" | "esc" => key = "Esc".into(),
+            "return" | "enter" => key = "Enter".into(),
+            "space" | "spacebar" => key = "Space".into(),
+            "tab" => key = "Tab".into(),
+            "backspace" | "delete" => key = "Delete".into(),
+            _ => key = token.to_ascii_uppercase(),
+        }
+    }
+    let mut out = String::new();
+    for (on, symbol) in [
+        (ctrl, "Ctrl"),
+        (alt, "Alt"),
+        (shift, "Shift"),
+        (meta, "Meta"),
+    ] {
+        if on {
+            out.push_str(symbol);
+            out.push('+');
+        }
+    }
+    out.push_str(&key);
+    out
+}
+
+/// 规范形式 → 显示形式。
+fn pretty_combo(canonical: &str) -> String {
+    let tokens: Vec<&str> = canonical.split('+').filter(|t| !t.is_empty()).collect();
+    let mut out = String::new();
+    for token in &tokens[..tokens.len().saturating_sub(1)] {
+        out.push_str(match *token {
+            "Ctrl" => "Ctrl+",
+            "Alt" => "Opt+",
+            "Shift" => "Shift+",
+            "Meta" => "Cmd+",
+            other => other,
+        });
+    }
+    if let Some(key) = tokens.last() {
+        out.push_str(key);
+    }
+    out
+}
+
+/// 可自定义的全局快捷键槽位。下标就是托盘/热点里的 dispatch id 顺序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeySlot {
+    /// 自己框选区域。
+    Area,
+    /// 截取光标下的窗口。
+    Window,
+    /// 预设区域。
+    Preset,
+    /// 重复上次区域。
+    Last,
+    /// 滚动长截图。
+    Long,
+    /// 多窗口截图。
+    Multi,
+    /// 把剪贴板里的图钉到光标处。
+    Pin,
+    /// 隐藏 / 显示全部贴图。
+    PinToggle,
+    // 新增：延时全屏、带壳、OCR、翻译、录屏、录音、贴图库
+    DelayFull,
+    Frame,
+    Ocr,
+    Translate,
+    Record,
+    Audio,
+    PinLib,
+}
+
+impl HotkeySlot {
+    pub const ALL: [HotkeySlot; 15] = [
+        HotkeySlot::Area,
+        HotkeySlot::Window,
+        HotkeySlot::Preset,
+        HotkeySlot::Last,
+        HotkeySlot::Long,
+        HotkeySlot::Multi,
+        HotkeySlot::Pin,
+        HotkeySlot::PinToggle,
+        HotkeySlot::DelayFull,
+        HotkeySlot::Frame,
+        HotkeySlot::Ocr,
+        HotkeySlot::Translate,
+        HotkeySlot::Record,
+        HotkeySlot::Audio,
+        HotkeySlot::PinLib,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
-            HotkeyPreset::F1 => "F1",
-            HotkeyPreset::F2 => "F2",
-            HotkeyPreset::F3 => "F3",
+            HotkeySlot::Area => "截图",
+            HotkeySlot::Window => "截取光标下的窗口",
+            HotkeySlot::Preset => "预设区域",
+            HotkeySlot::Last => "重复上次区域",
+            HotkeySlot::Long => "滚动长截图",
+            HotkeySlot::Multi => "多窗口截图",
+            HotkeySlot::Pin => "贴图剪贴板内容",
+            HotkeySlot::PinToggle => "隐藏 / 显示全部贴图",
+            HotkeySlot::DelayFull => "延时全屏截图",
+            HotkeySlot::Frame => "带壳截图",
+            HotkeySlot::Ocr => "截图 OCR",
+            HotkeySlot::Translate => "截图翻译",
+            HotkeySlot::Record => "开始 / 停止录屏",
+            HotkeySlot::Audio => "开始 / 停止录音",
+            HotkeySlot::PinLib => "打开贴图库",
+        }
+    }
+
+    pub const fn hint(self) -> Option<&'static str> {
+        match self {
+            HotkeySlot::Area => Some("全局生效，任何应用前台时都能按"),
+            HotkeySlot::Pin => Some("字母键要搭配 Opt / Ctrl / Cmd 这类修饰键"),
+            _ => None,
+        }
+    }
+
+    /// 托盘分发用的 id：1..=8，和 `register_hotkey` 一一对应。
+    pub const fn index(self) -> usize {
+        match self {
+            HotkeySlot::Area => 1,
+            HotkeySlot::Window => 2,
+            HotkeySlot::Preset => 3,
+            HotkeySlot::Last => 4,
+            HotkeySlot::Long => 5,
+            HotkeySlot::Multi => 6,
+            HotkeySlot::Pin => 7,
+            HotkeySlot::PinToggle => 8,
+            HotkeySlot::DelayFull => 9,
+            HotkeySlot::Frame => 10,
+            HotkeySlot::Ocr => 11,
+            HotkeySlot::Translate => 12,
+            HotkeySlot::Record => 13,
+            HotkeySlot::Audio => 14,
+            HotkeySlot::PinLib => 15,
+        }
+    }
+
+    pub const fn get(self, keys: &Hotkeys) -> &KeyCombo {
+        match self {
+            HotkeySlot::Area => &keys.area,
+            HotkeySlot::Window => &keys.window,
+            HotkeySlot::Preset => &keys.preset,
+            HotkeySlot::Last => &keys.last,
+            HotkeySlot::Long => &keys.long,
+            HotkeySlot::Multi => &keys.multi,
+            HotkeySlot::Pin => &keys.pin,
+            HotkeySlot::PinToggle => &keys.pin_toggle,
+            HotkeySlot::DelayFull => &keys.delay_full,
+            HotkeySlot::Frame => &keys.frame,
+            HotkeySlot::Ocr => &keys.ocr,
+            HotkeySlot::Translate => &keys.translate,
+            HotkeySlot::Record => &keys.record,
+            HotkeySlot::Audio => &keys.audio,
+            HotkeySlot::PinLib => &keys.pin_lib,
+        }
+    }
+
+    pub fn set(self, keys: &mut Hotkeys, combo: KeyCombo) {
+        match self {
+            HotkeySlot::Area => keys.area = combo,
+            HotkeySlot::Window => keys.window = combo,
+            HotkeySlot::Preset => keys.preset = combo,
+            HotkeySlot::Last => keys.last = combo,
+            HotkeySlot::Long => keys.long = combo,
+            HotkeySlot::Multi => keys.multi = combo,
+            HotkeySlot::Pin => keys.pin = combo,
+            HotkeySlot::PinToggle => keys.pin_toggle = combo,
+            HotkeySlot::DelayFull => keys.delay_full = combo,
+            HotkeySlot::Frame => keys.frame = combo,
+            HotkeySlot::Ocr => keys.ocr = combo,
+            HotkeySlot::Translate => keys.translate = combo,
+            HotkeySlot::Record => keys.record = combo,
+            HotkeySlot::Audio => keys.audio = combo,
+            HotkeySlot::PinLib => keys.pin_lib = combo,
+        }
+    }
+}
+
+/// 全部全局快捷键。默认沿用参考产品的习惯：F 键给截图系列，⌥S/⌥H 给贴图。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub area: KeyCombo,
+    pub window: KeyCombo,
+    pub preset: KeyCombo,
+    pub last: KeyCombo,
+    pub long: KeyCombo,
+    pub multi: KeyCombo,
+    pub pin: KeyCombo,
+    pub pin_toggle: KeyCombo,
+    pub delay_full: KeyCombo,
+    pub frame: KeyCombo,
+    pub ocr: KeyCombo,
+    pub translate: KeyCombo,
+    pub record: KeyCombo,
+    pub audio: KeyCombo,
+    pub pin_lib: KeyCombo,
+}
+
+impl Hotkeys {
+    /// 空组合回落到默认；字母键必须带修饰键；两个动作落到同一个组合时，
+    /// 后来的那个退回默认值——宁可让用户重设一次，也不让一个键触发两个动作。
+    pub fn sanitized(mut self) -> Self {
+        let defaults = Self::default();
+        for slot in HotkeySlot::ALL {
+            let fallback = slot.get(&defaults).clone();
+            let combo = slot.get(&self);
+            let ok = !combo.is_empty()
+                && (!combo.key().chars().all(|c| c.is_ascii_alphabetic()) || combo.has_modifier());
+            if !ok {
+                slot.set(&mut self, fallback);
+            }
+        }
+        for (index, slot) in HotkeySlot::ALL.iter().enumerate() {
+            let combo = slot.get(&self).clone();
+            let clash = HotkeySlot::ALL
+                .iter()
+                .take(index)
+                .any(|earlier| earlier.get(&self) == &combo);
+            if clash {
+                slot.set(&mut self, slot.get(&defaults).clone());
+            }
+        }
+        self
+    }
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            area: KeyCombo::new("F1"),
+            window: KeyCombo::new("F2"),
+            preset: KeyCombo::new("F3"),
+            last: KeyCombo::new("F4"),
+            long: KeyCombo::new("F5"),
+            multi: KeyCombo::new("F6"),
+            pin: KeyCombo::new("Alt+S"),
+            pin_toggle: KeyCombo::new("Alt+H"),
+            delay_full: KeyCombo::new("Alt+D"),
+            frame: KeyCombo::new("Alt+R"),
+            ocr: KeyCombo::new("Alt+O"),
+            translate: KeyCombo::new("Alt+T"),
+            record: KeyCombo::new("Alt+W"),
+            audio: KeyCombo::new("Alt+E"),
+            pin_lib: KeyCombo::new("Alt+F"),
         }
     }
 }
@@ -161,7 +455,8 @@ impl ShadowColor {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeMode,
-    pub hotkey: HotkeyPreset,
+    /// 全局快捷键（截图系列 + 贴图两条）。
+    pub hotkeys: Hotkeys,
     /// 登录时自动启动：写一份 LaunchAgent，而不是调已弃用的 `LSSharedFileList`。
     pub launch_at_login: bool,
     /// 截图后立刻把成品放进剪贴板。
@@ -218,7 +513,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Auto,
-            hotkey: HotkeyPreset::F1,
+            hotkeys: Hotkeys::default(),
             launch_at_login: false,
             copy_after_capture: true,
             snap_windows: true,
@@ -301,6 +596,7 @@ pub fn assign_tool_key(keys: &str, index: usize, key: char) -> String {
 impl Settings {
     /// 收敛到合法范围。读盘与写盘前各调一次，避免手改 JSON 写出越界值。
     pub fn sanitized(mut self) -> Self {
+        self.hotkeys = self.hotkeys.sanitized();
         self.quality = self.quality.clamp(MIN_QUALITY, MAX_QUALITY);
         self.shadow_size = self.shadow_size.min(MAX_SHADOW);
         self.corner_radius = self.corner_radius.min(MAX_CORNER);
@@ -429,7 +725,7 @@ mod tests {
     fn defaults_are_the_documented_ones() {
         let settings = Settings::default();
         assert_eq!(settings.theme, ThemeMode::Auto);
-        assert_eq!(settings.hotkey, HotkeyPreset::F1);
+        assert_eq!(settings.hotkeys.area.label(), "F1");
         assert!(settings.copy_after_capture);
         assert!(settings.snap_windows);
         assert!(settings.magnifier);
@@ -591,6 +887,25 @@ mod tests {
         }
         settings.capture_delay = 7;
         assert_eq!(settings.sanitized().capture_delay, 0, "非法档位回到关闭");
+    }
+
+    #[test]
+    fn key_combo_normalizes_and_pretty_prints() {
+        assert_eq!(KeyCombo::new("f1").as_str(), "F1");
+        assert_eq!(KeyCombo::new("opt+s").as_str(), "Alt+S");
+        assert_eq!(KeyCombo::new("⌘+⇧+z").as_str(), "Shift+Meta+Z");
+        assert_eq!(KeyCombo::new("Alt+S").label(), "Opt+S");
+        assert_eq!(KeyCombo::new("Shift+Meta+Z").label(), "Shift+Cmd+Z");
+    }
+
+    #[test]
+    fn letter_keys_need_a_modifier_and_duplicates_fall_back() {
+        let mut keys = Hotkeys::default();
+        keys.area = KeyCombo::new("A");
+        keys.window = KeyCombo::new("F1");
+        let keys = keys.sanitized();
+        assert_eq!(keys.area.label(), "F1", "纯字母要回落到默认");
+        assert_eq!(keys.window.label(), "F2", "和别的动作撞了要回落");
     }
 
     #[test]

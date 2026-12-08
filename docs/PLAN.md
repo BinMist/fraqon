@@ -972,3 +972,52 @@ M11 里没做的「截图模式整组」拆开做，这一轮先落两个最常�
 **验证**
 - 面板外观、悬停高亮、点「偏好设置…」直接开设置窗、Esc/点外面收起、再点图标收起 —— 真机逐项过。
 - 125 通过，clippy 零告警。
+
+## 32. M15 第二批：智能与录制（✅ 2026-12-08）
+
+**面板新增 8 条**
+- 「截图」分组补 从剪切板贴图 / 延时全屏截图 / 带壳截图 / 截图 OCR / 截图翻译，共 6 条。
+- 新增「贴图与智能」分组：贴图剪贴板内容 / 隐藏全部贴图。
+- 新增「录制」分组：开始-停止录屏 / 开始-停止录音。
+- 末尾分组加「打开贴图库」。面板合计 17 行，逻辑高度 678 pt。
+- 快捷键提示改成 macOS 符号写法（⌥S、⌘⇧Z），不再显示 `Opt+S`。
+
+**快捷键：15 槽，默认键 + 可自定义**
+| 槽 | 默认 | 槽 | 默认 | 槽 | 默认 |
+|---|---|---|---|---|---|
+| 截图 | F1 | 预设区域 | F3 | 延时全屏截图 | ⌥D |
+| 截取光标下的窗口 | F2 | 重复上次区域 | F4 | 带壳截图 | ⌥R |
+| 滚动长截图 | F5 | 多窗口截图 | F6 | 截图 OCR | ⌥O |
+| 贴图剪贴板内容 | ⌥S | 隐藏/显示全部贴图 | ⌥H | 截图翻译 | ⌥T |
+| 开始/停止录屏 | ⌥W | 开始/停止录音 | ⌥E | 打开贴图库 | ⌥F |
+
+- `HotkeySlot` 从 8 扩到 15，`Hotkeys` 加 7 个字段，`ALL` 长度即注册数；`register_all_hotkeys` 返回 `Vec`，回调按 id 1–15 派发。
+- 默认值只对「没存过的槽」生效：老配置里已有的 F1–F6、⌥S、⌥H 保持用户原值，不覆盖。
+- 自定义走偏好设置 → 通用页：点键帽变「按键…」，按下组合即写入并即时重注册。15 条改成两列（左 8 右 7，行高 34、列距 20），两列时键帽收窄到 78 pt、去掉行内说明，整页在 660 pt 窗高内完整显示。
+
+**智能功能靠 Swift 助手**
+- 离线环境没有 `objc2-vision` 这类 crate，改走系统框架：`tools/fraqon-ocr.swift`（Vision 文字识别，zh-Hans + en-US）、`tools/fraqon-tr.swift`（Translation 框架）、`tools/fraqon-rec.swift`（AVAudioRecorder 录 m4a）。
+- `scripts/bundle.sh` 用 `swiftc -O` 编进 `Fraqon.app/Contents/MacOS/`，主程序按 `current_exe()` 同目录找。
+- JXA 调 Vision 试过不通（`-[NSNull NS_removingKeysNotOfType:...] unrecognized selector`），弃用。
+
+**统一出口：截图后二次加工**
+- 新增 `PostProcess { None, Shell, Ocr, Translate }`，`begin_post()` 记在 `App.post`，`commit_frame()` 开头分流：
+  - `Shell` → `fraqon_overlay::shell::wrap()`：44 pt 背景留白、30 pt 标题栏、12 pt 圆角、blur 18 投影、三个彩色圆点，图片圆角裁进卡片下半部，背景两块纯色拼（Skia 渐变 shader API 对不上，放弃）。
+  - `Ocr/Translate` → `finish_text()`：编 PNG 到 `$TMP`、后台跑助手（翻译再串一次）、`pbcopy` 写文本、系统通知提示、删临时图。翻译在语言包缺失时助手打 `TRANSLATE_NOT_INSTALLED` 并 exit 5，主程序回退成「把原文放剪贴板」并提示。
+- 延时全屏截图新增 `CaptureMode::Full`：⌥D 固定等 3 秒，帧到了直接按整屏矩形出图，不铺覆盖层、不给框选。
+
+**录制**
+- 录屏：系统 `screencapture -v` 子进程，落 `~/Movies/Fraqon/fraqon-<时间戳>.mov`；停止必须发 SIGINT（`Child::kill()` 是 SIGKILL，会把 mov 写坏）。
+- 录音：`fraqon-rec` 落 `~/Music/Fraqon/fraqon-<时间戳>.m4a`，同样 SIGINT 收尾。
+
+**贴图库（暂定形态）**
+- ⌥F 目前是「把所有贴图重新显示并提到最前」，空库时只弹提示；真正的缩略网格库还没做。
+
+**验收**
+- 15 条热键全部注册成功；面板 17 行 + 快捷键提示真机渲染正常。
+- 延时全屏：3 秒后整屏 1512×982 → 剪贴板 3024×1964 TIFF + `fraqon-20261208-160154.png`。
+- 带壳：输出 3200×2132，圆点/圆角/投影视觉合格。
+- OCR：复制 133 字，`pbpaste` 正文可读；翻译在缺语言包时回退正确。
+- 录屏 4.6 MB mov、录音 137 KB m4a（`afinfo` 1ch/44100/aac）。
+- 命令行钩子：`--delay-full`、`--frame`、`--ocr`、`--translate`、`--record`、`--audio`、`--pinlib`。
+- 125+ 通过，clippy 零告警。

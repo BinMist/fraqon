@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::present::Presenter;
 use fraqon_capture::{Frame, RectInPixels};
-use fraqon_config::{DefaultTool, HotkeyPreset, SaveFormat, Settings, ThemeMode};
+use fraqon_config::{DefaultTool, HotkeySlot, Hotkeys, KeyCombo, SaveFormat, Settings, ThemeMode};
 use fraqon_core::annotate::{Annotator, Tool};
 use fraqon_core::geometry::{DisplaySpace, Global, Logical, Point, Rect, Size};
 use fraqon_core::magnifier;
@@ -51,20 +51,49 @@ pub(crate) enum MenuAction {
     CaptureLong,
     /// 多窗口：点几个窗口，排成一列拼成一张。
     CaptureMulti,
+    /// ⌥S：把剪贴板里的图钉到光标处。
+    PinClipboard,
+    /// ⌥D：延时几秒后整屏截一张。
+    DelayFull,
+    /// ⌥R：带壳截图——截一窗，套进 macOS 窗口壳里。
+    Frame,
+    /// ⌥O：框选后识别文字，贴进剪贴板。
+    Ocr,
+    /// ⌥T：框选后识别 + 翻译，贴进剪贴板。
+    Translate,
+    /// ⌥W：开始 / 停止录屏。
+    Record,
+    /// ⌥E：开始 / 停止录音。
+    Audio,
+    /// ⌥F：把贴图库（所有贴图）提到前面。
+    PinLib,
     Reveal,
     Preferences,
     Quit,
+}
+
+/// 成品交出去之前要做的二次加工。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PostProcess {
+    /// 原样交出去。
+    None,
+    /// 套一层窗口壳（带壳截图）。
+    Shell,
+    /// 识别文字，把文本进剪贴板。
+    Ocr,
+    /// 识别 + 翻译，把译文进剪贴板。
+    Translate,
 }
 
 /// 事件循环收到的外部事件：热键、托盘菜单、抓帧结果。
 #[derive(Debug)]
 pub(crate) enum AppEvent {
     Hotkey,
-    /// ⌥S：把剪贴板里的图钉到光标处。
-    PinClipboard,
     /// ⌥H：隐藏/显示全部贴图。
     TogglePins,
     Menu(MenuAction),
+    /// 某一个动作的专属快捷键（窗口 / 预设区域 / 上次区域 / 长图 / 多窗口）。
+    HotkeyMode(CaptureMode),
     /// 点了菜单栏图标：带着图标矩形来，面板贴着它开。
     TrayClick(tray_icon::Rect),
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
@@ -97,40 +126,83 @@ pub(crate) fn run() {
     event_loop.run_app(&mut app).expect("run app");
 }
 
-/// 全局热键 id。一个进程挂多个热键，回调靠它区分。
-pub(crate) const HOTKEY_CAPTURE: u32 = 1;
-pub(crate) const HOTKEY_PIN: u32 = 2;
-pub(crate) const HOTKEY_PIN_HIDE: u32 = 3;
-
-/// ⌥S / ⌥H 是参考产品的习惯键位，先写死；「可改键」要等热键录制器。
-pub(crate) fn pin_hotkey() -> Hotkey {
-    Hotkey::new(Modifiers { alt: true, ..Modifiers::none() }, PlatformKey::Char('s'))
-}
-
-pub(crate) fn pin_hide_hotkey() -> Hotkey {
-    Hotkey::new(Modifiers { alt: true, ..Modifiers::none() }, PlatformKey::Char('h'))
-}
-
-/// 把三个全局热键一起注册上。换热键时先注销再调它，避免只挂回一个。
-fn register_all_hotkeys(system: &MacSystem, preset: HotkeyPreset) {
-    let capture = hotkey_for(preset);
-    for (hotkey, id, name) in [
-        (capture, HOTKEY_CAPTURE, "截图"),
-        (pin_hotkey(), HOTKEY_PIN, "贴图"),
-        (pin_hide_hotkey(), HOTKEY_PIN_HIDE, "贴图开关"),
-    ] {
-        match system.register_hotkey(hotkey, id) {
-            Ok(()) => tracing::info!("全局热键就绪：{} {}", hotkey.label(), name),
-            Err(err) => tracing::error!("{} 热键 {} 注册失败：{err}", name, hotkey.label()),
+/// 幂等：把「一个快捷键组合」拆成平台层的修饰键 + 主键。
+///
+/// 只认截图工具真会用的键：F1–F19、单字符、Esc/Enter/Space/Tab/Delete。
+/// 解析不了的组合返回 `None`，调用方退回默认值而不是悄悄失效。
+fn hotkey_of(combo: &KeyCombo) -> Option<Hotkey> {
+    if combo.is_empty() {
+        return None;
+    }
+    let mut modifiers = Modifiers::none();
+    let mut tokens = combo.as_str().split('+');
+    let mut key = None;
+    for token in tokens.by_ref() {
+        match token {
+            "Ctrl" => modifiers.ctrl = true,
+            "Alt" => modifiers.alt = true,
+            "Shift" => modifiers.shift = true,
+            "Meta" => modifiers.meta = true,
+            other => key = Some(other.to_owned()),
         }
     }
+    let key = match key?.as_str() {
+        "Esc" => PlatformKey::Escape,
+        "Enter" => PlatformKey::Enter,
+        "Space" => PlatformKey::Char(' '),
+        "Tab" => PlatformKey::Char('\t'),
+        "Delete" => PlatformKey::Char('\u{7f}'),
+        other => {
+            if let Some(digits) = other.strip_prefix('F')
+                && let Ok(n) = digits.parse::<u8>()
+                && (1..=19).contains(&n)
+            {
+                PlatformKey::Function(n)
+            } else {
+                let mut chars = other.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                PlatformKey::Char(ch)
+            }
+        }
+    };
+    Some(Hotkey::new(modifiers, key))
+}
+
+/// 把当前设置里的八个快捷键全挂上。改键成功后会再调它一次。
+///
+/// 每个槽位返回注册结果：失败不会静默——设置页拿它决定要不要回退。
+fn register_all_hotkeys(system: &MacSystem, keys: &Hotkeys) -> Vec<Result<(), String>> {
+    let mut results: Vec<Result<(), String>> =
+        vec![Err("未注册".to_owned()); HotkeySlot::ALL.len()];
+    for slot in HotkeySlot::ALL {
+        let Some(hotkey) = hotkey_of(slot.get(keys)) else {
+            results[slot.index() - 1] = Err("组合解析不了".to_owned());
+            continue;
+        };
+        match system.register_hotkey(hotkey, slot.index() as u32) {
+            Ok(()) => {
+                tracing::info!("全局热键就绪：{} {}", hotkey.label(), slot.label());
+                results[slot.index() - 1] = Ok(());
+            }
+            Err(err) => {
+                tracing::error!("热键 {} 注册失败：{err}", hotkey.label());
+                results[slot.index() - 1] = Err(err.to_string());
+            }
+        }
+    }
+    results
 }
 
 /// 这一次会话怎么定选区。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CaptureMode {
+pub(crate) enum CaptureMode {
     /// 让用户自己框。
     Area,
+    /// 整屏：抓完直接全选提交，不给框选机会。
+    Full,
     /// 抓帧后直接选光标下的窗口。
     WindowUnderCursor,
     /// 抓帧后直接选光标周围一块固定尺寸。
@@ -195,6 +267,12 @@ struct App {
     system_dark: bool,
     /// 偏好设置窗口。同一时刻最多一个，重复打开就提到前面。
     prefs: Option<crate::prefs::PrefsWindow>,
+    /// 这次会话的成品要不要二次加工（壳 / OCR / 翻译）。
+    post: PostProcess,
+    /// 正在进行的录屏进程（`screencapture -v`）；None 表示没在录。
+    recorder: Option<std::process::Child>,
+    /// 正在进行的录音进程（`fraqon-rec`）。
+    audio: Option<std::process::Child>,
 }
 
 impl App {
@@ -245,6 +323,9 @@ impl App {
             settings: Settings::default(),
             system_dark: false,
             prefs: None,
+            post: PostProcess::None,
+            recorder: None,
+            audio: None,
         }
     }
 
@@ -256,7 +337,7 @@ impl App {
         tracing::info!(
             "偏好已加载：主题={:?} 热键={} 吸附={} 放大镜={} 复制={} 自动保存={} 格式={}",
             self.settings.theme,
-            self.settings.hotkey.label(),
+            self.settings.hotkeys.area.label(),
             self.settings.snap_windows,
             self.settings.magnifier,
             self.settings.copy_after_capture,
@@ -283,14 +364,26 @@ impl App {
             let proxy = self.proxy.clone();
             move |id| {
                 let event = match id {
-                    HOTKEY_PIN => AppEvent::PinClipboard,
-                    HOTKEY_PIN_HIDE => AppEvent::TogglePins,
+                    2 => AppEvent::HotkeyMode(CaptureMode::WindowUnderCursor),
+                    3 => AppEvent::HotkeyMode(CaptureMode::Preset),
+                    4 => AppEvent::HotkeyMode(CaptureMode::LastRegion),
+                    5 => AppEvent::HotkeyMode(CaptureMode::Long),
+                    6 => AppEvent::HotkeyMode(CaptureMode::Multi),
+                    7 => AppEvent::Menu(MenuAction::PinClipboard),
+                    8 => AppEvent::TogglePins,
+                    9 => AppEvent::Menu(MenuAction::DelayFull),
+                    10 => AppEvent::Menu(MenuAction::Frame),
+                    11 => AppEvent::Menu(MenuAction::Ocr),
+                    12 => AppEvent::Menu(MenuAction::Translate),
+                    13 => AppEvent::Menu(MenuAction::Record),
+                    14 => AppEvent::Menu(MenuAction::Audio),
+                    15 => AppEvent::Menu(MenuAction::PinLib),
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
             }
         });
-        register_all_hotkeys(&system, self.settings.hotkey);
+        let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
 
         // 3. 预热抓帧后端：枚举显示器 + 建一次 filter/config 是 100 ms 级的固定成本，
         //    放在启动时摊掉，别让第一次按 F1 的人等它。
@@ -379,6 +472,16 @@ impl App {
     /// 铺上去等于把他的操作打断。
     fn schedule_capture(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode) {
         let delay = self.settings.capture_delay;
+        self.schedule_capture_after(event_loop, mode, delay);
+    }
+
+    /// 指定延时秒数开工。`⌥D` 用它固定等 3 秒，不跟着「截图延时」偏好走。
+    fn schedule_capture_after(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        mode: CaptureMode,
+        delay: u8,
+    ) {
         if delay == 0 {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, mode);
@@ -390,6 +493,12 @@ impl App {
         let due = Instant::now() + std::time::Duration::from_secs(u64::from(delay));
         self.pending = Some((due, mode));
         tracing::info!("延时截图：{delay} 秒后开工");
+    }
+
+    /// 走「先加工再交出去」的会话：壳 / OCR / 翻译。
+    fn begin_post(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode, post: PostProcess) {
+        self.post = post;
+        self.schedule_capture(event_loop, mode);
     }
 
     fn begin_capture(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode) {
@@ -605,6 +714,17 @@ impl App {
                     renderer.set_backdrop(self.scene.backdrop.as_ref());
                 }
                 self.frame = Some(frame);
+                if self.mode == CaptureMode::Full {
+                    let rect = fraqon_core::geometry::Rect::new(
+                        0.0,
+                        0.0,
+                        f64::from(self.size.width) / self.scale,
+                        f64::from(self.size.height) / self.scale,
+                    );
+                    tracing::info!("整屏直出：{:.0}×{:.0}", rect.size.width, rect.size.height);
+                    self.commit(rect);
+                    return;
+                }
                 // 先把这一帧画进图层再上屏：`set_visible(true)` 与首次 `present`
                 // 之间隔着一个显示周期，窗口自带的黑底会闪一下。图层已经位图化
                 // 之后才 order front，AppKit 第一次合成拿到的就是画面。
@@ -621,7 +741,7 @@ impl App {
                     CaptureMode::WindowUnderCursor => self.window_under_cursor(),
                     CaptureMode::Preset => Some(self.preset_rect()),
                     CaptureMode::LastRegion => self.last_region_rect(),
-                    CaptureMode::Long | CaptureMode::Multi | CaptureMode::Area => None,
+                    CaptureMode::Long | CaptureMode::Multi | CaptureMode::Area | CaptureMode::Full => None,
                 };
                 if let Some(rect) = auto {
                     tracing::info!(
@@ -1287,6 +1407,140 @@ impl App {
         tracing::info!("贴图已{}（{} 张）", if hide { "隐藏" } else { "显示" }, self.pins.len());
     }
 
+    /// OCR / 翻译：把成品编码成 PNG，丢给 Swift 小工具取字，再把文本塞进剪贴板。
+    fn finish_text(&mut self, frame: Frame, post: PostProcess) {
+        let settings = self.settings.clone();
+        let path = std::env::temp_dir().join(format!("fraqon-text-{}.png", std::process::id()));
+        let Ok(bytes) = crate::output::encode(&frame, SaveFormat::Png, settings.quality) else {
+            tracing::error!("OCR 前编码 PNG 失败");
+            return;
+        };
+        if let Err(err) = std::fs::write(&path, &bytes) {
+            tracing::error!("OCR 临时图写盘失败：{err}");
+            return;
+        }
+        std::thread::spawn(move || {
+            let text = match run_tool("fraqon-ocr", &[path.to_string_lossy().as_ref()]) {
+                Ok(text) if !text.trim().is_empty() => text,
+                Ok(_) => {
+                    notify("Fraqon", "没认出文字");
+                    return;
+                }
+                Err(err) => {
+                    tracing::error!("OCR 失败：{err}");
+                    notify("Fraqon", "OCR 失败，看日志");
+                    return;
+                }
+            };
+            let text = match post {
+                PostProcess::Translate => match run_tool("fraqon-tr", &[text.trim(), "zh-Hans"]) {
+                    Ok(out) if !out.trim().is_empty() => out,
+                    Ok(_) => text,
+                    Err(err) => {
+                        tracing::warn!("翻译失败：{err}");
+                        notify("Fraqon", "翻译语言包没装：系统设置 → 通用 → 语言与地区");
+                        text
+                    }
+                },
+                _ => text,
+            };
+            let body = text.trim().to_owned();
+            match copy_text(&body) {
+                Ok(()) => {
+                    tracing::info!("已复制 {} 字到剪贴板", body.chars().count());
+                    notify("Fraqon", &format!("已识别 {} 字，已复制", body.chars().count()));
+                }
+                Err(err) => tracing::error!("写剪贴板失败：{err}"),
+            }
+            let _ = std::fs::remove_file(&path);
+        });
+        self.end_capture();
+    }
+
+    /// 录屏开 / 关。用系统的 `screencapture -v`：拿到的是标准 .mov，
+    /// 停的时候给它 SIGINT，它自己会把文件收尾。
+    fn toggle_recording(&mut self) {
+        if let Some(mut child) = self.recorder.take() {
+            // 必须 SIGINT：screencapture 收到 SIGKILL 就来不及收尾，mov 会坏。
+            let _ = std::process::Command::new("kill")
+                .arg("-INT")
+                .arg(child.id().to_string())
+                .status();
+            let _ = child.wait();
+            notify("Fraqon", "录屏已停止，存到 ~/Movies/Fraqon");
+            tracing::info!("录屏已停止");
+            return;
+        }
+        let dir = dirs_recordings("Movies");
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::error!("建录屏目录失败：{err}");
+            return;
+        }
+        let path = dir.join(format!("fraqon-{}.mov", stamp()));
+        match std::process::Command::new("screencapture")
+            .arg("-v")
+            .arg(&path)
+            .spawn()
+        {
+            Ok(child) => {
+                tracing::info!("录屏开始：{}", path.display());
+                notify("Fraqon", "开始录屏，再按一次停止");
+                self.recorder = Some(child);
+            }
+            Err(err) => tracing::error!("启动录屏失败：{err}"),
+        }
+    }
+
+    /// 录音开 / 关，走 `fraqon-rec`。
+    fn toggle_audio(&mut self) {
+        if let Some(mut child) = self.audio.take() {
+            let _ = std::process::Command::new("kill")
+                .arg("-INT")
+                .arg(child.id().to_string())
+                .status();
+            let _ = child.wait();
+            notify("Fraqon", "录音已停止，存到 ~/Music/Fraqon");
+            return;
+        }
+        let dir = dirs_recordings("Music");
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::error!("建录音目录失败：{err}");
+            return;
+        }
+        let path = dir.join(format!("fraqon-{}.m4a", stamp()));
+        match tool_path("fraqon-rec") {
+            Some(bin) => match std::process::Command::new(bin)
+                .arg(&path)
+                .spawn()
+            {
+                Ok(child) => {
+                    notify("Fraqon", "开始录音，再按一次停止");
+                    self.audio = Some(child);
+                }
+                Err(err) => tracing::error!("启动录音失败：{err}"),
+            },
+            None => {
+                tracing::error!("找不到 fraqon-rec，录音不可用");
+                notify("Fraqon", "录音工具没打包进来");
+            }
+        }
+    }
+
+    /// 贴图库：把所有贴图重新显示并提到最前（真正的网格库下一批再做）。
+    fn pin_library(&mut self) {
+        if self.pins.is_empty() {
+            notify("Fraqon", "贴图库是空的");
+            return;
+        }
+        for pin in &self.pins {
+            pin.window.set_visible(true);
+            pin.window.focus_window();
+            pin.window.request_redraw();
+        }
+        self.pins_hidden = false;
+        tracing::info!("贴图库：{} 张贴图已提到前面", self.pins.len());
+    }
+
     /// 贴图窗自己的事件：拖动、缩放、关闭、复制。
     fn pin_event(&mut self, id: winit::window::WindowId, event: WindowEvent) {
         let Some(index) = self.pins.iter().position(|pin| pin.window.id() == id) else {
@@ -1421,6 +1675,21 @@ impl App {
     /// 把一张成品交出去：复制到剪贴板 + 按偏好落盘，然后收窗口。
     /// 长图没有经过覆盖层，所以单独抽出来复用这一段。
     fn commit_frame(&mut self, cropped: Frame) {
+        let post = std::mem::replace(&mut self.post, PostProcess::None);
+        let cropped = match post {
+            PostProcess::None => cropped,
+            PostProcess::Shell => match fraqon_overlay::shell::wrap(&cropped) {
+                Some(shell) => shell,
+                None => {
+                    tracing::warn!("套壳失败，退回原图");
+                    cropped
+                }
+            },
+            PostProcess::Ocr | PostProcess::Translate => {
+                self.finish_text(cropped, post);
+                return;
+            }
+        };
 
         if self.settings.copy_after_capture {
             let started = Instant::now();
@@ -1512,6 +1781,29 @@ impl ApplicationHandler<AppEvent> for App {
         if std::env::args().any(|arg| arg == "--capture-window") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::WindowUnderCursor);
+        }
+        // 新功能的验收钩子：不按键也能各跑一遍。
+        if std::env::args().any(|arg| arg == "--delay-full") {
+            self.post = PostProcess::None;
+            self.schedule_capture_after(event_loop, CaptureMode::Full, 3);
+        }
+        if std::env::args().any(|arg| arg == "--record") {
+            self.toggle_recording();
+        }
+        if std::env::args().any(|arg| arg == "--audio") {
+            self.toggle_audio();
+        }
+        if std::env::args().any(|arg| arg == "--pinlib") {
+            self.pin_library();
+        }
+        if std::env::args().any(|arg| arg == "--frame") {
+            self.begin_post(event_loop, CaptureMode::WindowUnderCursor, PostProcess::Shell);
+        }
+        if std::env::args().any(|arg| arg == "--ocr") {
+            self.begin_post(event_loop, CaptureMode::Area, PostProcess::Ocr);
+        }
+        if std::env::args().any(|arg| arg == "--translate") {
+            self.begin_post(event_loop, CaptureMode::Area, PostProcess::Translate);
         }
     }
 
@@ -1659,7 +1951,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::Hotkey => self.schedule_capture(event_loop, CaptureMode::Area),
-            AppEvent::PinClipboard => self.pin_from_clipboard(event_loop),
+            AppEvent::HotkeyMode(mode) => self.schedule_capture(event_loop, mode),
             AppEvent::TogglePins => self.toggle_pins(),
             AppEvent::Menu(MenuAction::Capture) => {
                 self.schedule_capture(event_loop, CaptureMode::Area)
@@ -1694,6 +1986,24 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::CaptureMulti) => {
                 self.schedule_capture(event_loop, CaptureMode::Multi)
             }
+            AppEvent::Menu(MenuAction::PinClipboard) => self.pin_from_clipboard(event_loop),
+            AppEvent::Menu(MenuAction::DelayFull) => {
+                // 延时动作固定等 3 秒：这个入口本身就是「给我时间摆画面」。
+                self.post = PostProcess::None;
+                self.schedule_capture_after(event_loop, CaptureMode::Full, 3);
+            }
+            AppEvent::Menu(MenuAction::Frame) => {
+                self.begin_post(event_loop, CaptureMode::WindowUnderCursor, PostProcess::Shell)
+            }
+            AppEvent::Menu(MenuAction::Ocr) => {
+                self.begin_post(event_loop, CaptureMode::Area, PostProcess::Ocr)
+            }
+            AppEvent::Menu(MenuAction::Translate) => {
+                self.begin_post(event_loop, CaptureMode::Area, PostProcess::Translate)
+            }
+            AppEvent::Menu(MenuAction::Record) => self.toggle_recording(),
+            AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
+            AppEvent::Menu(MenuAction::PinLib) => self.pin_library(),
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
@@ -1818,30 +2128,29 @@ impl App {
         }
     }
 
-    /// 换热键：先注销再注册；注册失败就退回旧的，别让用户手里一个快捷键都没有。
-    fn switch_hotkey(&mut self, preset: HotkeyPreset) {
-        if preset == self.settings.hotkey {
+    /// 换某一个槽位的快捷键：先注销全部再注册；有一个注册失败就整体回退到旧设置，
+    /// 别让用户手里一半快捷键能用、一半不能用。
+    fn apply_hotkey(&mut self, slot: HotkeySlot, combo: KeyCombo) {
+        if slot.get(&self.settings.hotkeys) == &combo {
             return;
         }
-        let old = self.settings.hotkey;
+        let mut next = self.settings.hotkeys.clone();
+        slot.set(&mut next, combo);
+        let next = next.sanitized();
         let system = MacSystem::new();
         system.unregister_hotkeys();
-        match system.register_hotkey(hotkey_for(preset), HOTKEY_CAPTURE) {
-            Ok(()) => {
-                self.settings.hotkey = preset;
-                // ⌥S / ⌥H 跟着一起挂回来。
-                let _ = system.register_hotkey(pin_hotkey(), HOTKEY_PIN);
-                let _ = system.register_hotkey(pin_hide_hotkey(), HOTKEY_PIN_HIDE);
-                tracing::info!("热键已换成 {}", preset.label());
-            }
-            Err(err) => {
-                tracing::error!(
-                    "热键 {} 注册失败：{err}，回退到 {}",
-                    preset.label(),
-                    old.label()
-                );
-                register_all_hotkeys(&system, old);
-            }
+        let results = register_all_hotkeys(&system, &next);
+        if results.iter().all(Result::is_ok) {
+            self.settings.hotkeys = next;
+            tracing::info!("快捷键已改：{} {}", slot.label(), slot.get(&self.settings.hotkeys).label());
+            self.persist();
+        } else {
+            tracing::error!("新快捷键有注册失败的，整体回退");
+            let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
+        }
+        let theme = self.theme();
+        if let Some(prefs) = self.prefs.as_mut() {
+            prefs.render(&self.settings, theme);
         }
     }
 
@@ -1853,7 +2162,7 @@ impl App {
             return;
         }
         let (pw, ph) = fraqon_config::preset_dims(self.settings.preset_size);
-        let entries = fraqon_overlay::traymenu::entries((pw as u16, ph as u16));
+        let entries = fraqon_overlay::traymenu::entries((pw as u16, ph as u16), &self.settings.hotkeys);
         let Some(mut menu) =
             crate::menu::MenuWindow::new(event_loop, entries, self.theme())
         else {
@@ -2027,6 +2336,21 @@ impl App {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let Some(slot) = prefs.capturing {
+                    // 快捷键行的录制：组合键（⌃⌥⇧⌘ + 主键/F 键）。
+                    if let fraqon_overlay::PrefsItem::HotkeySlot(index) = slot {
+                        let combo = recorded_combo(&event.logical_key, self.modifiers);
+                        prefs.capturing = None;
+                        self.prefs = Some(prefs);
+                        match combo {
+                            Some(combo) => {
+                                if let Some(hotkey_slot) = HotkeySlot::ALL.get(index) {
+                                    self.apply_hotkey(*hotkey_slot, combo);
+                                }
+                            }
+                            None => tracing::info!("这次按键记不下（Esc 或纯字母无修饰键）"),
+                        }
+                        return;
+                    }
                     let digit = match &event.logical_key {
                         Key::Character(ch) => ch.chars().next(),
                         _ => None,
@@ -2103,10 +2427,18 @@ impl App {
                     self.sync_theme();
                 }
             }
-            I::Hotkey(index) => {
-                if let Some(preset) = HotkeyPreset::ALL.get(index) {
-                    self.switch_hotkey(*preset);
+            I::HotkeySlot(index) => {
+                if let Some(slot) = HotkeySlot::ALL.get(index) {
+                    // 键帽点击进入录制态，真正的改键发生在按键回调里。
+                    if prefs.capturing == Some(item) {
+                        prefs.capturing = None;
+                    } else {
+                        prefs.capturing = Some(item);
+                        let _ = slot;
+                    }
+                    prefs.render(&self.settings, self.theme());
                 }
+                return;
             }
             I::Launch => {
                 let want = !self.settings.launch_at_login;
@@ -2239,6 +2571,68 @@ impl App {
     }
 }
 
+/// 和主程序放在一起的小工具（`fraqon-ocr` 等）。
+fn tool_path(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let path = dir.join(name);
+    path.is_file().then_some(path)
+}
+
+/// 跑一次小工具，拿 stdout；非零退出把 stderr 一起带回来。
+fn run_tool(name: &str, args: &[&str]) -> Result<String, String> {
+    let Some(bin) = tool_path(name) else {
+        return Err(format!("找不到 {name}"));
+    };
+    let out = std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|err| err.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+}
+
+/// 把文本塞进系统剪贴板。
+fn copy_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
+    }
+    child.wait().map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// 系统通知：比弹窗轻，不打断手里的活。
+fn notify(title: &str, body: &str) {
+    let script = format!(
+        "display notification \"{}\" with title \"{}\"",
+        body.replace('"', "'"),
+        title.replace('"', "'")
+    );
+    let _ = std::process::Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .spawn();
+}
+
+/// 录屏 / 录音的落盘目录：`~/<sub>/Fraqon`。
+fn dirs_recordings(sub: &str) -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::PathBuf::from(home).join(sub).join("Fraqon")
+}
+
+/// 文件名时间戳：`20261208-153012`。
+fn stamp() -> String {
+    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+}
+
 /// 热键预设 → 平台热键。
 /// 菜单项 id → 动作。id 字符串和 `traymenu::entries` 里的一一对应。
 fn action_for(id: &str) -> Option<MenuAction> {
@@ -2249,6 +2643,14 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "last" => MenuAction::CaptureLast,
         "long" => MenuAction::CaptureLong,
         "multi" => MenuAction::CaptureMulti,
+        "pinclip" => MenuAction::PinClipboard,
+        "delayfull" => MenuAction::DelayFull,
+        "frame" => MenuAction::Frame,
+        "ocr" => MenuAction::Ocr,
+        "translate" => MenuAction::Translate,
+        "record" => MenuAction::Record,
+        "audio" => MenuAction::Audio,
+        "pinlib" => MenuAction::PinLib,
         "reveal" => MenuAction::Reveal,
         "prefs" => MenuAction::Preferences,
         "quit" => MenuAction::Quit,
@@ -2256,13 +2658,53 @@ fn action_for(id: &str) -> Option<MenuAction> {
     })
 }
 
-fn hotkey_for(preset: HotkeyPreset) -> Hotkey {
-    let key = match preset {
-        HotkeyPreset::F1 => PlatformKey::Function(1),
-        HotkeyPreset::F2 => PlatformKey::Function(2),
-        HotkeyPreset::F3 => PlatformKey::Function(3),
+/// 把录制态收到的一次按键转成 `KeyCombo`。
+///
+/// 规则：Esc 取消录制；字母键必须带修饰键（否则一按 A 就把全系统输入法吃掉）；
+/// F 键可以单独用。其余空格、回车、删除按名字记。
+fn recorded_combo(key: &Key, mods: ModifiersState) -> Option<KeyCombo> {
+    let key_name = match key {
+        Key::Named(NamedKey::Escape) => return None,
+        Key::Named(NamedKey::Space) => "Space".to_owned(),
+        Key::Named(NamedKey::Enter) => "Enter".to_owned(),
+        Key::Named(NamedKey::Tab) => "Tab".to_owned(),
+        Key::Named(NamedKey::Backspace | NamedKey::Delete) => "Delete".to_owned(),
+        Key::Named(named) => {
+            let name = format!("{named:?}");
+            let digits = name.strip_prefix('F')?;
+            let n: u8 = digits.parse().ok()?;
+            format!("F{n}")
+        }
+        Key::Character(ch) => {
+            let mut chars = ch.chars();
+            let first = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            if first.is_ascii_alphabetic()
+                && !(mods.alt_key() || mods.control_key() || mods.super_key())
+            {
+                return None;
+            }
+            first.to_ascii_uppercase().to_string()
+        }
+        _ => return None,
     };
-    Hotkey::new(Modifiers::none(), key)
+    let mut combo = String::new();
+    if mods.control_key() {
+        combo.push_str("Ctrl+");
+    }
+    if mods.alt_key() {
+        combo.push_str("Alt+");
+    }
+    if mods.shift_key() {
+        combo.push_str("Shift+");
+    }
+    if mods.super_key() {
+        combo.push_str("Meta+");
+    }
+    combo.push_str(&key_name);
+    Some(KeyCombo::new(&combo))
 }
 
 /// 数字键 → 工具栏按钮。键位表来自偏好，改键后这里自动跟着变。
