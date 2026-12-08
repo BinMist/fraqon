@@ -333,6 +333,13 @@ pub fn tr(zh: &'static str) -> &'static str {
 mod tests {
     use super::*;
 
+    /// 语言是全局原子量，测试线程并行跑会互相踩；凡是 `set_lang` 的用例都先抢这把锁。
+    static LANG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn guard() -> std::sync::MutexGuard<'static, ()> {
+        LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn table_shape_is_consistent() {
         // 表的列数与 `Lang::ALL` 一致，否则切语言会越界。
@@ -341,6 +348,7 @@ mod tests {
 
     #[test]
     fn every_locale_has_text() {
+        let _guard = guard();
         for key in [Key::TrayCapture, Key::ClipTitle, Key::RecSave] {
             for lang in Lang::ALL {
                 set_lang(lang);
@@ -361,6 +369,7 @@ mod tests {
 
     #[test]
     fn tr_follows_every_non_chinese_language() {
+        let _guard = guard();
         let zh = "像素放大镜";
         for (lang, expect) in [
             (Lang::En, "Pixel magnifier"),
@@ -380,6 +389,7 @@ mod tests {
 
     #[test]
     fn formatting_follows_language() {
+        let _guard = guard();
         set_lang(Lang::En);
         assert_eq!(count(3), "3 items");
         set_lang(Lang::Zh);

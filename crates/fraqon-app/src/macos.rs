@@ -1436,6 +1436,7 @@ impl App {
             single_space: self.settings.pin_single_space,
             corner: f64::from(self.settings.pin_corner) as f32,
             opacity: f64::from(self.settings.pin_alpha) as f32 / 100.0,
+            material: self.settings.material,
         }
     }
 
@@ -2051,7 +2052,7 @@ impl App {
                         panel.set_items(items);
                     }
                 }
-                let theme = self.theme();
+                let theme = self.panel_theme();
                 if let Some(panel) = self.panel.as_mut() {
                     panel.render(theme);
                 }
@@ -2857,13 +2858,24 @@ impl App {
 
     /// 材质开关变了：给现存面板挂上 / 拆掉模糊层。
     fn sync_material(&mut self) {
-        let Some(panel) = self.panel.as_ref() else {
-            return;
-        };
-        if self.settings.material {
-            crate::vibrancy::install(&panel.window);
-        } else {
-            crate::vibrancy::remove(&panel.window);
+        if let Some(panel) = self.panel.as_ref() {
+            if self.settings.material {
+                crate::vibrancy::install(&panel.window);
+            } else {
+                crate::vibrancy::remove(&panel.window);
+            }
+        }
+        // 已经钉着的贴图也要跟着开关走。
+        for pin in &self.pins {
+            if self.settings.material {
+                crate::vibrancy::install_rounded(
+                    &pin.window,
+                    0.0,
+                    f64::from(self.settings.pin_corner) as f32,
+                );
+            } else {
+                crate::vibrancy::remove(&pin.window);
+            }
         }
     }
 
@@ -2923,7 +2935,7 @@ impl App {
         let (pw, ph) = fraqon_config::preset_dims(self.settings.preset_size);
         let entries = fraqon_overlay::traymenu::entries((pw as u16, ph as u16), &self.settings.hotkeys);
         let Some(mut menu) =
-            crate::menu::MenuWindow::new(event_loop, entries, self.theme())
+            crate::menu::MenuWindow::new(event_loop, entries, self.panel_theme(), self.settings.material)
         else {
             tracing::error!("下拉面板创建失败");
             return;

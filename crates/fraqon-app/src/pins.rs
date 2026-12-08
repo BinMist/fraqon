@@ -34,6 +34,8 @@ pub(crate) struct PinOptions {
     pub(crate) corner: f32,
     /// 不透明度 0.0–1.0。
     pub(crate) opacity: f32,
+    /// 窗口底下要不要铺毛玻璃（半透明贴图与空角会透出模糊的桌面）。
+    pub(crate) material: bool,
 }
 
 pub(crate) struct PinWindow {
@@ -81,7 +83,7 @@ impl PinWindow {
         let (w, h) = state.buffer_size(frame.size, frame.scale);
         let presenter = Presenter::new(&window, w, h, frame.scale)?;
         let mut pin = Self {
-            window,
+            window: window.clone(),
             presenter,
             frame,
             state,
@@ -90,6 +92,10 @@ impl PinWindow {
             options,
             last_press: None,
         };
+        if options.material {
+            // 贴图内容不透明时这层被完全盖住；只有降到半透明才看得见。
+            crate::vibrancy::install_rounded(&window, 0.0, options.corner);
+        }
         pin.apply_space_behavior(options.single_space);
         pin.render();
         Some(pin)

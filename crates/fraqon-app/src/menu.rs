@@ -42,6 +42,7 @@ impl MenuWindow {
         event_loop: &ActiveEventLoop,
         entries: Vec<Entry>,
         theme: Theme,
+        material: bool,
     ) -> Option<Self> {
         let (pw, ph) = traymenu::window_size(&entries);
         let window = Arc::new(
@@ -87,6 +88,10 @@ impl MenuWindow {
                     ns.setLevel(NSStatusWindowLevel + 1);
                 }
             }
+        }
+        if material {
+            // 卡片铺满窗口（OUTER 为 0），圆角 10 与 traymenu 的 RADIUS 对齐。
+            crate::vibrancy::install_rounded(&window, 0.0, 10.0);
         }
         let scale = window.scale_factor();
         let size = window.inner_size();

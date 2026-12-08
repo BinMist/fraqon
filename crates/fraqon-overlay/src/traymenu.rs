@@ -256,8 +256,11 @@ pub fn render(
     let mut fill = Paint::default();
     fill.set_anti_alias(true);
     fill.set_style(PaintStyle::Fill);
+    // 开了材质时 theme.background 自带 alpha（200 左右），模糊才透得出来；
+    // 没开时它是不透明的，这里再压一点透明度保持原来的观感。
+    let alpha = theme.surface.a;
     fill.set_color(skia_safe::Color::from_argb(
-        250,
+        alpha,
         theme.surface.r,
         theme.surface.g,
         theme.surface.b,

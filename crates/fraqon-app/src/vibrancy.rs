@@ -21,6 +21,14 @@ use winit::window::Window;
 ///
 /// 已有的效果视图会被复用：切换材质开关时反复调用不会叠加。
 pub(crate) fn install(window: &Window) {
+    install_rounded(window, 0.0, 0.0);
+}
+
+/// 带圆角与内缩的版本：托盘下拉面板是「卡片 + 圆角」，模糊层必须跟卡片同形，
+/// 否则卡片外面会多出一圈方的模糊底。
+///
+/// `inset` 是四边各缩多少逻辑点；`radius` 为 0 时不做圆角裁切。
+pub(crate) fn install_rounded(window: &Window, inset: f32, radius: f32) {
     let Ok(handle) = window.window_handle() else {
         return;
     };
@@ -47,11 +55,37 @@ pub(crate) fn install(window: &Window) {
         effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         // 固定成「激活」外观：面板是浮层，不跟着窗口激活态变暗。
         effect.setState(NSVisualEffectState::Active);
-        effect.setAutoresizingMask(
+        // 内缩的那一层用绝对坐标：跟着窗口拉伸反而会把圆角拉歪。
+        effect.setAutoresizingMask(if inset > 0.0 {
+            NSAutoresizingMaskOptions::ViewMinYMargin
+                | NSAutoresizingMaskOptions::ViewMaxXMargin
+        } else {
             NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        effect.setFrame(view.bounds());
+                | NSAutoresizingMaskOptions::ViewHeightSizable
+        });
+        let bounds = view.bounds();
+        let frame = if inset > 0.0 {
+            objc2_core_foundation::CGRect {
+                origin: objc2_core_foundation::CGPoint::new(
+                    bounds.origin.x + inset as f64,
+                    bounds.origin.y + inset as f64,
+                ),
+                size: objc2_core_foundation::CGSize::new(
+                    (bounds.size.width - inset as f64 * 2.0).max(0.0),
+                    (bounds.size.height - inset as f64 * 2.0).max(0.0),
+                ),
+            }
+        } else {
+            bounds
+        };
+        effect.setFrame(frame);
+        if radius > 0.0 {
+            effect.setWantsLayer(true);
+            if let Some(layer) = effect.layer() {
+                layer.setCornerRadius(radius as f64);
+                layer.setMasksToBounds(true);
+            }
+        }
         tracing::info!(
             "材质层已挂上：{}×{}",
             view.bounds().size.width,
