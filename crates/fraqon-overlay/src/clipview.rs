@@ -1,0 +1,283 @@
+//! 剪贴板历史面板：一行一条，点一下写回剪贴板。
+//!
+//! 只画不建窗；列表数据由 app 层从 `history` 里取出来，转成 [`Row`]。
+
+use skia_safe::{Canvas, ImageInfo, Paint, Rect, RRect};
+
+use fraqon_ui::{Color, Theme};
+
+use crate::annotate::ui_font;
+
+pub const PANEL_W: f32 = 560.0;
+pub const PANEL_H: f32 = 520.0;
+
+const PAD: f32 = 16.0;
+const HEADER: f32 = 48.0;
+const ROW_H: f32 = 56.0;
+const ROW_GAP: f32 = 2.0;
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub text: String,
+    pub when: String,
+    pub image: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Row(usize),
+    Clear,
+}
+
+#[derive(Debug)]
+pub struct Layout {
+    pub clear: Rect,
+    pub rows: Vec<(usize, Rect)>,
+    pub max_scroll: f32,
+    pub content: Rect,
+}
+
+pub fn layout(width: f32, height: f32, count: usize, scroll: f32) -> Layout {
+    let content_top = HEADER + 8.0;
+    let content = Rect::from_ltrb(PAD, content_top, width - PAD, height - 12.0);
+    let clear = Rect::from_xywh(width - PAD - 64.0, 12.0, 64.0, 26.0);
+    let row_w = content.width();
+    let mut rows = Vec::with_capacity(count);
+    for index in 0..count {
+        let y = content_top + index as f32 * (ROW_H + ROW_GAP) - scroll;
+        let rect = Rect::from_xywh(PAD, y, row_w, ROW_H);
+        if rect.bottom() >= content_top && rect.top() <= height {
+            rows.push((index, rect));
+        }
+    }
+    let content_h = count as f32 * (ROW_H + ROW_GAP);
+    Layout {
+        clear,
+        rows,
+        max_scroll: (content_h - content.height()).max(0.0),
+        content,
+    }
+}
+
+pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<Hit> {
+    let inside = |r: Rect| x >= r.left() && x <= r.right() && y >= r.top() && y <= r.bottom();
+    if inside(layout.clear) {
+        return Some(Hit::Clear);
+    }
+    layout
+        .rows
+        .iter()
+        .find(|(_, rect)| inside(*rect))
+        .map(|(index, _)| Hit::Row(*index))
+}
+
+#[derive(Debug)]
+pub struct Scene<'a> {
+    pub rows: &'a [Row],
+    pub hover: Option<usize>,
+    pub scroll: f32,
+    pub theme: Theme,
+    pub scale: f32,
+}
+
+pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
+    let w = width as usize;
+    let h = height as usize;
+    debug_assert_eq!(dst.len(), w * h);
+    if w == 0 || h == 0 || dst.len() < w * h {
+        return;
+    }
+    let info = ImageInfo::new(
+        (width as i32, height as i32),
+        skia_safe::ColorType::BGRA8888,
+        skia_safe::AlphaType::Premul,
+        None,
+    );
+    // SAFETY: u32 视图无填充、对齐足够，长度固定。
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), dst.len() * 4) };
+    let Some(mut surface) = skia_safe::surfaces::wrap_pixels(&info, bytes, w * 4, None) else {
+        return;
+    };
+    let canvas = surface.canvas();
+    canvas.scale((scene.scale, scene.scale));
+    let lw = width as f32 / scene.scale;
+    let lh = height as f32 / scene.scale;
+
+    fill(canvas, Rect::from_wh(lw, lh), scene.theme.background);
+    let layout = layout(lw, lh, scene.rows.len(), scene.scroll);
+
+    // 头部：标题 + 条数 + 清空按钮。
+    text_at(canvas, "剪贴板历史", PAD, 30.0, 15.0, scene.theme.text_primary);
+    let count = format!("{} 条", scene.rows.len());
+    let cw = ui_font(12.0, false).measure_str(&count, None).0;
+    text_at(
+        canvas,
+        &count,
+        PAD + ui_font(15.0, false).measure_str("剪贴板历史", None).0 + 10.0,
+        30.0,
+        12.0,
+        scene.theme.text_secondary,
+    );
+    let _ = cw;
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(scene.theme.border));
+    canvas.draw_line((PAD, HEADER), (lw - PAD, HEADER), &paint);
+
+    stroke_round(
+        canvas,
+        layout.clear,
+        6.0,
+        scene.theme.border,
+        1.0,
+    );
+    let tw = ui_font(12.0, false).measure_str("清空", None).0;
+    text_at(
+        canvas,
+        "清空",
+        layout.clear.left() + (layout.clear.width() - tw) / 2.0,
+        layout.clear.top() + layout.clear.height() / 2.0 + 4.5,
+        12.0,
+        scene.theme.text_primary,
+    );
+
+    if scene.rows.is_empty() {
+        let hint = "还没有记录 · 复制的文字和图片会出现在这里";
+        let tw = ui_font(12.5, false).measure_str(hint, None).0;
+        text_at(
+            canvas,
+            hint,
+            (lw - tw) / 2.0,
+            lh / 2.0 + 5.0,
+            12.5,
+            scene.theme.text_secondary,
+        );
+        return;
+    }
+
+    for (index, rect) in &layout.rows {
+        let Some(row) = scene.rows.get(*index) else {
+            continue;
+        };
+        let hovered = scene.hover == Some(*index);
+        if hovered {
+            fill_round(canvas, *rect, 8.0, scene.theme.surface);
+        }
+
+        // 类型徽章：文字用「文」、图片用「图」，方底圆角。
+        let badge = Rect::from_xywh(rect.left() + 8.0, rect.top() + 16.0, 24.0, 24.0);
+        fill_round(
+            canvas,
+            badge,
+            5.0,
+            if row.image {
+                scene.theme.surface_raised
+            } else {
+                scene.theme.surface
+            },
+        );
+        let glyph = if row.image { "图" } else { "文" };
+        let tw = ui_font(11.5, false).measure_str(glyph, None).0;
+        text_at(
+            canvas,
+            glyph,
+            badge.left() + (badge.width() - tw) / 2.0,
+            badge.top() + 16.0,
+            11.5,
+            scene.theme.text_secondary,
+        );
+
+        text_at(
+            canvas,
+            &row.text,
+            rect.left() + 42.0,
+            rect.top() + 33.0,
+            13.0,
+            scene.theme.text_primary,
+        );
+        let ww = ui_font(11.5, false).measure_str(&row.when, None).0;
+        text_at(
+            canvas,
+            &row.when,
+            rect.right() - 8.0 - ww,
+            rect.top() + 33.0,
+            11.5,
+            scene.theme.text_secondary,
+        );
+    }
+}
+
+fn fill(canvas: &Canvas, rect: Rect, color: Color) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    canvas.draw_rect(rect, &paint);
+}
+
+fn fill_round(canvas: &Canvas, rect: Rect, radius: f32, color: Color) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    canvas.draw_rrect(rrect(rect, radius), &paint);
+}
+
+fn stroke_round(canvas: &Canvas, rect: Rect, radius: f32, color: Color, width: f32) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_style(skia_safe::PaintStyle::Stroke);
+    paint.set_stroke_width(width);
+    paint.set_color(skia_color(color));
+    canvas.draw_rrect(rrect(rect, radius), &paint);
+}
+
+fn rrect(rect: Rect, radius: f32) -> RRect {
+    RRect::new_rect_radii(
+        rect,
+        &[
+            skia_safe::Point::new(radius, radius),
+            skia_safe::Point::new(radius, radius),
+            skia_safe::Point::new(radius, radius),
+            skia_safe::Point::new(radius, radius),
+        ],
+    )
+}
+
+fn text_at(canvas: &Canvas, value: &str, x: f32, baseline: f32, size: f32, color: Color) {
+    let font = ui_font(size, false);
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(color));
+    canvas.draw_str(value, (x, baseline), &font, &paint);
+}
+
+fn skia_color(c: Color) -> skia_safe::Color {
+    skia_safe::Color::from_argb(c.a, c.r, c.g, c.b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_inside_content() {
+        let layout = layout(PANEL_W, PANEL_H, 20, 0.0);
+        assert!(layout.rows.len() >= 7);
+        assert!(layout.max_scroll > 0.0);
+        for (_, rect) in &layout.rows {
+            assert_eq!(rect.left(), PAD);
+            assert!(rect.right() <= PANEL_W);
+        }
+    }
+
+    #[test]
+    fn hit_rows_and_clear() {
+        let layout = layout(PANEL_W, PANEL_H, 5, 0.0);
+        assert_eq!(hit(&layout, PAD + 10.0, HEADER + 30.0), Some(Hit::Row(0)));
+        assert_eq!(
+            hit(&layout, layout.clear.left() + 4.0, layout.clear.top() + 4.0),
+            Some(Hit::Clear)
+        );
+        assert_eq!(hit(&layout, 10.0, 10.0), None);
+    }
+}

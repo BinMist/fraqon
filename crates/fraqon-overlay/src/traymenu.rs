@@ -142,6 +142,12 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
             section: false,
         },
         Entry {
+            label: "剪贴板历史".into(),
+            hint: hint(HotkeySlot::Clipboard),
+            id: "clipboard",
+            section: false,
+        },
+        Entry {
             label: "打开贴图库".into(),
             hint: hint(HotkeySlot::PinLib),
             id: "pinlib",

@@ -121,6 +121,10 @@ pub enum PrefsItem {
     RecordSystemAudio,
     /// 录屏格式：参数是 `fraqon_config::RecordFormat::ALL` 的下标。
     RecordFormat(usize),
+    /// 录屏帧率：参数是 `fraqon_config::RECORD_FPS` 的下标。
+    RecordFps(usize),
+    /// 录屏尺寸百分比：参数是 `fraqon_config::RECORD_SCALES` 的下标。
+    RecordScale(usize),
     /// 延时装截：参数是 `fraqon_config::CAPTURE_DELAYS` 的下标。
     Delay(usize),
     /// 预设区域尺寸：参数是 `fraqon_config::PRESET_SIZES` 的下标。
@@ -281,6 +285,18 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::RecordFormat(0),
                 label: "录屏格式",
                 hint: Some("GIF 只留画面、体积小；MP4 带音轨"),
+                kind: Segment { count: 3 },
+            },
+            RowSpec {
+                item: PrefsItem::RecordFps(0),
+                label: "录屏帧率",
+                hint: Some("画面越流畅文件越大；GIF 固定 12 fps"),
+                kind: Segment { count: 3 },
+            },
+            RowSpec {
+                item: PrefsItem::RecordScale(0),
+                label: "录屏尺寸",
+                hint: Some("按选区物理像素缩放，缩一半体积约剩四分之一"),
                 kind: Segment { count: 3 },
             },
             RowSpec {
@@ -504,6 +520,8 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         (PrefsTab::Pin, PrefsItem::PinKey(_)) => 50.0,
         (PrefsTab::Pin, PrefsItem::ResetPin) => 36.0,
         (PrefsTab::Pin, _) => 44.0,
+        // 截图页从 10 行涨到 12 行，48 会顶出页脚，压到 40 正好装下。
+        (PrefsTab::Capture, _) => 40.0,
         _ => ROW_H,
     }
 }
@@ -728,6 +746,8 @@ fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
         PrefsItem::HotkeySlot(_) => PrefsItem::HotkeySlot(index),
         PrefsItem::Format(_) => PrefsItem::Format(index),
         PrefsItem::RecordFormat(_) => PrefsItem::RecordFormat(index),
+        PrefsItem::RecordFps(_) => PrefsItem::RecordFps(index),
+        PrefsItem::RecordScale(_) => PrefsItem::RecordScale(index),
         PrefsItem::Tool(_) => PrefsItem::Tool(index),
         PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
         PrefsItem::Delay(_) => PrefsItem::Delay(index),
@@ -1139,6 +1159,16 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
                 .iter()
                 .position(|f| *f == settings.record_format),
         ),
+        PrefsItem::RecordFps(_) => pick(
+            fraqon_config::RECORD_FPS
+                .iter()
+                .position(|f| *f == settings.record_fps),
+        ),
+        PrefsItem::RecordScale(_) => pick(
+            fraqon_config::RECORD_SCALES
+                .iter()
+                .position(|s| *s == settings.record_scale),
+        ),
         PrefsItem::Tool(_) => pick(
             DefaultTool::ALL
                 .iter()
@@ -1166,6 +1196,22 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
         PrefsItem::RecordFormat(_) => fraqon_config::RecordFormat::ALL
             .iter()
             .map(|f| f.label())
+            .collect(),
+        PrefsItem::RecordFps(_) => fraqon_config::RECORD_FPS
+            .iter()
+            .map(|f| match f {
+                15 => "15",
+                60 => "60",
+                _ => "30",
+            })
+            .collect(),
+        PrefsItem::RecordScale(_) => fraqon_config::RECORD_SCALES
+            .iter()
+            .map(|s| match s {
+                75 => "75%",
+                50 => "50%",
+                _ => "100%",
+            })
             .collect(),
         PrefsItem::Tool(_) => DefaultTool::ALL.iter().map(|t| t.label()).collect(),
         PrefsItem::ShadowColor(_) => ShadowColor::ALL.iter().map(|c| c.label()).collect(),

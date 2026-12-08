@@ -69,6 +69,8 @@ pub(crate) enum MenuAction {
     Audio,
     /// ⌥F：把贴图库（所有贴图）提到前面。
     PinLib,
+    /// ⌥⇧V：打开剪贴板历史。
+    Clipboard,
     Reveal,
     Preferences,
     Quit,
@@ -291,6 +293,13 @@ struct App {
     recorder: Option<Recording>,
     /// 正在进行的录音进程（`fraqon-rec`）。
     audio: Option<std::process::Child>,
+    /// 刚录完、等着开「录屏后处理」窗的文件。放到 `about_to_wait` 再开窗，
+    /// 是为了拿到 `ActiveEventLoop`（停录的调用点没有它）。
+    pending_edit: Option<std::path::PathBuf>,
+    /// 剪贴板历史（文字 / 图片，内存里留一份，落盘一份）。
+    history: crate::history::History,
+    /// 下一次轮询剪贴板的时间。
+    clip_next: Instant,
 }
 
 impl App {
@@ -345,6 +354,9 @@ impl App {
             post: PostProcess::None,
             recorder: None,
             audio: None,
+            pending_edit: None,
+            history: crate::history::History::load(),
+            clip_next: Instant::now(),
         }
     }
 
@@ -398,6 +410,7 @@ impl App {
                     14 => AppEvent::Menu(MenuAction::RecordArea),
                     15 => AppEvent::Menu(MenuAction::Audio),
                     16 => AppEvent::Menu(MenuAction::PinLib),
+                    17 => AppEvent::Menu(MenuAction::Clipboard),
                     _ => AppEvent::Hotkey,
                 };
                 let _ = proxy.send_event(event);
@@ -1517,6 +1530,12 @@ impl App {
         let out = dir.join(format!("fraqon-{}.{}", stamp(), format.extension()));
         let mic = format.has_audio() && self.settings.record_mic;
         let system_audio = format.has_audio() && self.settings.record_system_audio;
+        // GIF 转码固定 12 fps 抽帧，录 60 只会把中间文件吹大，这里按格式封顶。
+        let fps = self.settings.record_fps.clamp(5, 60).min(format.max_fps());
+        let scale = match self.settings.record_scale {
+            50 | 75 => self.settings.record_scale,
+            _ => 100,
+        };
         let gif_temp = (format == fraqon_config::RecordFormat::Gif)
             .then(|| dir.join(format!("fraqon-{}.mp4", stamp())));
 
@@ -1532,7 +1551,8 @@ impl App {
                     .arg("--w").arg(format!("{:.1}", w.max(1.0)))
                     .arg("--h").arg(format!("{:.1}", h.max(1.0)));
             }
-            command.arg("--fps").arg("30");
+            command.arg("--fps").arg(fps.to_string());
+            command.arg("--scale").arg(scale.to_string());
             command
                 .arg("--system-audio").arg(if system_audio { "1" } else { "0" });
             command.arg("--mic").arg(if mic { "1" } else { "0" });
@@ -1545,7 +1565,7 @@ impl App {
             {
                 Ok(child) => {
                     tracing::info!(
-                        "录屏开始：{}（{}，格式 {}，系统声 {}，麦克风 {}）",
+                        "录屏开始：{}（{}，格式 {}，{fps} fps，{scale}%，系统声 {}，麦克风 {}）",
                         out.display(),
                         if region.is_some() { "选区" } else { "整屏" },
                         format.label(),
@@ -1659,6 +1679,109 @@ impl App {
         }
         notify("Fraqon", "录屏已停止，存到 ~/Movies/Fraqon");
         tracing::info!("录屏已停止：{}", recording.out.display());
+        // GIF 已经是最终形态（抽帧转码过），不再进裁剪压缩。MP4 / MOV 才值得再加工。
+        if recording.out.is_file()
+            && !matches!(self.settings.record_format, fraqon_config::RecordFormat::Gif)
+        {
+            self.pending_edit = Some(recording.out.clone());
+        }
+    }
+
+    /// 录屏后处理窗：抽一帧做预览，带上视频像素尺寸。
+    fn open_record_editor(&mut self, event_loop: &ActiveEventLoop, path: &std::path::Path) {
+        if self.panel.is_some() {
+            tracing::info!("已有面板开着，这次跳过录屏后处理");
+            return;
+        }
+        let source = path.to_string_lossy().into_owned();
+        let info = match run_tool("fraqon-video", &["info", &source]) {
+            Ok(text) => text,
+            Err(err) => {
+                tracing::warn!("读视频信息失败，不进后处理：{err}");
+                return;
+            }
+        };
+        let Some((w, h)) = parse_video_size(&info) else {
+            tracing::warn!("视频尺寸解析不了：{}", info.trim());
+            return;
+        };
+        let preview = std::env::temp_dir().join(format!("fraqon-preview-{}.png", std::process::id()));
+        let preview_s = preview.to_string_lossy().into_owned();
+        if let Err(err) = run_tool(
+            "fraqon-video",
+            &["frame", &source, &preview_s, "--max", "1400"],
+        ) {
+            tracing::warn!("抽预览帧失败：{err}");
+            return;
+        }
+        let png = match std::fs::read(&preview) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::warn!("读预览图失败：{err}");
+                return;
+            }
+        };
+        let _ = std::fs::remove_file(&preview);
+        crate::prefs::set_activation_policy(true);
+        let Some(panel) = crate::panels::Panel::new_record(
+            event_loop,
+            path.to_path_buf(),
+            (w, h),
+            &png,
+        ) else {
+            tracing::error!("录屏后处理窗建不出来");
+            return;
+        };
+        self.panel = Some(panel);
+        tracing::info!("录屏后处理：{}（{}×{}）", path.display(), w, h);
+    }
+
+    /// 按面板上的裁剪框 + 压缩档导出，成功后保留原文件。
+    fn export_recording(&mut self, x: u32, y: u32, w: u32, h: u32, quality: usize) {
+        let Some(path) = self.panel.as_ref().and_then(|p| p.record_path()).map(|p| p.to_path_buf()) else {
+            return;
+        };
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| "mp4".into());
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "fraqon".into());
+        let out = path.with_file_name(format!("{stem}-edit.{ext}"));
+        let label = match quality {
+            0 => "high",
+            2 => "low",
+            _ => "medium",
+        };
+        let args = [
+            path.to_string_lossy().into_owned(),
+            out.to_string_lossy().into_owned(),
+            "--x".into(),
+            x.to_string(),
+            "--y".into(),
+            y.to_string(),
+            "--w".into(),
+            w.to_string(),
+            "--h".into(),
+            h.to_string(),
+            "--quality".into(),
+            label.to_string(),
+        ];
+        let borrowed: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        match run_tool("fraqon-video", &borrowed) {
+            Ok(text) => {
+                tracing::info!("录屏后处理完成：{} {}", out.display(), text.trim());
+                notify("Fraqon", &format!("已导出 {}", out.file_name().unwrap_or_default().to_string_lossy()));
+                crate::output::reveal_path(&out);
+            }
+            Err(err) => {
+                tracing::error!("录屏后处理失败：{err}");
+                notify("Fraqon", "裁剪压缩失败，原文件还在录屏目录里");
+            }
+        }
+        self.close_panel();
     }
 
     /// 录音开 / 关，走 `fraqon-rec`。
@@ -1718,6 +1841,45 @@ impl App {
         tracing::info!("贴图库：{} 张贴图", self.pins.len());
     }
 
+    /// 剪贴板历史窗。同一时刻只留一个面板。
+    fn clipboard_panel(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(panel) = self.panel.as_ref() {
+            panel.window.focus_window();
+            panel.redraw();
+            return;
+        }
+        crate::prefs::set_activation_policy(true);
+        let Some(panel) = crate::panels::Panel::new_clipboard(event_loop, self.clip_rows()) else {
+            tracing::error!("剪贴板历史窗建不出来");
+            return;
+        };
+        self.panel = Some(panel);
+        tracing::info!("剪贴板历史：{} 条", self.history.entries.len());
+    }
+
+    fn clip_rows(&self) -> Vec<fraqon_overlay::clipview::Row> {
+        self.history
+            .entries
+            .iter()
+            .map(|entry| fraqon_overlay::clipview::Row {
+                text: entry.preview(),
+                when: crate::history::when(entry.at),
+                image: entry.kind == crate::history::Kind::Image,
+            })
+            .collect()
+    }
+
+    /// 面板开着时，新记下的条目要立刻反映到列表上。
+    fn refresh_clip_panel(&mut self) {
+        let rows = self.clip_rows();
+        if let Some(panel) = self.panel.as_mut()
+            && panel.is_clipboard()
+        {
+            panel.set_clip_rows(rows);
+            panel.redraw();
+        }
+    }
+
     /// 面板窗口的拖放、滚动、点击、按键，最后按返回的动作落到 App 状态上。
     fn panel_event(&mut self, event: WindowEvent) {
         let theme = self.theme();
@@ -1749,6 +1911,29 @@ impl App {
                     Ok(()) => tracing::info!("贴图 #{} 已复制", index + 1),
                     Err(err) => tracing::warn!("贴图复制失败：{err}"),
                 }
+            }
+            crate::panels::Action::CopyClip(index) => {
+                match self.history.copy_back(index) {
+                    Ok(()) => tracing::info!("剪贴板第 {} 条已写回剪贴板", index + 1),
+                    Err(err) => tracing::warn!("写回剪贴板失败：{err}"),
+                }
+                self.close_panel();
+            }
+            crate::panels::Action::DeleteClip(index) => {
+                self.history.remove(index);
+                self.refresh_clip_panel();
+            }
+            crate::panels::Action::ClearClips => {
+                self.history.clear();
+                self.refresh_clip_panel();
+                tracing::info!("剪贴板历史已清空");
+            }
+            crate::panels::Action::RecordSkip => {
+                tracing::info!("跳过录屏后处理，保留原文件");
+                self.close_panel();
+            }
+            crate::panels::Action::RecordSave { x, y, w, h, quality } => {
+                self.export_recording(x, y, w, h, quality);
             }
             crate::panels::Action::Delete(index) => {
                 if index < self.pins.len() {
@@ -2319,6 +2504,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
+            AppEvent::Menu(MenuAction::Clipboard) => self.clipboard_panel(event_loop),
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
             AppEvent::TextResult { title, body } => self.open_text_panel(event_loop, title, body),
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
@@ -2339,21 +2525,34 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // 刚录完的视频：趁现在有 event loop，把后处理窗开出来。
+        if let Some(path) = self.pending_edit.take() {
+            self.open_record_editor(event_loop, &path);
+        }
+        let now = Instant::now();
+        // 剪贴板轮询：0.8 秒一次整数比较，比任何监听都便宜。
+        if now >= self.clip_next {
+            self.clip_next = now + std::time::Duration::from_millis(800);
+            if let Some(_index) = self.history.poll() {
+                tracing::info!("剪贴板记下一条（共 {} 条）", self.history.entries.len());
+                self.refresh_clip_panel();
+            }
+        }
         // 延时截图到点了就开工；没到点就让事件循环睡到那一刻。
-        if let Some((due, mode)) = self.pending {
-            let now = Instant::now();
-            if now >= due {
+        if let Some((due, mode)) = self.pending
+            && now >= due {
                 self.pending = None;
                 self.trigger_at = Some(now);
                 self.begin_capture(event_loop, mode);
                 return;
             }
-            // 空闲等待。主线程必须真正阻塞，macOS 主队列才能服务，
-            // SCK 的完成回调才会来（轮询会把主队列饿死，实测直接超时）。
-            event_loop.set_control_flow(ControlFlow::WaitUntil(due));
-            return;
-        }
-        event_loop.set_control_flow(ControlFlow::Wait);
+        // 空闲等待。主线程必须真正阻塞，macOS 主队列才能服务，
+        // SCK 的完成回调才会来（轮询会把主队列饿死，实测直接超时）。
+        let deadline = match self.pending {
+            Some((due, _)) => due.min(self.clip_next),
+            None => self.clip_next,
+        };
+        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
@@ -2820,6 +3019,16 @@ impl App {
                     self.settings.record_format = *format;
                 }
             }
+            I::RecordFps(index) => {
+                if let Some(fps) = fraqon_config::RECORD_FPS.get(index) {
+                    self.settings.record_fps = *fps;
+                }
+            }
+            I::RecordScale(index) => {
+                if let Some(scale) = fraqon_config::RECORD_SCALES.get(index) {
+                    self.settings.record_scale = *scale;
+                }
+            }
             I::PresetSize(index) => {
                 if let Some((w, h)) = fraqon_config::PRESET_SIZES.get(index) {
                     self.settings.preset_size = index as u8;
@@ -2947,6 +3156,14 @@ fn run_tool(name: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `VIDEO 3024x1964 4.67 audio=1` → `(3024, 1964)`。
+fn parse_video_size(text: &str) -> Option<(f32, f32)> {
+    let body = text.trim().strip_prefix("VIDEO ")?;
+    let size = body.split_whitespace().next()?;
+    let (w, h) = size.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
 /// 贴图库里每张图下面的说明：物理像素尺寸。
 fn label_of(frame: &Frame) -> String {
     format!(
@@ -3013,6 +3230,7 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "recordarea" => MenuAction::RecordArea,
         "audio" => MenuAction::Audio,
         "pinlib" => MenuAction::PinLib,
+        "clipboard" => MenuAction::Clipboard,
         "reveal" => MenuAction::Reveal,
         "prefs" => MenuAction::Preferences,
         "quit" => MenuAction::Quit,

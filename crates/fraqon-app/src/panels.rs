@@ -8,10 +8,12 @@
 use std::sync::Arc;
 
 use fraqon_capture::Frame;
+use fraqon_overlay::clipview;
 use fraqon_overlay::pinlib;
+use fraqon_overlay::recview;
 use fraqon_overlay::textview;
 use fraqon_ui::Theme;
-use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo};
+use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Rect};
 use skia_safe::image::images;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -29,6 +31,22 @@ const TEXT_H: f64 = 420.0;
 pub(crate) enum Kind {
     Library,
     Text { body: String },
+    /// 录屏后处理：一帧预览 + 裁剪框 + 压缩档。
+    Record,
+    /// 剪贴板历史列表。
+    Clipboard,
+}
+
+/// 录屏后处理面板的状态。图片只在这里留一份像素。
+pub(crate) struct RecordUi {
+    pub image: Image,
+    pub video: (f32, f32),
+    /// 裁剪范围，视频像素坐标，左上原点。
+    pub crop: Rect,
+    pub quality: usize,
+    pub path: std::path::PathBuf,
+    /// 正在拖裁剪框时的起点（视频坐标）。
+    anchor: Option<(f32, f32)>,
 }
 
 /// 面板要 app 层替它做的事。没动作就是 `None`。
@@ -44,6 +62,20 @@ pub(crate) enum Action {
     Delete(usize),
     /// 复制文字窗的全部内容。
     CopyText,
+    /// 按当前裁剪框 + 压缩档导出。
+    RecordSave {
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        quality: usize,
+    },
+    /// 保留原文件、关掉面板。
+    RecordSkip,
+    /// 把第 n 条剪贴板历史写回系统剪贴板。
+    CopyClip(usize),
+    DeleteClip(usize),
+    ClearClips,
 }
 
 pub(crate) struct Panel {
@@ -61,6 +93,9 @@ pub(crate) struct Panel {
     scroll: f32,
     /// 键盘选中（点过或用方向键移过）的那张。
     pub(crate) selected: Option<usize>,
+    pub(crate) record: Option<RecordUi>,
+    clip_rows: Vec<clipview::Row>,
+    hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
 }
 
@@ -73,6 +108,46 @@ impl Panel {
 
     pub(crate) fn new_text(event_loop: &ActiveEventLoop, title: &str, body: String) -> Option<Self> {
         Self::new(event_loop, title, TEXT_W, TEXT_H, Kind::Text { body })
+    }
+
+    /// 剪贴板历史窗。
+    pub(crate) fn new_clipboard(event_loop: &ActiveEventLoop, rows: Vec<clipview::Row>) -> Option<Self> {
+        let mut panel = Self::new(
+            event_loop,
+            "Fraqon 剪贴板历史",
+            f64::from(clipview::PANEL_W),
+            f64::from(clipview::PANEL_H),
+            Kind::Clipboard,
+        )?;
+        panel.clip_rows = rows;
+        Some(panel)
+    }
+
+    /// 录屏后处理窗。`png` 是已经抽好的预览帧，解码失败就不开窗（宁可回到原文件）。
+    pub(crate) fn new_record(
+        event_loop: &ActiveEventLoop,
+        path: std::path::PathBuf,
+        video: (f32, f32),
+        png: &[u8],
+    ) -> Option<Self> {
+        let data = Data::new_copy(png);
+        let image = Image::from_encoded(data)?;
+        let mut panel = Self::new(
+            event_loop,
+            "Fraqon 录屏后处理",
+            f64::from(recview::PANEL_W),
+            f64::from(recview::PANEL_H),
+            Kind::Record,
+        )?;
+        panel.record = Some(RecordUi {
+            image,
+            video,
+            crop: Rect::from_xywh(0.0, 0.0, video.0, video.1),
+            quality: 1,
+            path,
+            anchor: None,
+        });
+        Some(panel)
     }
 
     fn new(
@@ -100,6 +175,9 @@ impl Panel {
         // 贴图窗是 AlwaysOnTop（3），普通窗口会被压在下面，点不到也看不见，
         // 所以面板抬到状态栏那一档——比贴图高，又还在下拉菜单之下。
         raise_level(&window);
+        // winit 默认把面板丢在屏幕右下角，录屏后处理窗会有一半跑出屏幕。
+        // 统一居中到光标所在那块屏上。
+        center_on_cursor(event_loop, &window, w, h);
         window.set_visible(true);
         focus(&window);
         Some(Self {
@@ -115,6 +193,9 @@ impl Panel {
             hover_button: None,
             scroll: 0.0,
             selected: None,
+            record: None,
+            clip_rows: Vec::new(),
+            hover_record: None,
             modifiers: ModifiersState::empty(),
         })
     }
@@ -187,11 +268,40 @@ impl Panel {
                 let max = textview::layout(self.lw(), self.lh(), body).max_scroll;
                 self.scroll = self.scroll.min(max);
             }
+            Kind::Clipboard => {
+                let scene = clipview::Scene {
+                    rows: &self.clip_rows,
+                    hover: self.hover,
+                    scroll: self.scroll,
+                    theme,
+                    scale: self.scale as f32,
+                };
+                clipview::render(self.presenter.buffer_mut(), w, h, &scene);
+                let max = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll;
+                self.scroll = self.scroll.min(max);
+            }
+            Kind::Record => {
+                if let Some(record) = self.record.as_ref() {
+                    let scene = recview::Scene {
+                        image: &record.image,
+                        video: record.video,
+                        crop: record.crop,
+                        quality: record.quality,
+                        hover: self.hover_record,
+                        theme,
+                        scale: self.scale as f32,
+                    };
+                    recview::render(self.presenter.buffer_mut(), w, h, &scene);
+                }
+            }
         }
         self.presenter.present();
     }
 
     pub(crate) fn event(&mut self, event: &WindowEvent) -> Action {
+        if matches!(self.kind, Kind::Record) {
+            return self.record_event(event);
+        }
         match event {
             WindowEvent::CloseRequested => return Action::Close,
             WindowEvent::Resized(size) => {
@@ -239,7 +349,126 @@ impl Panel {
         Action::None
     }
 
+    /// 录屏后处理窗的全部交互：拖裁剪框、点压缩档、保存 / 跳过。
+    fn record_event(&mut self, event: &WindowEvent) -> Action {
+        match event {
+            WindowEvent::CloseRequested => return Action::RecordSkip,
+            WindowEvent::Resized(size) => {
+                self.size = *size;
+                self.presenter
+                    .resize(size.width.max(1), size.height.max(1), self.scale);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = *position;
+                let (x, y) = self.logical(*position);
+                let layout = recview::layout(self.lw(), self.lh());
+                if let Some(record) = self.record.as_mut() {
+                    if let Some(anchor) = record.anchor {
+                        let current = recview::to_video(&layout, record.video, x, y);
+                        record.crop = drag_rect(anchor, current, record.video);
+                    } else {
+                        self.hover_record = recview::hit(&layout, x, y);
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => self.hover_record = None,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.logical(self.cursor);
+                let layout = recview::layout(self.lw(), self.lh());
+                match recview::hit(&layout, x, y) {
+                    Some(recview::Hit::Quality(index)) => {
+                        if let Some(record) = self.record.as_mut() {
+                            record.quality = index;
+                        }
+                    }
+                    Some(recview::Hit::Save) => return self.save_action(),
+                    Some(recview::Hit::Skip) => return Action::RecordSkip,
+                    Some(recview::Hit::Preview) => {
+                        if let Some(record) = self.record.as_mut() {
+                            let at = recview::to_video(&layout, record.video, x, y);
+                            record.anchor = Some(at);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(record) = self.record.as_mut() {
+                    record.anchor = None;
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state != ElementState::Pressed {
+                    return Action::None;
+                }
+                match &event.logical_key {
+                    Key::Named(winit::keyboard::NamedKey::Escape) => return Action::RecordSkip,
+                    Key::Named(winit::keyboard::NamedKey::Enter) => return self.save_action(),
+                    Key::Character(text) if text.to_lowercase() == "w" && self.modifiers.super_key() => {
+                        return Action::RecordSkip;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn save_action(&self) -> Action {
+        let Some(record) = self.record.as_ref() else {
+            return Action::None;
+        };
+        let x = record.crop.left().round().max(0.0) as u32;
+        let y = record.crop.top().round().max(0.0) as u32;
+        let w = record.crop.width().round().max(2.0) as u32;
+        let h = record.crop.height().round().max(2.0) as u32;
+        Action::RecordSave {
+            x,
+            y,
+            w,
+            h,
+            quality: record.quality,
+        }
+    }
+
+    /// 当前面板是不是剪贴板历史。
+    pub(crate) fn is_clipboard(&self) -> bool {
+        matches!(self.kind, Kind::Clipboard)
+    }
+
+    /// 换掉剪贴板列表（新记一条 / 删一条 / 清空之后）。
+    pub(crate) fn set_clip_rows(&mut self, rows: Vec<clipview::Row>) {
+        if !self.is_clipboard() {
+            return;
+        }
+        self.clip_rows = rows;
+        self.selected = None;
+        self.hover = None;
+        self.scroll = self.scroll.min(
+            clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll).max_scroll,
+        );
+    }
+
+    pub(crate) fn record_path(&self) -> Option<&std::path::Path> {
+        self.record.as_ref().map(|r| r.path.as_path())
+    }
+
     fn refresh_hover(&mut self) {
+        if matches!(self.kind, Kind::Record) {
+            let (x, y) = self.logical(self.cursor);
+            let layout = recview::layout(self.lw(), self.lh());
+            self.hover_record = recview::hit(&layout, x, y);
+            return;
+        }
         let (x, y) = self.logical(self.cursor);
         match &self.kind {
             Kind::Library => {
@@ -249,6 +478,14 @@ impl Panel {
             Kind::Text { body } => {
                 let layout = textview::layout(self.lw(), self.lh(), body);
                 self.hover_button = textview::hit(&layout, x, y);
+            }
+            Kind::Record => {}
+            Kind::Clipboard => {
+                let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
+                self.hover = match clipview::hit(&layout, x, y) {
+                    Some(clipview::Hit::Row(index)) => Some(index),
+                    _ => None,
+                };
             }
         }
     }
@@ -277,6 +514,23 @@ impl Panel {
                     None => Action::None,
                 }
             }
+            // 录屏后处理窗的点击走 `record_event`，这里只是补齐 match。
+            Kind::Record => Action::None,
+            Kind::Clipboard => {
+                let layout = clipview::layout(self.lw(), self.lh(), self.clip_rows.len(), self.scroll);
+                match clipview::hit(&layout, x, y) {
+                    Some(clipview::Hit::Clear) => Action::ClearClips,
+                    Some(clipview::Hit::Row(index)) => {
+                        self.selected = Some(index);
+                        // 点一条就是为了把它粘出去：写回剪贴板，然后收起面板。
+                        Action::CopyClip(index)
+                    }
+                    None => {
+                        self.selected = None;
+                        Action::None
+                    }
+                }
+            }
         }
     }
 
@@ -288,6 +542,9 @@ impl Panel {
                 if let (Kind::Library, Some(index)) = (&self.kind, self.selected.or(self.hover)) {
                     return Action::Delete(index);
                 }
+                if let (Kind::Clipboard, Some(index)) = (&self.kind, self.selected.or(self.hover)) {
+                    return Action::DeleteClip(index);
+                }
             }
             Key::Character(text) => {
                 let text = text.to_lowercase();
@@ -298,6 +555,11 @@ impl Panel {
                             .selected
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
+                        Kind::Record => Action::None,
+                        Kind::Clipboard => self
+                            .selected
+                            .or(self.hover)
+                            .map_or(Action::None, Action::CopyClip),
                     };
                 }
                 if self.modifiers.super_key() && text == "w" {
@@ -312,7 +574,7 @@ impl Panel {
     pub(crate) fn body(&self) -> Option<&str> {
         match &self.kind {
             Kind::Text { body } => Some(body),
-            Kind::Library => None,
+            Kind::Library | Kind::Record | Kind::Clipboard => None,
         }
     }
 
@@ -344,6 +606,56 @@ fn image_of(frame: &Frame) -> Option<Image> {
     );
     let pixels = Data::new_copy(&frame.rgba);
     images::raster_from_data(&info, pixels, frame.size.width as usize * 4)
+}
+
+/// 从起点拉到当前点，得到一块正向矩形；两边都不小于 `MIN_CROP`，
+/// 且整体夹在画面内——拖出画面外不应该生成越界裁剪。
+fn drag_rect(a: (f32, f32), b: (f32, f32), video: (f32, f32)) -> Rect {
+    let min = recview::MIN_CROP;
+    let mut left = a.0.min(b.0);
+    let mut top = a.1.min(b.1);
+    let mut right = a.0.max(b.0).max(left + min);
+    let mut bottom = a.1.max(b.1).max(top + min);
+    if right > video.0 {
+        right = video.0;
+        left = (right - min).max(0.0);
+    }
+    if bottom > video.1 {
+        bottom = video.1;
+        top = (bottom - min).max(0.0);
+    }
+    Rect::from_ltrb(left, top, right, bottom)
+}
+
+/// 把窗口摆到光标所在显示器的正中间（winit 默认位置不可控）。
+fn center_on_cursor(event_loop: &ActiveEventLoop, window: &Window, w: f64, h: f64) {
+    let cursor = crate::output::cursor_position();
+    let monitors = event_loop.available_monitors().collect::<Vec<_>>();
+    let monitor = monitors
+        .iter()
+        .find(|m| {
+            let scale = m.scale_factor();
+            let pos = m.position();
+            let size = m.size();
+            let (ox, oy) = (pos.x as f64 / scale, pos.y as f64 / scale);
+            let (mw, mh) = (size.width as f64 / scale, size.height as f64 / scale);
+            cursor.0 >= ox && cursor.0 < ox + mw && cursor.1 >= oy && cursor.1 < oy + mh
+        })
+        .or_else(|| monitors.first())
+        .map(|m| (m.position(), m.size(), m.scale_factor()));
+    let Some((pos, size, scale)) = monitor else {
+        return;
+    };
+    let ox = pos.x as f64 / scale;
+    let oy = pos.y as f64 / scale;
+    let mw = size.width as f64 / scale;
+    let mh = size.height as f64 / scale;
+    let x = ox + (mw - w) / 2.0;
+    let y = oy + (mh - h) / 2.0;
+    window.set_outer_position(PhysicalPosition::new(
+        (x * scale).round() as i32,
+        (y * scale).round() as i32,
+    ));
 }
 
 fn raise_level(window: &Window) {
@@ -389,6 +701,11 @@ fn focus(window: &Window) {
         if let Some(ns_window) = view.window() {
             ns_window.makeKeyAndOrderFront(None);
         }
-        NSApplication::sharedApplication(mtm).activate();
+        #[allow(deprecated)]
+        let app = NSApplication::sharedApplication(mtm);
+        // `activate()` 在后台进程里常被系统忽略，先按老接口强行抢一次前台，
+        // 否则录屏后处理窗弹出来时焦点还在别的 App 上，第一次点击只能用来激活。
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
     }
 }

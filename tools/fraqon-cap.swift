@@ -25,6 +25,7 @@ struct Options {
     var systemAudio = false
     var mic = false
     var codec = "h264"
+    var scale = 100
 }
 
 func die(_ message: String, _ code: Int32) -> Never {
@@ -48,11 +49,13 @@ func parse(_ args: [String]) -> Options {
         case "--system-audio": o.systemAudio = (value == "1" || value == "true"); i += 2
         case "--mic": o.mic = (value == "1" || value == "true"); i += 2
         case "--codec": o.codec = value; i += 2
+        case "--scale": o.scale = Int(value) ?? 100; i += 2
         default: die("未知参数 \(key)", 3)
         }
     }
     if o.out.isEmpty { die("缺少 --out", 3) }
     if o.fps < 5 || o.fps > 60 { die("--fps 只支持 5–60", 3) }
+    if o.scale < 25 || o.scale > 100 { die("--scale 只支持 25–100", 3) }
     return o
 }
 
@@ -203,8 +206,12 @@ func record(_ opts: Options) async -> (Recorder, SCStream) {
     let mode = CGDisplayCopyDisplayMode(display.displayID)
     let pixelWide = CGFloat(mode?.pixelWidth ?? Int(display.frame.width))
     let pixelScale = pixelWide / max(1, display.frame.width)
-    let pixelW = max(2, Int(local.width * pixelScale) / 2 * 2)
-    let pixelH = max(2, Int(local.height * pixelScale) / 2 * 2)
+    // 输出尺寸 = 选区物理像素 × 百分比；SCK 会按 width/height 采样缩放，
+    // 所以画面只缩不裁，比例保持不变。宽高各取偶数，H.264 的偶数宏块约束。
+    let rawW = Int(local.width * pixelScale) * opts.scale / 100
+    let rawH = Int(local.height * pixelScale) * opts.scale / 100
+    let pixelW = max(2, rawW / 2 * 2)
+    let pixelH = max(2, rawH / 2 * 2)
 
     let config = SCStreamConfiguration()
     config.width = pixelW

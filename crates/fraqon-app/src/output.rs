@@ -176,6 +176,29 @@ pub(crate) fn append_png(png: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// 剪贴板历史里把一张图写回去。字节是 PNG 还是 TIFF 由 `png` 决定，
+/// 不去转码：原来怎么进的剪贴板，就怎么出去。
+pub(crate) fn write_image(bytes: &[u8], png: bool) -> Result<(), String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+    use objc2_foundation::NSData;
+
+    // SAFETY: 主线程调用；`NSData` 复制字节，不持有 Rust 侧借用。
+    unsafe {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        let data = NSData::with_bytes(bytes);
+        let ty = if png {
+            NSPasteboardTypePNG
+        } else {
+            NSPasteboardTypeTIFF
+        };
+        if !pasteboard.setData_forType(Some(&data), ty) {
+            return Err("NSPasteboard 写图片失败".into());
+        }
+    }
+    Ok(())
+}
+
 /// 从剪贴板读一张图，给「⌥S 贴图」用。
 ///
 /// 只用系统给的 PNG / TIFF：截图工具、浏览器、系统截图放进剪贴板的都是这两种，
@@ -280,6 +303,11 @@ pub(crate) fn reveal_dir(settings: &Settings) {
     let dir = settings.target_dir();
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::process::Command::new("open").arg(&dir).spawn();
+}
+
+/// 在 Finder 里选中一个文件（录屏后处理导出的成品）。
+pub(crate) fn reveal_path(path: &std::path::Path) {
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
 }
 
 /// 用系统浏览器打开一个 URL。

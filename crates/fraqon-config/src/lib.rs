@@ -85,7 +85,20 @@ impl RecordFormat {
     pub const fn has_audio(self) -> bool {
         !matches!(self, RecordFormat::Gif)
     }
+
+    /// 帧率越高文件越大，GIF 还多一道抽帧；只有 MP4 / MOV 给 60。
+    pub const fn max_fps(self) -> u8 {
+        match self {
+            RecordFormat::Gif => 30,
+            _ => 60,
+        }
+    }
 }
+
+/// 录屏帧率档位。60 只在 MP4 / MOV 下开放（GIF 转码固定 12 fps 抽帧，60 没意义）。
+pub const RECORD_FPS: [u8; 3] = [15, 30, 60];
+/// 录屏输出尺寸：相对选区物理像素的百分比。缩到一半，文件和时间都砍掉四分之三。
+pub const RECORD_SCALES: [u8; 3] = [100, 75, 50];
 
 impl SaveFormat {
     pub const ALL: [SaveFormat; 3] = [SaveFormat::Png, SaveFormat::Jpeg, SaveFormat::Webp];
@@ -271,10 +284,12 @@ pub enum HotkeySlot {
     RecordArea,
     Audio,
     PinLib,
+    /// 剪贴板历史。
+    Clipboard,
 }
 
 impl HotkeySlot {
-    pub const ALL: [HotkeySlot; 16] = [
+    pub const ALL: [HotkeySlot; 17] = [
         HotkeySlot::Area,
         HotkeySlot::Window,
         HotkeySlot::Preset,
@@ -291,6 +306,7 @@ impl HotkeySlot {
         HotkeySlot::RecordArea,
         HotkeySlot::Audio,
         HotkeySlot::PinLib,
+        HotkeySlot::Clipboard,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -311,6 +327,7 @@ impl HotkeySlot {
             HotkeySlot::RecordArea => "框选区域录屏",
             HotkeySlot::Audio => "开始 / 停止录音",
             HotkeySlot::PinLib => "打开贴图库",
+            HotkeySlot::Clipboard => "剪贴板历史",
         }
     }
 
@@ -341,6 +358,7 @@ impl HotkeySlot {
             HotkeySlot::RecordArea => 14,
             HotkeySlot::Audio => 15,
             HotkeySlot::PinLib => 16,
+            HotkeySlot::Clipboard => 17,
         }
     }
 
@@ -362,6 +380,7 @@ impl HotkeySlot {
             HotkeySlot::RecordArea => &keys.record_area,
             HotkeySlot::Audio => &keys.audio,
             HotkeySlot::PinLib => &keys.pin_lib,
+            HotkeySlot::Clipboard => &keys.clipboard,
         }
     }
 
@@ -383,6 +402,7 @@ impl HotkeySlot {
             HotkeySlot::RecordArea => keys.record_area = combo,
             HotkeySlot::Audio => keys.audio = combo,
             HotkeySlot::PinLib => keys.pin_lib = combo,
+            HotkeySlot::Clipboard => keys.clipboard = combo,
         }
     }
 }
@@ -407,6 +427,7 @@ pub struct Hotkeys {
     pub record_area: KeyCombo,
     pub audio: KeyCombo,
     pub pin_lib: KeyCombo,
+    pub clipboard: KeyCombo,
 }
 
 impl Hotkeys {
@@ -456,6 +477,7 @@ impl Default for Hotkeys {
             record_area: KeyCombo::new("Alt+Shift+W"),
             audio: KeyCombo::new("Alt+E"),
             pin_lib: KeyCombo::new("Alt+F"),
+            clipboard: KeyCombo::new("Alt+Shift+V"),
         }
     }
 }
@@ -518,6 +540,10 @@ pub struct Settings {
     pub record_system_audio: bool,
     /// 录屏落盘格式：MP4 / MOV / GIF。
     pub record_format: RecordFormat,
+    /// 录屏帧率，取值来自 [`RECORD_FPS`]。
+    pub record_fps: u8,
+    /// 录屏输出尺寸百分比，取值来自 [`RECORD_SCALES`]。
+    pub record_scale: u8,
     /// 按下截图键后等几秒再抓帧，给用户时间摆出要截的画面。0 = 立即。
     /// 取值只认 `CAPTURE_DELAYS` 里的档位。
     pub capture_delay: u8,
@@ -572,6 +598,8 @@ impl Default for Settings {
             record_mic: false,
             record_system_audio: false,
             record_format: RecordFormat::Mp4,
+            record_fps: 30,
+            record_scale: 100,
             capture_delay: 0,
             preset_size: 0,
             sound: true,

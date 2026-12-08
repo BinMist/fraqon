@@ -1102,3 +1102,24 @@ M11 里没做的「截图模式整组」拆开做，这一轮先落两个最常�
 - 独立跑 helper：选区 400×300、开系统内录、播放系统音效 → `cap8.mp4` 3.35 s、400×300、1 视频轨 + 1 AAC 音轨；`fraqon-gif` 转出 400×300、41 帧、109 KB GIF。
 - App 内 `fraqon-cap` 已打进 `dist/Fraqon.app/Contents/MacOS`（128 KB）并通过签名校验。
 - 收尾时机器锁屏，App 内实拍（解锁态）留给下次验收；锁屏下 `SCShareableContent` 返回 0 个显示器，helper 报「没有可录的显示器」属预期。
+
+## 36. 录屏帧率尺寸 / 录屏后裁剪压缩 / 剪贴板历史（✅ 2026-12-08）
+
+三块按「设置 → 后处理 → 剪贴板」顺序落地，代码量不大但都牵到了配置、助手与面板三层。
+
+### 36.1 录屏帧率与尺寸
+- 配置新增 `record_fps`（15/30/60，默认 30）与 `record_scale`（100/75/50，默认 100）；GIF 上限 30fps（`RecordFormat::max_fps`）。
+- 偏好「截图」页加了「录屏帧率」「录屏尺寸」两行 Segment，行高从 48 压到 40 保持页脚不被顶出。
+- 开录时把 fps / scale 传给 `fraqon-cap`，助手按百分比缩输出像素（宽高各取偶）。
+
+### 36.2 录屏后裁剪压缩
+- 新助手 `tools/fraqon-video.swift`：`info` 读尺寸时长、`frame` 抽预览帧、`edit` 用 videoComposition 平移裁切 + `fileLengthLimit` 控体积。
+- 导出固定 `AVAssetExportPresetHighestQuality`，压缩只靠码率上限；用 Medium/Low preset 会把分辨率压到 480p，不能要。
+- 停止非 GIF 录屏后自动弹「Fraqon 录屏后处理」窗：预览一帧、拖拽选裁剪框、选原画/均衡/最小（默认均衡）、跳过或保存；保存输出 `<stem>-edit.<ext>` 并 `open -R`。
+- 面板统一居中到光标所在屏（winit 默认位置会把窗口甩到右下角甚至出屏）。
+
+### 36.3 剪贴板历史
+- `history.rs` 轮询 `NSPasteboard.changeCount`（0.8s），记文本与图片（PNG 优先，TIFF 原样），上限 60 条、重复内容前移。
+- 落盘 `~/Library/Application Support/Fraqon/clipboard/`，图片按 `clip-<epoch>.png/.tiff` 存文件。
+- 面板 `⌥⇧V`：头部件数 + 清空，行显示类型徽章、单行预览、相对时间；点击写回剪贴板、`⌫` 删除、`⌘C` 复制。
+- 写回时同步 changeCount，避免把自己写回的内容再记一条。

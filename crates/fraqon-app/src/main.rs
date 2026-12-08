@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "macos")]
 mod drag;
+mod history;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

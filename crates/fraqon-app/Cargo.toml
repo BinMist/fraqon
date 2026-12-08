@@ -7,6 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 chrono = "0.4"
+serde.workspace = true
+serde_json = "1"
 fraqon-capture.workspace = true
 fraqon-config.workspace = true
 fraqon-capture-mac = { workspace = true }
