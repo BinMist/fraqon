@@ -199,6 +199,8 @@ pub enum PrefsItem {
     PluginRemove(usize),
     /// 插件页：展开 / 收起第 n 个插件的命令清单。
     PluginExpand(usize),
+    /// 插件页：执行第 n 个插件的第 m 条命令。
+    PluginRun(usize, usize),
 }
 
 /// 行里控件的类型。
@@ -931,12 +933,12 @@ pub fn layout_with_plugins(
                 rows_end = top;
                 // 展开时把命令清单缩进挂在插件下面。
                 if expanded == Some(index) {
-                    for command in &plugin.command_titles {
+                    for (command_index, command) in plugin.command_titles.iter().enumerate() {
                         let ch = 30.0;
                         let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, ch);
                         let mut cmd = build_row(
                             RowSpec {
-                                item: PrefsItem::PluginExpand(index),
+                                item: PrefsItem::PluginRun(index, command_index),
                                 label: "",
                                 hint: None,
                                 kind: RowKind::Label,
@@ -946,6 +948,7 @@ pub fn layout_with_plugins(
                             content_right,
                         );
                         cmd.label = format!("    ·  {}", command);
+                        cmd.label_hit = Some(PrefsItem::PluginRun(index, command_index));
                         rows.push(cmd);
                         top += ch;
                         rows_end = top;

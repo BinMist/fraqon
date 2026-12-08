@@ -1387,3 +1387,10 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 状态在 `PrefsWindow.expanded_plugin`，切页不重置；渲染与布局都按同一份状态算，命中不会错位。
 - 验证：`FRAQON_AUTOPREFS=8` 点「市场示例」行 → 下面出现「· 市场装的插件打招呼」，再点收起。截图 `/tmp/fq/prefs-expand.png`。
 - 未做：在设置页直接执行插件命令、展开时显示命令 id。
+
+## §56 插件页：展开的命令可直接执行
+
+- 插件行展开后，每条命令仍保持 30pt 文字行，但整行可点：`PrefsItem::PluginRun(plugin_index, command_index)`，`label_hit` 指向自身，文案「    ·  标题」。
+- `macos.rs` 的 `apply_prefs_item` 按 `prefs.plugins` 里的 id 在 `all_plugins` 找回插件与 `CommandSpec`，后台线程跑 `plugins::run`，结果投 `AppEvent::PluginDone` 复用现有 540×420「插件输出」文字窗（含复制全部 / 关闭）。
+- 不关闭偏好窗：命令结果独立成窗，方便连续试多条第命令；停用的插件也能从设置页手动跑，路径与命令面板一致。
+- 真机验证：点「示例插件 · 报个时间」→ 日志「设置页执行插件命令：示例插件 · 报个时间」，弹出「插件跑通了：现在是 03:03:03」。`cargo test --release` 全绿。

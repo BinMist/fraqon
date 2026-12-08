@@ -4390,6 +4390,30 @@ impl App {
                 }
                 return;
             }
+            I::PluginRun(index, command) => {
+                let Some(info) = prefs.plugins.get(index).cloned() else {
+                    return;
+                };
+                let Some(plugin) = self
+                    .all_plugins
+                    .iter()
+                    .find(|item| item.manifest.id == info.id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(spec) = plugin.manifest.commands.get(command).cloned() else {
+                    return;
+                };
+                let title = format!("{} · {}", plugin.manifest.name, spec.title);
+                tracing::info!("设置页执行插件命令：{title}");
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let result = crate::plugins::run(&plugin, &spec.id).map(|(out, _)| out);
+                    let _ = proxy.send_event(AppEvent::PluginDone { title, result });
+                });
+                return;
+            }
             I::PluginExpand(index) => {
                 prefs.expanded_plugin = if prefs.expanded_plugin == Some(index) {
                     None
