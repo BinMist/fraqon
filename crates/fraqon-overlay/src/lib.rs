@@ -18,6 +18,7 @@ pub mod export;
 pub mod pin;
 pub mod prefs;
 pub mod renderer;
+pub mod traymenu;
 
 pub use annotate::{AnnotateView, ToolbarButton};
 pub use export::{decorate, Decoration};

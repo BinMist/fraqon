@@ -1,74 +1,36 @@
-//! 菜单栏托盘：常驻图标 + 下拉菜单。
+//! 菜单栏托盘：常驻图标；点击后弹自己画的下拉面板（见 `menu.rs`）。
 //!
-//! 用 `tray-icon` + `muda` 而不是手写 `NSStatusItem`：这层没什么可自绘的，
-//! 系统原生控件反而更稳（深色模式、点击区域、VoiceOver 都不用自己管）。
-//! 菜单事件通过 `MenuEvent::set_event_handler` 直接投回 winit 事件循环，
-//! 不走轮询——轮询在空闲时会白烧主线程。
+//! 图标仍用 `tray-icon` 挂 `NSStatusItem`：位置、点击区域、模板反色这些
+//! 交给系统最稳。菜单本身不交给 `muda`——原生 NSMenu 的行高、分隔线、
+//! 快捷键对齐全改不了，和参考视觉差得远，所以只留图标、面板自绘。
 
-use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::AppEvent;
 
-/// 返回托盘图标和「预设区域」那条菜单：改了尺寸要回写标题，得留个句柄。
+/// 建托盘图标，并把「点图标」投回事件循环。面板内容在外面按需现拼。
 pub(crate) fn build(
     proxy: winit::event_loop::EventLoopProxy<AppEvent>,
-    preset: (u16, u16),
-) -> Result<(TrayIcon, MenuItem), String> {
-    let menu = Menu::new();
-    let capture = MenuItem::with_id("capture", "截图  F1", true, None);
-    let window = MenuItem::with_id("window", "截取光标下的窗口", true, None);
-    let (pw, ph) = preset;
-    let preset = MenuItem::with_id("preset", format!("预设区域 {pw} × {ph}"), true, None);
-    let last = MenuItem::with_id("last", "重复上次区域", true, None);
-    let long = MenuItem::with_id("long", "滚动长截图", true, None);
-    let multi = MenuItem::with_id("multi", "多窗口截图", true, None);
-    let reveal = MenuItem::with_id("reveal", "打开截图文件夹", true, None);
-    let prefs = MenuItem::with_id("prefs", "偏好设置…  ⌘,", true, None);
-    let quit = MenuItem::with_id("quit", "退出 Fraqon", true, None);
-    menu.append_items(&[
-        &capture,
-        &window,
-        &preset,
-        &last,
-        &long,
-        &multi,
-        &reveal,
-        &PredefinedMenuItem::separator(),
-        &prefs,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ])
-    .map_err(|e| e.to_string())?;
-
-    // 一次性挂上全局处理器：muda 的菜单事件在 AppKit 的 action 里产生，
-    // 这里只做投递，真正的处理在事件循环里。
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        let action = match event.id().0.as_str() {
-            "capture" => Some(AppEvent::Menu(crate::MenuAction::Capture)),
-            "window" => Some(AppEvent::Menu(crate::MenuAction::CaptureWindow)),
-            "preset" => Some(AppEvent::Menu(crate::MenuAction::CapturePreset)),
-            "last" => Some(AppEvent::Menu(crate::MenuAction::CaptureLast)),
-            "long" => Some(AppEvent::Menu(crate::MenuAction::CaptureLong)),
-            "multi" => Some(AppEvent::Menu(crate::MenuAction::CaptureMulti)),
-            "reveal" => Some(AppEvent::Menu(crate::MenuAction::Reveal)),
-            "prefs" => Some(AppEvent::Menu(crate::MenuAction::Preferences)),
-            "quit" => Some(AppEvent::Menu(crate::MenuAction::Quit)),
-            _ => None,
-        };
-        if let Some(action) = action {
-            let _ = proxy.send_event(action);
+) -> Result<TrayIcon, String> {
+    // 点图标就开面板。左键右键都算：系统菜单已经拆掉，右键没有别的含义。
+    tray_icon::TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
+        if let tray_icon::TrayIconEvent::Click {
+            rect,
+            button_state: tray_icon::MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let _ = proxy.send_event(AppEvent::TrayClick(rect));
         }
-    })));
+    }));
 
     let icon = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
         .with_tooltip("Fraqon · 按 F1 截图")
         // 模板图：由系统按菜单栏明暗自动反色，不用准备两套图。
         .with_icon_templated(glyph_icon()?)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok((icon, preset))
+    Ok(icon)
 }
 
 /// 菜单栏图标直接用品牌单色 logo（07 号变体，纯黑 + alpha 的模板图）。

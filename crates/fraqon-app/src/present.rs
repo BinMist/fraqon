@@ -114,10 +114,11 @@ impl Presenter {
             return;
         };
 
-        // BGRA8888（小端序内存里是 B,G,R,X）+ premultiplied first，
-        // 和 softbuffer 之前用的位图信息一致，颜色不会翻转。
+        // BGRA8888（小端序内存里是 B,G,R,A）+ premultiplied first。
+        // 这里必须带 alpha：截图本身是不透明的，但贴图和下拉面板有透明区域，
+        // 用 `NoneSkipFirst` 会让透明像素按黑底上屏，圆角外就是一块黑方块。
         let bitmap_info = CGBitmapInfo(
-            CGImageAlphaInfo::NoneSkipFirst.0
+            CGImageAlphaInfo::PremultipliedFirst.0
                 | CGImageComponentInfo::Integer.0
                 | CGImageByteOrderInfo::Order32Little.0
                 | CGImagePixelFormatInfo::Packed.0,

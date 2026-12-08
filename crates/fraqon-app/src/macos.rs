@@ -65,6 +65,8 @@ pub(crate) enum AppEvent {
     /// ⌥H：隐藏/显示全部贴图。
     TogglePins,
     Menu(MenuAction),
+    /// 点了菜单栏图标：带着图标矩形来，面板贴着它开。
+    TrayClick(tray_icon::Rect),
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
     Frame(Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), String>),
     /// 启动预热：后端已就绪且管线已跑过一次。
@@ -151,8 +153,8 @@ struct App {
     frame: Option<Frame>,
     proxy: EventLoopProxy<AppEvent>,
     tray: Option<TrayIcon>,
-    /// 托盘里「预设区域 x × y」那条，改了尺寸要同步标题。
-    tray_preset: Option<muda::MenuItem>,
+    /// 托盘下拉面板（自绘）。开着的时候点别处要收起来。
+    menu: Option<crate::menu::MenuWindow>,
     /// 多窗口模式已选中的窗口（窗口坐标、逻辑点）。
     multi: Vec<Rect<Logical>>,
     /// 热键/菜单触发到覆盖层首帧可交互的计时起点。
@@ -199,6 +201,7 @@ impl App {
             window: None,
             presenter: None,
             renderer: None,
+            menu: None,
             scene: OverlayScene {
                 marks: Vec::new(),
                 theme: Theme::DARK,
@@ -219,7 +222,6 @@ impl App {
             frame: None,
             proxy,
             tray: None,
-            tray_preset: None,
             multi: Vec::new(),
             trigger_at: None,
             pending: None,
@@ -333,12 +335,24 @@ impl App {
         }
 
         // 5. 托盘。
-        let (pw, ph) = fraqon_config::preset_dims(self.settings.preset_size);
-        let preset = (pw as u16, ph as u16);
-        match crate::tray::build(self.proxy.clone(), preset) {
-            Ok((tray, preset_item)) => {
+        // 自动化钩子：`FRAQON_AUTOMENU=<毫秒>` 直接弹一次下拉面板（托盘点不到时用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTOMENU")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::TrayClick(tray_icon::Rect {
+                    position: winit::dpi::PhysicalPosition::new(2960.0, 0.0),
+                    size: winit::dpi::PhysicalSize::new(40, 24),
+                }));
+            });
+        }
+
+        match crate::tray::build(self.proxy.clone()) {
+            Ok(tray) => {
                 self.tray = Some(tray);
-                self.tray_preset = Some(preset_item);
                 tracing::info!("托盘就绪");
             }
             Err(err) => tracing::error!("托盘创建失败：{err}"),
@@ -1494,6 +1508,11 @@ impl ApplicationHandler<AppEvent> for App {
         id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        // 下拉面板是独立小窗：自成一摊，不能落到覆盖层状态机上。
+        if self.menu.as_ref().is_some_and(|m| m.window.id() == id) {
+            self.menu_event(event_loop, event);
+            return;
+        }
         // 偏好窗口自己一套事件；先认领，别落到贴图/覆盖层上。
         if self.prefs.as_ref().is_some_and(|p| p.window.id() == id) {
             self.prefs_event(event_loop, event);
@@ -1646,6 +1665,7 @@ impl ApplicationHandler<AppEvent> for App {
                     self.schedule_capture(event_loop, CaptureMode::LastRegion);
                 }
             }
+            AppEvent::TrayClick(rect) => self.toggle_menu(event_loop, rect),
             AppEvent::Menu(MenuAction::CaptureLong) => {
                 self.schedule_capture(event_loop, CaptureMode::Long)
             }
@@ -1690,7 +1710,8 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.tray = None;
-        self.tray_preset = None;
+        self.menu = None;
+        
     }
 }
 
@@ -1803,6 +1824,86 @@ impl App {
     }
 
     /// 打开偏好设置。已经开着就提到前面，不重复建窗。
+    /// 点菜单栏图标：开着就收，没开就在它下面铺一张自绘面板。
+    fn toggle_menu(&mut self, event_loop: &ActiveEventLoop, anchor: tray_icon::Rect) {
+        if self.menu.is_some() {
+            self.close_menu();
+            return;
+        }
+        let (pw, ph) = fraqon_config::preset_dims(self.settings.preset_size);
+        let entries = fraqon_overlay::traymenu::entries((pw as u16, ph as u16));
+        let Some(mut menu) =
+            crate::menu::MenuWindow::new(event_loop, entries, self.theme())
+        else {
+            tracing::error!("下拉面板创建失败");
+            return;
+        };
+        // 无边框面板要收鼠标事件，App 得先「真激活」。Accessory 状态下的窗口
+        // 永远成不了 key window，鼠标移动和点击都不会送到这里。
+        crate::prefs::set_activation_policy(true);
+        menu.place(anchor);
+        menu.render();
+        menu.show();
+        tracing::info!("下拉面板已展开：anchor={anchor:?}");
+        self.menu = Some(menu);
+        
+    }
+
+    fn close_menu(&mut self) {
+        if self.menu.take().is_some() {
+            tracing::debug!("下拉面板收起");
+            
+            // 设置窗还开着就保持 Regular，否则退回 Accessory（不留 Dock 图标）。
+            if self.prefs.is_none() {
+                crate::prefs::set_activation_policy(false);
+            }
+        }
+    }
+
+    /// 面板里的悬停、点击、Esc。点中一条就收起面板再执行动作。
+    fn menu_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        match event {
+            WindowEvent::RedrawRequested => menu.render(),
+            WindowEvent::CursorMoved { position, .. } => {
+                menu.cursor = position;
+                let hover = menu.row_at(position);
+                if hover != menu.hover {
+                    menu.hover = hover;
+                    menu.render();
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let id = menu.hit(menu.cursor);
+                if let Some(id) = id
+                    && let Some(action) = action_for(id)
+                {
+                    self.close_menu();
+                    self.user_event(event_loop, AppEvent::Menu(action));
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Key::Named(NamedKey::Escape) = event.logical_key {
+                    self.close_menu();
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                if focused {
+                    menu.focused = true;
+                } else if menu.focused {
+                    self.close_menu();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn open_prefs(&mut self, event_loop: &ActiveEventLoop) {
         self.open_prefs_tab(event_loop, PrefsTab::General);
     }
@@ -2016,9 +2117,6 @@ impl App {
             I::PresetSize(index) => {
                 if let Some((w, h)) = fraqon_config::PRESET_SIZES.get(index) {
                     self.settings.preset_size = index as u8;
-                    if let Some(item) = self.tray_preset.as_ref() {
-                        item.set_text(format!("预设区域 {w} × {h}"));
-                    }
                     tracing::info!("预设区域改为 {w} × {h}");
                 }
             }
@@ -2120,6 +2218,22 @@ impl App {
 }
 
 /// 热键预设 → 平台热键。
+/// 菜单项 id → 动作。id 字符串和 `traymenu::entries` 里的一一对应。
+fn action_for(id: &str) -> Option<MenuAction> {
+    Some(match id {
+        "capture" => MenuAction::Capture,
+        "window" => MenuAction::CaptureWindow,
+        "preset" => MenuAction::CapturePreset,
+        "last" => MenuAction::CaptureLast,
+        "long" => MenuAction::CaptureLong,
+        "multi" => MenuAction::CaptureMulti,
+        "reveal" => MenuAction::Reveal,
+        "prefs" => MenuAction::Preferences,
+        "quit" => MenuAction::Quit,
+        _ => return None,
+    })
+}
+
 fn hotkey_for(preset: HotkeyPreset) -> Hotkey {
     let key = match preset {
         HotkeyPreset::F1 => PlatformKey::Function(1),

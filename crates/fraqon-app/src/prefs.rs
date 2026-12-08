@@ -228,7 +228,7 @@ fn focus(window: &Window) {
 }
 
 /// 在 Regular / Accessory 之间切换激活策略。
-fn set_activation_policy(regular: bool) {
+pub(crate) fn set_activation_policy(regular: bool) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 
