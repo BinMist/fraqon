@@ -74,6 +74,9 @@ fn main() {
                 theme,
                 scale,
                 query,
+                title: None,
+                clear: true,
+                empty: None,
             },
         );
         save(
