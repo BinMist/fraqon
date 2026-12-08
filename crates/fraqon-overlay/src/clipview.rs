@@ -324,21 +324,29 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
                 canvas.restore();
             }
         } else if scene.icons {
-            // 文字行：一个 T 就够了，别再加底色方块。
-            let (glyph, size) = match row.kind {
-                Kind::Image => ("图", 12.0),
-                Kind::Link => ("链", 12.0),
-                Kind::Text => ("T", 14.0),
-            };
-            let tw = ui_font(size, false).measure_str(glyph, None).0;
-            text_at(
-                canvas,
-                glyph,
-                box_.left() + (box_.width() - tw) / 2.0,
-                box_.top() + box_.height() / 2.0 + size * 0.36,
-                size,
-                scene.theme.text_secondary,
-            );
+            // 文字行：一个 T 就够了，别再加底色方块；链接行画链环图标。
+            if row.kind == Kind::Link {
+                draw_link_icon(
+                    canvas,
+                    box_.left() + box_.width() / 2.0,
+                    box_.top() + box_.height() / 2.0,
+                    scene.theme.text_secondary,
+                );
+            } else {
+                let (glyph, size) = match row.kind {
+                    Kind::Image => ("图", 12.0),
+                    _ => ("T", 14.0),
+                };
+                let tw = ui_font(size, false).measure_str(glyph, None).0;
+                text_at(
+                    canvas,
+                    glyph,
+                    box_.left() + (box_.width() - tw) / 2.0,
+                    box_.top() + box_.height() / 2.0 + size * 0.36,
+                    size,
+                    scene.theme.text_secondary,
+                );
+            }
         }
 
         let ww = ui_font(11.5, false).measure_str(&row.when, None).0;
@@ -437,6 +445,26 @@ fn fill(canvas: &Canvas, rect: Rect, color: Color) {
     paint.set_anti_alias(true);
     paint.set_color(skia_color(color));
     canvas.draw_rect(rect, &paint);
+}
+
+/// 链接类型的小图标：两节链环斜着扣在一起，和正文同一灰度。
+fn draw_link_icon(canvas: &Canvas, cx: f32, cy: f32, color: Color) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_style(skia_safe::PaintStyle::Stroke);
+    paint.set_stroke_width(1.4);
+    paint.set_color(skia_color(color));
+    canvas.save();
+    canvas.translate((cx, cy));
+    canvas.rotate(-45.0, None);
+    // 左右两节胶囊，中心重叠一格，看起来就是一个链环套一个链环。
+    for dx in [-3.6f32, 3.6f32] {
+        canvas.draw_rrect(
+            rrect(Rect::from_xywh(dx - 4.2, -3.2, 8.4, 6.4), 3.2),
+            &paint,
+        );
+    }
+    canvas.restore();
 }
 
 fn fill_round(canvas: &Canvas, rect: Rect, radius: f32, color: Color) {
