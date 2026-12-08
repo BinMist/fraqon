@@ -510,6 +510,18 @@ impl App {
             });
         }
 
+        // 自动化钩子：`FRAQON_AUTONOTE=<毫秒>` 直接开一次便签编辑窗（写便签链路自检用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTONOTE")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::NewNote);
+            });
+        }
+
         // 自动化钩子：`FRAQON_AUTOMENU=<毫秒>` 直接弹一次下拉面板（托盘点不到时用）。
         if let Some(ms) = std::env::var("FRAQON_AUTOMENU")
             .ok()

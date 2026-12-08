@@ -85,9 +85,13 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
             empty: (lw / 2.0, ROPE_TOP + SAG + 24.0),
         };
     }
-    // 卡片聚在中间，间距固定；张数多就把卡片压窄一点，但不下探到 96 以下。
-    let gap = 44.0;
+    // 卡片聚在中间，间距默认 44；张数多到快出屏时先收间距，再考虑收窄卡片。
     let usable = (lw - MARGIN * 2.0).max(1.0);
+    let gap = if count > 1 {
+        ((usable - 84.0 * count as f32) / (count as f32 - 1.0)).clamp(26.0, 44.0)
+    } else {
+        44.0
+    };
     let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32)
         .clamp(84.0, card_w.max(84.0));
     let total = cw * count as f32 + gap * (count as f32 - 1.0);
@@ -324,10 +328,10 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             }
 
             // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
-            let clip_w = 12.0;
-            let clip_h = 34.0;
-            // 照片离绳只有 10px，夹子 34 高、从相框上方 18px 起，正好把绳穿在中间。
-            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 18.0, clip_w, clip_h);
+            let clip_w = 9.0;
+            let clip_h = 26.0;
+            // 照片离绳 10px，夹子 26 高、从相框上方 14px 起，绳还是从中间穿过去。
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 14.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
@@ -335,12 +339,12 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             } else {
                 Color::from_argb(235, 124, 126, 134)
             });
-            canvas.draw_rrect(RRect::new_rect_xy(clip, 4.0, 4.0), &clip_paint);
+            canvas.draw_rrect(RRect::new_rect_xy(clip, 3.0, 3.0), &clip_paint);
             let mut shine = Paint::default();
             shine.set_anti_alias(true);
             shine.set_color(Color::from_argb(120, 255, 255, 255));
             canvas.draw_rect(
-                Rect::from_xywh(clip.left() + 3.0, clip.top() + 3.0, 2.0, clip.height() - 10.0),
+                Rect::from_xywh(clip.left() + 2.5, clip.top() + 3.0, 1.6, clip.height() - 9.0),
                 &shine,
             );
         } else if item.add {
@@ -395,9 +399,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 );
             }
             // 夹子同款，只是不压相框。
-            let clip_w = 12.0;
-            let clip_h = 34.0;
-            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 18.0, clip_w, clip_h);
+            let clip_w = 9.0;
+            let clip_h = 26.0;
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 14.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
@@ -405,7 +409,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             } else {
                 Color::from_argb(235, 124, 126, 134)
             });
-            canvas.draw_rrect(RRect::new_rect_xy(clip, 4.0, 4.0), &clip_paint);
+            canvas.draw_rrect(RRect::new_rect_xy(clip, 3.0, 3.0), &clip_paint);
 
             // 正文：按卡宽折行，行数按卡高截断；最后一行放不下的字用省略号收尾。
             let body = ui_font(10.5, false);
