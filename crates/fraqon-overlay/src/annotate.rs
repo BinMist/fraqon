@@ -537,6 +537,39 @@ fn draw_highlighter_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: C
     fill(canvas, &mut path, color);
 }
 
+/// 马赛克图标：用户给的「圆角框 + 五个色块」网格（3×3 里空一格，暗示打码）。
+/// 外框按描边画，色块按填充画，坐标都是从原 SVG 的 1025 视框归一而来。
+fn draw_mosaic_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
+    let left = cx - size / 2.0;
+    let top = cy - size / 2.0;
+    let at = |x: f32, y: f32, w: f32, h: f32| {
+        Rect::from_xywh(left + x * size, top + y * size, w * size, h * size)
+    };
+
+    let mut frame = Paint::default();
+    frame.set_anti_alias(true);
+    frame.set_color(skia_color(color));
+    frame.set_style(PaintStyle::Stroke);
+    frame.set_stroke_width(1.6);
+    canvas.draw_round_rect(
+        at(0.100, 0.100, 0.800, 0.800),
+        0.08 * size,
+        0.08 * size,
+        &frame,
+    );
+
+    let mut block = Paint::default();
+    block.set_anti_alias(true);
+    block.set_color(skia_color(color));
+    block.set_style(PaintStyle::Fill);
+    // 3×3 网格：左中右 × 上中下，取其中五格。
+    for (gx, gy) in [(0, 0), (1, 1), (2, 0), (0, 2), (2, 2)] {
+        let x = 0.194 + gx as f32 * 0.212;
+        let y = 0.179 + gy as f32 * 0.208;
+        canvas.draw_round_rect(at(x, y, 0.199, 0.199), 0.03 * size, 0.03 * size, &block);
+    }
+}
+
 fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
     let cx = rect.center_x();
     let cy = rect.center_y();
@@ -580,15 +613,7 @@ fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Col
             canvas.draw_path(&nib.detach(), &fill);
         }
         ToolbarButton::Highlight => draw_highlighter_glyph(canvas, cx, cy, 20.0, fg),
-        ToolbarButton::Mosaic => {
-            // 2×2 小方块，留缝，一眼看出是「打码」。
-            let mut fill = paint.clone();
-            fill.set_style(PaintStyle::Fill);
-            for (dx, dy) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
-                let r = Rect::from_xywh(cx + dx, cy + dy, 6.0, 6.0);
-                canvas.draw_rect(r, &fill);
-            }
-        }
+        ToolbarButton::Mosaic => draw_mosaic_glyph(canvas, cx, cy, 19.0, fg),
         ToolbarButton::Arrow => {
             let mut path = PathBuilder::new();
             path.move_to((cx - 8.0, cy + 7.0));
