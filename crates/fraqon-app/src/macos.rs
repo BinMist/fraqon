@@ -348,7 +348,7 @@ impl App {
         );
         window.set_cursor(CursorIcon::Crosshair);
         cover_screen(&window, size, scale);
-        activate_overlay(&window);
+        activate_app();
 
         let presenter = Presenter::new(&window, size.width, size.height, self.scale);
         if presenter.is_none() {
@@ -457,8 +457,13 @@ impl App {
                     renderer.set_backdrop(self.scene.backdrop.as_ref());
                 }
                 self.frame = Some(frame);
+                // 先把这一帧画进图层再上屏：`set_visible(true)` 与首次 `present`
+                // 之间隔着一个显示周期，窗口自带的黑底会闪一下。图层已经位图化
+                // 之后才 order front，AppKit 第一次合成拿到的就是画面。
+                self.paint();
                 if let Some(window) = self.window.as_ref() {
                     window.set_visible(true);
+                    focus_overlay(window);
                     tracing::info!("窗口上屏 visible={:?}", window.is_visible());
                 }
                 if self.settings.sound {
@@ -492,7 +497,13 @@ impl App {
         tracing::trace!("光栅+呈现 {} µs", started.elapsed().as_micros());
 
         // 首帧可交互 = 蒙版已经上屏、用户能开始拉框，不等抓帧。
-        if !self.interactive_logged {
+        // 窗口还藏着（等抓帧）时不算，否则这条日志会比实际上屏早一百多毫秒。
+        let visible = self
+            .window
+            .as_ref()
+            .map(|w| w.is_visible().is_some_and(|v| v))
+            .unwrap_or(false);
+        if visible && !self.interactive_logged {
             self.interactive_logged = true;
             if let Some(started) = self.trigger_at {
                 tracing::info!("覆盖层可交互（触发 → 首帧 {:?}）", started.elapsed());
@@ -1823,14 +1834,29 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64) {
     }
 }
 
-/// 把覆盖层变成 key window 并激活本应用。
+/// 只激活本应用，不动窗口可见性。
+///
+/// 建窗时若顺手 `makeKeyAndOrderFront`，窗口会在画面到位之前就上屏，
+/// 露出窗口自带的黑底——用户看到的就是「每次截图黑屏闪一下」。
+fn activate_app() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.activate();
+}
+
+/// 把已经上屏的覆盖层变成 key window。
 ///
 /// 不做这一步的后果很具体：不开输入法时键盘事件还能收到，但一旦
 /// `set_ime_allowed(true)`，字符会进输入上下文，而上下文没有焦点客户端，直接
 /// 被丢掉——表现就是「文字工具点了没反应」。
-fn activate_overlay(window: &Window) {
+fn focus_overlay(window: &Window) {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSView};
+    use objc2_app_kit::NSView;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Ok(handle) = window.window_handle() else {
@@ -1848,8 +1874,6 @@ fn activate_overlay(window: &Window) {
         if let Some(ns_window) = view.window() {
             ns_window.makeKeyAndOrderFront(None);
         }
-        let app = NSApplication::sharedApplication(mtm);
-        app.activate();
     }
 }
 

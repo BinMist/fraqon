@@ -834,3 +834,18 @@ enum Step {
 - 布局测试 `rows_never_collide_with_the_footer` 继续守「卡片不得压到底部说明」。
 
 **影响面**：`fraqon-app/src/prefs.rs` 建窗用 `WINDOW_H`，无需另改；侧栏页签位置不变，其余页签只是底部留白变多。
+
+## 23. 覆盖层不再闪黑：建窗时不 order front（✅ 2026-12-08）
+
+**症状**：每次 F1 截图，屏幕先整片黑一下（实测约 300–1000 ms 里有两三帧纯黑，`(1,4,7)`），再出蒙版。
+
+**根因**：建窗时调了 `activate_overlay()`，里面顺手 `makeKeyAndOrderFront`，窗口在 `set_visible(true)` 之前就上了屏；此时图层还是空的，露出窗口自带的黑底。抓帧要 100–300 ms，这段空白就直接被看见。
+
+**修法**：
+1. `activate_overlay()` 拆成 `activate_app()`（只 `NSApplication::activate`，不动可见性）与 `focus_overlay()`（`makeKeyAndOrderFront`，只在上屏后调用）。
+2. `handle_frame` 里顺序改成：`paint()`（先把整帧画进图层）→ `set_visible(true)` → `focus_overlay()`。图层有内容才 order front。
+3. `paint()` 里的「覆盖层可交互」日志加可见性判断，否则它比真正上屏早 100~200 ms，指标会虚高。
+
+**验证**：20 ms 一次的亮度采样，触发前后从 242.8 直接落到 163.9（蒙版），中间没有黑帧；拉框进标注态、工具条、Esc 退出均正常。代价是「触发 → 上屏」从 42 ms 变成约 230 ms（含等抓帧），属于把闪黑换成晚一点的正常代价。
+
+**顺手记**：曾试过 `with_transparent(true)` 让窗口清底，无效（黑帧来自提前上屏，不是窗口底色），已回退。
