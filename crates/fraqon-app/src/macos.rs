@@ -43,7 +43,6 @@ pub(crate) enum MenuAction {
     Capture,
     /// 直接截光标下面的那块窗口，不用框选。
     /// 以光标为中心截一块 400 × 300。
-    CapturePreset,
     /// 复用上一次确认的选区。
     CaptureLast,
     /// 滚动长截图：先框一条，之后自动滚着抓、拼成一张长图。
@@ -3325,9 +3324,6 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Capture) => {
                 self.schedule_capture(event_loop, CaptureMode::Area)
             }
-            AppEvent::Menu(MenuAction::CapturePreset) => {
-                self.schedule_capture(event_loop, CaptureMode::Preset)
-            }
             AppEvent::Menu(MenuAction::CaptureLast) => {
                 if self.settings.last_region.is_none() {
                     tracing::info!("还没有上次区域，这次退回手动框选");
@@ -3897,7 +3893,6 @@ impl App {
             });
         };
         push("截图", PaletteRun::Builtin(M::Capture), "Fraqon");
-        push("预设区域", PaletteRun::Builtin(M::CapturePreset), "Fraqon");
         push(
             "重复上次区域",
             PaletteRun::Builtin(M::CaptureLast),
@@ -4666,9 +4661,7 @@ impl App {
             self.close_menu();
             return;
         }
-        let (pw, ph) = fraqon_config::preset_dims(self.settings.preset_size);
-        let entries =
-            fraqon_overlay::traymenu::entries((pw as u16, ph as u16), &self.settings.hotkeys);
+        let entries = fraqon_overlay::traymenu::entries(&self.settings.hotkeys);
         let Some(mut menu) = crate::menu::MenuWindow::new(
             event_loop,
             entries,
@@ -5657,7 +5650,6 @@ fn stamp() -> String {
 fn action_for(id: &str) -> Option<MenuAction> {
     Some(match id {
         "capture" => MenuAction::Capture,
-        "preset" => MenuAction::CapturePreset,
         "last" => MenuAction::CaptureLast,
         "long" => MenuAction::CaptureLong,
         "multi" => MenuAction::CaptureMulti,

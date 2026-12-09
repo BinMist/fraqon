@@ -52,10 +52,9 @@ pub struct Entry {
 }
 
 /// 当前菜单内容。预设尺寸随偏好变化，所以每次打开都重新拼一遍。
-pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> {
+pub fn entries(keys: &fraqon_config::Hotkeys) -> Vec<Entry> {
     use fraqon_config::HotkeySlot;
     use fraqon_i18n::{t, Key};
-    let (pw, ph) = preset;
     let hint = |slot: HotkeySlot| Some(keys_slot(keys, slot));
     vec![
         Entry {
@@ -69,12 +68,6 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
             hint: hint(HotkeySlot::Area),
             id: "capture",
             section: true,
-        },
-        Entry {
-            label: format!("{} {pw} × {ph}", t(Key::TrayPreset)),
-            hint: hint(HotkeySlot::Preset),
-            id: "preset",
-            section: false,
         },
         Entry {
             label: t(Key::TrayRepeat).into(),
