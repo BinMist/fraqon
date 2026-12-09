@@ -1648,3 +1648,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - `export.rs` 的阴影改为非对称留白：左右 `1.35×blur+2`、顶部 `1.0×blur+2`、底部额外加 `0.22×blur` 的偏移。起始 alpha 从 90 压到 52，再叠一层 alpha 22、更散的高斯，近处收得住、远处不硬。
 - Fraqon 本机阴影从 30 pt 调到 18 pt，对齐 iShot 设置页的常用档位；成品不再出现一圈明显灰色遮罩。
 - 贴图滚轮缩放原来锚定左上角，放大时整张图往右下跑。`fraqon_pin::zoom_anchor` 改为按光标在窗口内的相对位置换算新原点，放大缩小都保持光标压着的像素不动，和 iShot 一致。
+
+## §90 屏幕录制 TCC 登记闭环（0.1.7）
+
+- 现场确认托盘菜单派发没有整体失效：同面板的「打开截图文件夹」能正常拉起 Finder；「截图」只弹权限引导，是 `kTCCServiceScreenCapture` 被拒，不是按钮没响应。
+- `tccutil reset ScreenCapture app.fraqon.dev` 后 TCC 日志出现 `responsiblePath: /Applications/Fraqon.app`、`Notifying for access`，但设置列表长期没有 Fraqon。根因是手动启动路径不确定，加上 macOS 26 首次登记没有落到稳定的 `/Applications` 条目。
+- 修复：抓帧被拒时先激活 App、重新调用 `request_permission`，再显示引导；引导改成三步——没有 Fraqon 就点 + 添加 `/Applications/Fraqon.app`，已有就打开右侧开关，退出重开后回来复查。
+- 真机闭环：在「屏幕与系统音频录制」手动添加 `/Applications/Fraqon.app` 并打开开关，macOS 26 再弹「绕过窗口选择器直接访问屏幕和音频」，点「允许」后启动 `--capture`：日志 `帧到达（238.5 ms）· 3024×1964`、`选区确认 343×234，进入标注态`，抓帧成功。
+- 关于页构建行从硬编码 ad-hoc 改为实际 Apple Development 签名；`cargo test --release` 179 通过。

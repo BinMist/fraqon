@@ -1256,7 +1256,7 @@ fn apply_about(layout: &mut Layout, about: &AboutInfo) {
                 "Fraqon {} · arm64 · macOS 14+",
                 about.version
             )),
-            PrefsItem::AboutBuild => Some(format!("{} · ad-hoc 签名", about.bundle_id)),
+            PrefsItem::AboutBuild => Some(format!("{} · Apple Development 签名", about.bundle_id)),
             PrefsItem::AboutFeed => Some(about.feed.clone()),
             PrefsItem::AboutPlugins => Some(format!(
                 "共 {} 个 · 启用 {} 个",
