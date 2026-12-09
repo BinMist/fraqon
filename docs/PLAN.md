@@ -1607,3 +1607,13 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - `scripts/publish-gitee-release.sh` 用 Gitee OpenAPI 建发行版并上传附件，凭据直接取本机 git credential，不落盘 token。
 - 旧配置里的 `https://fraqon.app/*` 在 `Settings::sanitized` 中迁到 Gitee 地址；真机验证旧设置启动后日志拉取 `gitee.com/binsail/fraqon/raw/main/updates.json`，提示「已是最新版本 0.1.1」。
 - 已发布 `v0.1.0` 与补丁 `v0.1.1`；0.1.1 修的就是旧配置地址迁移。线上附件 SHA 与清单一致。
+
+## §85 Mac mini 全新安装验收（0.1.3）
+
+- 远端 `BinSail@192.168.3.9`，macOS 26.5 / arm64，机器上原本没有 Fraqon。
+- 从 Gitee 下载 0.1.2：SHA 与清单一致，包内版本 0.1.2，`codesign` 为 ad-hoc、无 TeamIdentifier，`spctl` 拒绝，隔离属性写入后能复现首次打开拦截。
+- **发现阻断缺陷**：全新机器没有 `~/Library/Logs/Fraqon`，自动更新脚本首行 `exec >> update.log` 直接失败，后续等待和替换全不执行。修复为写脚本前 `create_dir_all` 日志目录，进入 0.1.3。
+- 修复后实测：0.1.3 在 `/Applications` 运行，删掉日志目录，喂本地 `0.2.0` 测试清单，应用退出后脚本成功替换，`update.log` 出现 `updated to 0.2.0`，`Info.plist` 读回 0.2.0-test。
+- 从 Gitee 下载 0.1.3 并装到 `/Applications`：SHA `9ba4b756…`、包内 0.1.3；启动后日志拉取线上清单，提示「已是最新版本 0.1.3」，托盘与 21 个全局热键均就绪。
+- 屏幕录制 TCC 未授权，SSH 侧无法代替人工点授权，因此截图链路留待屏幕共享里手工授权后复验。
+- 注意：0.1.2 的自动更新本身受上述缺陷影响，0.1.2 用户需要手动下载 0.1.3 一次；0.1.3 起更新链才可靠。
