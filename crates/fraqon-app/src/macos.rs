@@ -2118,7 +2118,7 @@ impl App {
             return;
         };
         if on {
-            let _ = tray.set_title(Some("●"));
+            let _ = tray.set_title(Some("● REC"));
             let _ = tray.set_tooltip(Some("Fraqon · 正在录屏，点此停止"));
         } else {
             let _ = tray.set_title(None::<&str>);
