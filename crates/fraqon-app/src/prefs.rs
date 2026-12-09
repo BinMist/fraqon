@@ -358,6 +358,26 @@ pub(crate) fn choose_directory(start: Option<&std::path::Path>) -> Option<String
         .map(|path| path.to_string())
 }
 
+/// 另存为面板：给定建议文件名和初始目录，返回用户选的完整路径。
+pub(crate) fn choose_save_file(start_dir: Option<&std::path::Path>, name: &str) -> Option<String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSModalResponseOK, NSSavePanel};
+    use objc2_foundation::{NSString, NSURL};
+
+    let mtm = MainThreadMarker::new()?;
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setCanCreateDirectories(true);
+    panel.setNameFieldStringValue(&NSString::from_str(name));
+    if let Some(dir) = start_dir {
+        let path = dir.to_string_lossy().to_string();
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&path))));
+    }
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    panel.URL().and_then(|url| url.path()).map(|p| p.to_string())
+}
+
 /// 写/删 LaunchAgent，实现「登录时自动启动」。
 ///
 /// 选 LaunchAgent 而不是 `SMAppService`：不需要额外签名或权利，V1 是 ad-hoc

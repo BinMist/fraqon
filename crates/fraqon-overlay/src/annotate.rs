@@ -26,6 +26,7 @@ pub enum ToolbarButton {
     Undo,
     Redo,
     Drag,
+    SaveAs,
     Pin,
     Done,
     Cancel,
@@ -63,6 +64,7 @@ impl ToolbarButton {
             ToolbarButton::Undo => "撤销",
             ToolbarButton::Redo => "重做",
             ToolbarButton::Drag => "拖出到其他应用",
+            ToolbarButton::SaveAs => "另存为",
             ToolbarButton::Pin => "贴图",
             ToolbarButton::Done => "完成",
             ToolbarButton::Cancel => "取消",
@@ -92,6 +94,7 @@ impl ToolbarButton {
             ToolbarButton::Undo => Some("Cmd Z".to_owned()),
             ToolbarButton::Redo => Some("Shift Cmd Z".to_owned()),
             ToolbarButton::Drag => None,
+            ToolbarButton::SaveAs => None,
             ToolbarButton::Pin => Some("P".to_owned()),
             ToolbarButton::Done => Some("Enter".to_owned()),
             ToolbarButton::Cancel => Some("Esc".to_owned()),
@@ -143,7 +146,7 @@ const TOOLTIP_KEY_GAP: f32 = 8.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
 
-fn buttons() -> [ToolbarButton; 14] {
+fn buttons() -> [ToolbarButton; 15] {
     [
         ToolbarButton::Select,
         ToolbarButton::Rect,
@@ -156,6 +159,7 @@ fn buttons() -> [ToolbarButton; 14] {
         ToolbarButton::Undo,
         ToolbarButton::Redo,
         ToolbarButton::Drag,
+        ToolbarButton::SaveAs,
         ToolbarButton::Pin,
         ToolbarButton::Done,
         ToolbarButton::Cancel,
@@ -164,9 +168,11 @@ fn buttons() -> [ToolbarButton; 14] {
 
 fn button_width(button: ToolbarButton) -> f32 {
     match button {
-        ToolbarButton::Drag | ToolbarButton::Pin | ToolbarButton::Done | ToolbarButton::Cancel => {
-            52.0
-        }
+        ToolbarButton::Drag
+        | ToolbarButton::Pin
+        | ToolbarButton::SaveAs
+        | ToolbarButton::Done
+        | ToolbarButton::Cancel => 52.0,
         _ => BTN,
     }
 }
@@ -722,6 +728,12 @@ pub(crate) fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Re
         }
         ToolbarButton::Undo => draw_return_glyph(canvas, cx, cy, 17.0, fg, false),
         ToolbarButton::Redo => draw_return_glyph(canvas, cx, cy, 17.0, fg, true),
+        ToolbarButton::SaveAs => {
+            paint.set_style(PaintStyle::Fill);
+            let font = ui_font(12.5, false);
+            let (w, _) = font.measure_str("另存", None);
+            canvas.draw_str("另存", (cx - w / 2.0, cy + 4.5), &font, &paint);
+        }
         ToolbarButton::Done | ToolbarButton::Cancel => {
             paint.set_style(PaintStyle::Fill);
             let font = ui_font(12.5, false);
@@ -1024,37 +1036,62 @@ fn draw_text(
 ) {
     let font = ui_font(size, false);
     let pad = size * 0.25;
+    let line_h = size * 1.3;
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_style(PaintStyle::Fill);
 
-    let shown = match preedit {
-        Some(pre) => format!("{text}{pre}"),
-        None => text.to_string(),
-    };
-    // 文字基线：draw_str 的 y 是基线，光标和下划线都以它为基准。
-    let (_, ascent, _) = text_metrics(&shown, size);
-    let baseline = origin.1 - ascent + pad * 0.5;
-    let bounds = text_bounds(&shown, size, origin);
+    // 已提交的正文按 \n 拆行，预编辑串挂在最后一行末尾。
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    let pre = preedit.unwrap_or("");
+    if !pre.is_empty() {
+        if let Some(last) = lines.last_mut() {
+            last.push_str(pre);
+        }
+    }
+
+    let (_, ascent, _) = text_metrics("国Ay", size);
+    let box_w = lines
+        .iter()
+        .map(|line| text_metrics(line, size).0)
+        .fold(size * 0.4, f32::max);
+    let box_h = line_h * lines.len() as f32;
+    let top = origin.1 - ascent + pad * 0.5 - line_h * 0.15;
+    let bounds = Rect::from_xywh(origin.0, top, box_w + pad, box_h + pad * 0.5);
     paint.set_color(skia_color(Color::rgba(0, 0, 0, 120)));
     canvas.draw_round_rect(bounds, 3.0, 3.0, &paint);
 
     paint.set_color(skia_color(Color::rgb(255, 255, 255)));
-    if !shown.is_empty() {
-        canvas.draw_str(&shown, (origin.0, baseline), &font, &paint);
+    let baseline0 = origin.1 - ascent + pad * 0.5;
+    for (index, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        canvas.draw_str(
+            line,
+            (origin.0, baseline0 + line_h * index as f32),
+            &font,
+            &paint,
+        );
     }
 
+    let last = lines.len().saturating_sub(1);
+    let last_line = lines.last().map(String::as_str).unwrap_or("");
+    let last_baseline = baseline0 + line_h * last as f32;
+
     // 预编辑串下面画一条下划线，提示「还没上屏」。
-    if let Some(pre) = preedit
-        && !pre.is_empty()
-    {
-        let (committed_w, _, _) = text_metrics(text, size);
-        let (full_w, _, _) = text_metrics(&shown, size);
+    if !pre.is_empty() {
+        let committed = text.split('\n').last().unwrap_or("");
+        let (committed_w, _, _) = text_metrics(committed, size);
+        let (full_w, _, _) = text_metrics(last_line, size);
         let mut underline = Paint::default();
         underline.set_anti_alias(true);
         underline.set_color(skia_color(Color::rgb(255, 255, 255)));
         underline.set_stroke_width(1.2);
-        let y = baseline + size * 0.12;
+        let y = last_baseline + size * 0.12;
         canvas.draw_line(
             (origin.0 + committed_w, y),
             (origin.0 + full_w, y),
@@ -1065,15 +1102,15 @@ fn draw_text(
     if !caret {
         return;
     }
-    // 光标：停在末尾。空串时也画，告诉用户「可以打字了」。
-    let (shown_w, _, _) = text_metrics(&shown, size);
+    // 光标停在最后一行的末尾；空串时也画，告诉用户「可以打字了」。
+    let (shown_w, _, _) = text_metrics(last_line, size);
     let mut caret = Paint::default();
     caret.set_anti_alias(true);
     caret.set_color(skia_color(Color::rgb(255, 255, 255)));
     caret.set_stroke_width(1.5);
     canvas.draw_line(
-        (origin.0 + shown_w + 1.0, baseline - size * 0.85),
-        (origin.0 + shown_w + 1.0, baseline + size * 0.15),
+        (origin.0 + shown_w + 1.0, last_baseline - size * 0.85),
+        (origin.0 + shown_w + 1.0, last_baseline + size * 0.15),
         &caret,
     );
 }
@@ -1084,9 +1121,11 @@ fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
     } else {
         Some(draft.preedit.as_str())
     };
+    // 输入过程中就按选区宽度软折行，不等到提交才跳成多行。
+    let shown = fraqon_core::annotate::wrap_text(&draft.text, draft.size, draft.limit);
     draw_text(
         canvas,
-        &draft.text,
+        &shown,
         draft.size,
         (draft.origin.x as f32, draft.origin.y as f32),
         preedit,

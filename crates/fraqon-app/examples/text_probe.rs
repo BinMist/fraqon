@@ -38,6 +38,7 @@ fn main() {
             preedit: "shur".into(),
             size: 18.0,
             edit: None,
+            limit: 600.0,
         }),
         tool: Tool::Text,
         can_undo: true,

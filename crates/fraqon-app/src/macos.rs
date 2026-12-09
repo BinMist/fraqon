@@ -1251,6 +1251,9 @@ impl App {
         }
         self.finish_typing();
         let local = Point::new(p.x - sel.left(), p.y - sel.top());
+        // 文字只铺到选区右边，超出自动折行。
+        self.annotator
+            .set_text_limit((sel.size.width - local.x - 6.0).max(14.0));
         // 文字工具点到已有文字上：改成重编辑，而不是又叠一条新的。
         if self.annotator.tool() == fraqon_core::annotate::Tool::Text {
             let hit = fraqon_overlay::annotate::text_hit(
@@ -1296,6 +1299,10 @@ impl App {
             }
             B::Drag => {
                 self.start_drag();
+                return;
+            }
+            B::SaveAs => {
+                self.save_as();
                 return;
             }
             // 工具类按钮已经在上面统一处理了。
@@ -1379,7 +1386,12 @@ impl App {
                 }
             }
             Key::Named(NamedKey::Enter) => {
-                if self.annotator.is_typing() {
+                if self.annotator.is_typing() && self.modifiers.shift_key() {
+                    // Shift+Enter 手动换行，普通 Enter 收尾。
+                    self.annotator.insert_text("\n");
+                    self.sync_annotate_view();
+                    self.redraw();
+                } else if self.annotator.is_typing() {
                     self.finish_typing();
                     self.sync_annotate_view();
                     self.redraw();
@@ -2772,6 +2784,41 @@ impl App {
     }
 
     /// 「拖出」：起一次 AppKit 拖拽会话，直接把成品丢进别的 App。
+    /// 另存为：先按当前格式编码，再弹系统保存面板，写到用户选的位置。
+    /// 走完这一步不自动复制、也不按偏好落盘。
+    fn save_as(&mut self) {
+        let Some(rect) = self.selection_logical else {
+            return;
+        };
+        self.finish_typing();
+        let Some(frame) = self.composed_frame(rect) else {
+            tracing::warn!("没有可用帧，另存取消");
+            return;
+        };
+        let bytes = match crate::output::encode(&frame, self.settings.format, self.settings.quality) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::error!("另存编码失败：{err}");
+                return;
+            }
+        };
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let name = format!("fraqon-{stamp}.{}", self.settings.format.extension());
+        let dir = self.settings.target_dir();
+        let Some(path) = crate::prefs::choose_save_file(Some(&dir), &name) else {
+            tracing::debug!("用户取消了另存");
+            return;
+        };
+        match std::fs::write(&path, &bytes) {
+            Ok(()) => tracing::info!("另存到 {path}"),
+            Err(err) => {
+                tracing::error!("另存写盘失败：{err}");
+                return;
+            }
+        }
+        self.end_capture();
+    }
+
     fn start_drag(&mut self) {
         let Some(rect) = self.selection_logical else {
             return;
@@ -2788,11 +2835,24 @@ impl App {
                 return;
             }
         };
+        // 落成临时文件再用 fileURL 拖：Finder、微信、浏览器都更认文件，
+    // 也让「拖到桌面」直接得到一张原图。
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+        let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join("Library/Caches/Fraqon/preview")
+            .join(format!("drag-{stamp}.png"));
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(err) = std::fs::write(&path, &png) {
+            tracing::error!("拖拽临时文件写入失败：{err}");
+            return;
+        }
         let Some(window) = self.window.as_ref() else {
             return;
         };
-        if crate::drag::begin_from_window(window, &png) {
-            tracing::debug!("拖拽会话已发起（{} KB）", png.len() / 1024);
+        if crate::drag::begin_file_from_window(window, &path) {
+            tracing::debug!("拖拽会话已发起：{}", path.display());
         } else {
             tracing::warn!("拖拽会话没能发起（可能不在鼠标事件里）");
         }

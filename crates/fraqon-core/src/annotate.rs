@@ -104,6 +104,8 @@ pub struct TextDraft {
     pub size: f32,
     /// 正在改第几条已有文字；`None` 表示新写一条。
     pub edit: Option<usize>,
+    /// 这一条文字的折行宽度（逻辑点）。
+    pub limit: f64,
 }
 
 /// 标注状态机。
@@ -115,6 +117,8 @@ pub struct Annotator {
     text: Option<TextDraft>,
     stroke: f32,
     text_size: f32,
+    /// 文字可以铺多宽；超出就自动折行。每次开始输入前由界面按选区剩余宽度设置。
+    text_limit: f64,
     /// 用「选择」工具点中的第几条；只影响界面，不写进配置。
     selected: Option<usize>,
     /// 拖动已有标注时的起点与原始形状，松手才进撤销栈。
@@ -153,6 +157,7 @@ impl Annotator {
             text: None,
             stroke: 3.0,
             text_size: 14.0,
+            text_limit: 400.0,
             selected: None,
             moving: None,
             history: Vec::new(),
@@ -346,6 +351,7 @@ impl Annotator {
                     preedit: String::new(),
                     size: self.text_size,
                     edit: None,
+                    limit: self.text_limit,
                 });
             }
         }
@@ -534,7 +540,7 @@ impl Annotator {
         }
         let shape = Shape::Text {
             origin: draft.origin,
-            text: draft.text,
+            text: wrap_text(&draft.text, draft.size, self.text_limit),
             size: draft.size,
         };
         match draft.edit {
@@ -580,6 +586,7 @@ impl Annotator {
             preedit: String::new(),
             size,
             edit: Some(index),
+            limit: self.text_limit,
         });
         self.draft = None;
         true
@@ -594,11 +601,24 @@ impl Annotator {
         self.text_size
     }
 
+    /// 设置折行宽度（逻辑点）。小于一个字宽时按一个字宽兜底。
+    pub fn set_text_limit(&mut self, width: f64) {
+        self.text_limit = width.max(f64::from(MIN_TEXT_SIZE));
+        if let Some(draft) = self.text.as_mut() {
+            draft.limit = self.text_limit;
+        }
+    }
+
+    pub fn text_limit(&self) -> f64 {
+        self.text_limit
+    }
+
     /// 调字号，同时作用到正在编辑的那条文字上。
     pub fn set_text_size(&mut self, size: f32) {
         self.text_size = size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
         if let Some(draft) = self.text.as_mut() {
             draft.size = self.text_size;
+            draft.limit = self.text_limit;
         }
     }
 
@@ -612,6 +632,52 @@ impl Annotator {
     }
 }
 
+/// 按字号粗算宽度：ASCII 约半个字宽，CJK 一个字宽。
+fn char_width(c: char, size: f32) -> f64 {
+    if c.is_ascii() {
+        f64::from(size) * 0.55
+    } else {
+        f64::from(size)
+    }
+}
+
+/// 自动折行：保留用户敲的换行；超宽时优先在最近的空格断，英文单词不劈开。
+pub fn wrap_text(text: &str, size: f32, limit: f64) -> String {
+    let limit = limit.max(f64::from(size));
+    let mut out = String::new();
+    for (line_index, raw) in text.split('\n').enumerate() {
+        if line_index > 0 {
+            out.push('\n');
+        }
+        let mut line = String::new();
+        let mut width = 0.0;
+        for c in raw.chars() {
+            let cw = char_width(c, size);
+            if width + cw > limit && !line.is_empty() {
+                if let Some(space) = line.rfind(' ') {
+                    let tail = line.split_off(space + 1);
+                    out.push_str(line.trim_end());
+                    out.push('\n');
+                    line = tail;
+                    width = line.chars().map(|c| char_width(c, size)).sum();
+                    if c == ' ' {
+                        continue;
+                    }
+                } else {
+                    out.push_str(&line);
+                    out.push('\n');
+                    line.clear();
+                    width = 0.0;
+                }
+            }
+            line.push(c);
+            width += cw;
+        }
+        out.push_str(line.trim_end());
+    }
+    out
+}
+
 /// 一条标注的外接矩形（逻辑点）。选择态画虚框、文字命中和缩放都要用。
 pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
     match shape {
@@ -623,12 +689,20 @@ pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
             text,
             size,
         } => {
-            let width = text.chars().count().max(1) as f64 * f64::from(*size) * 0.62;
+            let lines: Vec<&str> = text.split('\n').collect();
+            let width = lines
+                .iter()
+                .map(|line| {
+                    line.chars()
+                        .map(|c| if c.is_ascii() { f64::from(*size) * 0.55 } else { f64::from(*size) })
+                        .sum::<f64>()
+                })
+                .fold(f64::from(*size) * 0.4, f64::max);
             Rect::new(
                 origin.x,
                 origin.y - f64::from(*size),
-                width.max(f64::from(*size) * 0.4),
-                f64::from(*size) * 1.35,
+                width,
+                f64::from(*size) * (1.0 + 1.3 * lines.len() as f64),
             )
         }
     }
@@ -1140,5 +1214,34 @@ mod tests {
             panic!("应是矩形");
         };
         assert_eq!(*stroke, before + 2.0);
+    }
+
+    #[test]
+    fn wrap_text_breaks_cjk_by_width_and_keeps_manual_lines() {
+        let out = wrap_text("一二三四五", 14.0, 28.0);
+        assert_eq!(out, "一二\n三四\n五");
+        assert_eq!(wrap_text("一\n二", 14.0, 28.0), "一\n二");
+    }
+
+    #[test]
+    fn wrap_text_breaks_english_on_space() {
+        let out = wrap_text("hello world", 10.0, 60.0);
+        assert_eq!(out, "hello\nworld");
+    }
+
+    #[test]
+    fn finish_text_wraps_to_limit_and_bounds_grow() {
+        let mut a = Annotator::new();
+        a.set_text_limit(28.0);
+        a.set_tool(Tool::Text);
+        a.press(p(0.0, 20.0));
+        a.insert_text("一二三四五");
+        assert!(a.finish_text());
+        let Shape::Text { text, .. } = &a.shapes()[0] else {
+            panic!("应是文字");
+        };
+        assert_eq!(text, "一二\n三四\n五");
+        let bounds = shape_bounds(&a.shapes()[0]);
+        assert!(bounds.size.height > 14.0 * 2.0);
     }
 }
