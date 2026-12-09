@@ -247,7 +247,7 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         fill(
             canvas,
             Rect::from_xywh(0.0, lh - 30.0, lw, 30.0),
-            scene.theme.background,
+            scene.theme.background.with_alpha(255),
         );
         let font = ui_font(12.0, false);
         let width = font.measure_str(scene.hint, None).0;
