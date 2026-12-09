@@ -1155,6 +1155,15 @@ impl App {
                         self.settings.perm_hint_shown = true;
                         self.persist();
                     }
+                    // 启动时的 CGPreflight 可能误报已授权（macOS 26 实测过），
+                    // 于是从没向系统登记过这个 App，设置页里也找不到 Fraqon。
+                    // 抓帧真被拒时再显式请求一次，让系统把 App 加进「屏幕与系统
+                    // 音频录制」列表并弹授权对话框；随后再给引导窗兜底。
+                    use fraqon_platform::{Permission, SystemIntegration};
+                    activate_app();
+                    let state = fraqon_platform::MacSystem::new()
+                        .request_permission(Permission::ScreenRecording);
+                    tracing::info!("抓帧被拒后再请求屏幕录制权限：{state:?}");
                     self.show_guide(event_loop);
                 }
             }
@@ -4019,7 +4028,7 @@ impl App {
         use fraqon_overlay::clipview;
         let rows = vec![
             clipview::Row {
-                text: "① 打开系统设置，在「屏幕与系统音频录制」里勾选 Fraqon".to_owned(),
+                text: "① 打开「屏幕与系统音频录制」，没有 Fraqon 就点 + 添加".to_owned(),
                 when: String::new(),
                 kind: clipview::Kind::Text,
                 thumb: None,
@@ -4027,11 +4036,19 @@ impl App {
                 source: String::new(),
             },
             clipview::Row {
-                text: "② 勾选后重启 Fraqon，再点这里重新检查".to_owned(),
+                text: "② 选 /Applications/Fraqon.app，勾选后退出重开 Fraqon".to_owned(),
                 when: String::new(),
                 kind: clipview::Kind::Text,
                 thumb: None,
                 index: 1,
+                source: String::new(),
+            },
+            clipview::Row {
+                text: "③ 回到这里点一下，重新检查权限".to_owned(),
+                when: String::new(),
+                kind: clipview::Kind::Text,
+                thumb: None,
+                index: 2,
                 source: String::new(),
             },
         ];
