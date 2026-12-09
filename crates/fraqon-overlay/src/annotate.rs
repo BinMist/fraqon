@@ -171,11 +171,7 @@ fn buttons() -> [ToolbarButton; 15] {
 
 fn button_width(button: ToolbarButton) -> f32 {
     match button {
-        ToolbarButton::Drag
-        | ToolbarButton::Pin
-        | ToolbarButton::SaveAs
-        | ToolbarButton::Done
-        | ToolbarButton::Cancel => 52.0,
+        ToolbarButton::Drag | ToolbarButton::Pin => 52.0,
         _ => BTN,
     }
 }
@@ -753,21 +749,30 @@ pub(crate) fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Re
         ToolbarButton::Undo => draw_return_glyph(canvas, cx, cy, 17.0, fg, false),
         ToolbarButton::Redo => draw_return_glyph(canvas, cx, cy, 17.0, fg, true),
         ToolbarButton::SaveAs => {
-            paint.set_style(PaintStyle::Fill);
-            let font = ui_font(12.5, false);
-            let (w, _) = font.measure_str("另存", None);
-            canvas.draw_str("另存", (cx - w / 2.0, cy + 4.5), &font, &paint);
+            // 下载箭头落进托盘：另存为。
+            canvas.draw_line((cx, cy - 8.0), (cx, cy + 3.0), &paint);
+            let mut head = PathBuilder::new();
+            head.move_to((cx - 4.0, cy - 1.0));
+            head.line_to((cx, cy + 3.0));
+            head.line_to((cx + 4.0, cy - 1.0));
+            canvas.draw_path(&head.detach(), &paint);
+            let mut tray = PathBuilder::new();
+            tray.move_to((cx - 7.0, cy + 3.0));
+            tray.line_to((cx - 7.0, cy + 7.0));
+            tray.line_to((cx + 7.0, cy + 7.0));
+            tray.line_to((cx + 7.0, cy + 3.0));
+            canvas.draw_path(&tray.detach(), &paint);
         }
-        ToolbarButton::Done | ToolbarButton::Cancel => {
-            paint.set_style(PaintStyle::Fill);
-            let font = ui_font(12.5, false);
-            let label = if button == ToolbarButton::Done {
-                "完成"
-            } else {
-                "取消"
-            };
-            let (w, _) = font.measure_str(label, None);
-            canvas.draw_str(label, (cx - w / 2.0, cy + 4.5), &font, &paint);
+        ToolbarButton::Done => {
+            let mut check = PathBuilder::new();
+            check.move_to((cx - 6.0, cy));
+            check.line_to((cx - 1.0, cy + 5.0));
+            check.line_to((cx + 6.0, cy - 6.0));
+            canvas.draw_path(&check.detach(), &paint);
+        }
+        ToolbarButton::Cancel => {
+            canvas.draw_line((cx - 6.0, cy - 6.0), (cx + 6.0, cy + 6.0), &paint);
+            canvas.draw_line((cx + 6.0, cy - 6.0), (cx - 6.0, cy + 6.0), &paint);
         }
     }
     let _ = theme;
