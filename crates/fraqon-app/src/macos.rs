@@ -3287,6 +3287,9 @@ impl ApplicationHandler<AppEvent> for App {
                     } else if let Some(rect) = self.selection.release() {
                         if self.mode == CaptureMode::Long {
                             self.start_long(rect);
+                        } else if self.mode == CaptureMode::RecordArea {
+                            // 录屏选区松手即开录，不能进标注态，否则会弹出截图工具栏。
+                            self.commit(rect);
                         } else {
                             self.enter_edit(rect);
                         }
