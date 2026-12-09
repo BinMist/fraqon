@@ -59,10 +59,16 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
     let hint = |slot: HotkeySlot| Some(keys_slot(keys, slot));
     vec![
         Entry {
+            label: t(Key::TrayPrefs).into(),
+            hint: None,
+            id: "prefs",
+            section: true,
+        },
+        Entry {
             label: t(Key::TrayCapture).into(),
             hint: hint(HotkeySlot::Area),
             id: "capture",
-            section: false,
+            section: true,
         },
         Entry {
             label: t(Key::TrayWindow).into(),
@@ -176,12 +182,6 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
             label: t(Key::TrayReveal).into(),
             hint: None,
             id: "reveal",
-            section: true,
-        },
-        Entry {
-            label: t(Key::TrayPrefs).into(),
-            hint: None,
-            id: "prefs",
             section: true,
         },
         Entry {

@@ -744,12 +744,13 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         (PrefsTab::Annotate, _) => 32.0,
         // 贴图页八行，按 42 挤一挤刚好落在卡片里；两行只读键帽与按钮再矮一点。
         // 键帽行带一句说明，比普通行再高一点，不然说明会贴到下一行标题。
-        (PrefsTab::Pin, PrefsItem::PinKey(_)) => 46.0,
+        (PrefsTab::Pin, PrefsItem::PinKey(_)) => 48.0,
         (PrefsTab::Pin, PrefsItem::ResetPin) => 34.0,
-        (PrefsTab::Pin, _) => 42.0,
-        // 截图页从 10 行涨到 12 行，48 会顶出页脚，压到 40 正好装下。
-        (PrefsTab::Capture, _) => 40.0,
-        (PrefsTab::Plugins, _) => 40.0,
+        (PrefsTab::Pin, _) => 48.0,
+        // 「标题 + 说明」两行按关于页的 48 留白，长页交给滚动，不再压扁。
+        (PrefsTab::General, _) => 48.0,
+        (PrefsTab::Capture, _) => 48.0,
+        (PrefsTab::Plugins, _) => 48.0,
         // 关于页的信息行是「标题 + 一行说明」，44 太挤，放开到 52。
         (
             PrefsTab::About,
@@ -758,7 +759,7 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
             | PrefsItem::AboutFeed
             | PrefsItem::AboutPlugins,
         ) => 52.0,
-        _ => ROW_H,
+        _ => 48.0,
     }
 }
 
@@ -920,11 +921,11 @@ pub fn layout_with_plugins(
             let col = index / per_col;
             let offset = index % per_col;
             let x = CONTENT_X + col as f32 * (col_w + COL_GAP);
-            let h = 34.0;
+            let h = 40.0;
             let row = Rect::from_xywh(x, col_top + offset as f32 * h, col_w, h);
             rows.push(build_row(spec, row, h, x + col_w));
         }
-        top = col_top + per_col as f32 * 34.0;
+        top = col_top + per_col as f32 * 40.0;
         rows_end = top;
 
         // 关掉的两个开关和剩下的行，整宽排在下面。
@@ -1454,7 +1455,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             if matches!(row.kind, RowKind::Label) {
                 cy + 20.0
             } else {
-                cy + 15.0
+                cy + 17.0
             },
             10.5,
             theme.text_secondary,
@@ -1467,7 +1468,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
                 canvas,
                 &row.label,
                 label_x,
-                cy - 4.0,
+                cy - 5.0,
                 13.0,
                 theme.text_primary,
                 (row.value_right - label_x - 6.0).max(24.0),
@@ -1482,7 +1483,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
                 canvas,
                 hint,
                 row.row.left() + 18.0,
-                cy + 14.0,
+                cy + 17.0,
                 10.5,
                 theme.text_secondary,
                 (hint_right - row.row.left() - 18.0).max(40.0),
