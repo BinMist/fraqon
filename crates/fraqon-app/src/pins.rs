@@ -17,6 +17,7 @@ use fraqon_overlay::pin::PinButton;
 use fraqon_pin::{Logical, PinState};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
+use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Window, WindowAttributes, WindowLevel};
 
 use crate::present::Presenter;
@@ -75,6 +76,9 @@ impl PinWindow {
             .with_decorations(false)
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
+            // AppKit 默认给窗口挂一圈系统投影。贴图本身是「图片 + 圆角」，
+            // 这圈投影会被当成灰色蒙版 / 厚边框，和 iShot 的贴图观感不符。
+            .with_has_shadow(false)
             // 半透明贴图要能透出下面的桌面：窗口本身得是透明窗，
             // 否则降低图层不透明度只会跟窗口底色混，看起来发灰。
             .with_transparent(true)
