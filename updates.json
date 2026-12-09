@@ -1,6 +1,6 @@
 {
-  "version": "0.1.6",
-  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.6/Fraqon-0.1.6-arm64.zip",
-  "notes": "# Fraqon 0.1.6\n\n功能补丁，macOS 14+，Apple Silicon。补齐 P2 最后一项：晾衣绳上的笔记卡与链接卡。\n\n- 文字卡把第一个非空行当标题，标题用更粗的字重单行显示，放不下自动省略；后面的内容作为正文，字号更小、颜色更淡，按卡片宽度折行并限制行数。\n- 链接卡从网址里拆出域名与路径：域名作为强调色标题（去掉 `www.`），路径 / 查询串放在下面；`mailto:` 也能识别成邮箱域名。\n- 便签纸不再半透明，避免底下窗口的文字透上来，标题和正文混在一起。\n- 新增联调钩子 `FRAQON_AUTOSHELF=<毫秒>`，延时自动打开晾衣绳，方便截图验收。",
-  "sha256": "be9884d3370a7f74a9f4ebe29c9cd95e281a72320748a041dfcde6c0f3ea73df"
+  "version": "0.1.7",
+  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.7/Fraqon-0.1.7-arm64.zip",
+  "notes": "# Fraqon 0.1.7\n\n修复版，macOS 14+，Apple Silicon。\n\n- 修复从菜单栏下拉面板点「截图」第一下没反应的问题：Fraqon 作为后台常驻的菜单栏应用时，面板可能还没完成激活，第一下点击会被系统当成「激活窗口」而吞掉，面板只收起、不执行动作。现在托盘面板显式接收第一下鼠标，点「截图」即可直接进入选区。\n- 修复没有屏幕录制权限时「点了没反应」：抓帧被系统拒绝后，直接弹出三步权限引导窗，不再让覆盖层闪一下就消失。系统列表里没有 Fraqon 时按引导点 + 添加 `/Applications/Fraqon.app`，已有 Fraqon 则打开右侧开关；macOS 26 随后还会要求点一次「允许」直接访问屏幕。\n- 关于页的构建信息改为实际签名：`app.fraqon.dev · Apple Development 签名`，不再误写 ad-hoc。\n- 成品阴影改为更轻、向下偏移的双层阴影，默认从 30 pt 收到 18 pt，去掉四周等宽的灰框感，贴近 iShot 的效果。\n- 贴图窗滚轮缩放改为以光标为锚点：光标压住的位置在放大/缩小后保持不动，不再固定左上角。\n- 关于页显示的版本更新为 0.1.7。",
+  "sha256": "5b3b6f8f36fabe6cfce6cac286fb86bf9a94d3f63bd262a1053e3b6f5c7c28c1"
 }
