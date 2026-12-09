@@ -4638,7 +4638,12 @@ impl App {
     }
 
     fn close_prefs(&mut self) {
-        if self.prefs.take().is_some() {
+        if let Some(prefs) = self.prefs.take() {
+            // 录制中直接关窗也要恢复，别把全局热键留在挂起状态。
+            if prefs.capturing.is_some() {
+                self.resume_hotkeys();
+                tracing::info!("快捷键录制取消：关闭设置，热键已恢复");
+            }
             tracing::debug!("偏好设置已关闭");
         }
     }
@@ -4867,6 +4872,15 @@ impl App {
         use fraqon_overlay::PrefsItem as I;
         if !matches!(item, I::PluginRemove(_)) {
             prefs.remove_confirm = None;
+        }
+        // 录制态被别的点击打断时必须把全局热键挂回来：否则用户点一下键帽、
+        // 再去点别的开关或切页签，整机快捷键就一直处于摘掉状态。
+        if let Some(capturing) = prefs.capturing {
+            if capturing != item {
+                prefs.capturing = None;
+                self.resume_hotkeys();
+                tracing::info!("快捷键录制取消：点了别处，热键已恢复");
+            }
         }
         match item {
             I::Tab(tab) => {
