@@ -862,7 +862,7 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
 /// 侧栏十个页签到 484 pt 结束，560 仍然装得下。
 pub fn desired_height(tab: PrefsTab, plugins: &[PluginInfo]) -> f32 {
     let layout = layout_with_plugins(tab, plugins, None);
-    (layout.card.bottom() + 52.0).clamp(560.0, WINDOW_H)
+    (layout.card.bottom() + 48.0).clamp(520.0, WINDOW_H)
 }
 
 #[allow(unused_assignments)]
@@ -1376,16 +1376,6 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         draw_select_popup(canvas, &layout, open, scene);
     }
 
-    // 5. 底部说明
-    text(
-        canvas,
-        fraqon_i18n::tr("修改立即生效，并自动保存到本机配置"),
-        CONTENT_X,
-        logical_h - 18.0,
-        10.5,
-        false,
-        scene.theme.text_secondary.with_alpha(170),
-    );
 }
 
 fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
@@ -2425,7 +2415,7 @@ mod tests {
     fn window_height_follows_content() {
         for tab in PrefsTab::ALL {
             let h = desired_height(tab, &[]);
-            assert!((560.0..=WINDOW_H).contains(&h), "{tab:?} 高度 {h} 越界");
+            assert!((520.0..=WINDOW_H).contains(&h), "{tab:?} 高度 {h} 越界");
         }
         assert!(desired_height(PrefsTab::About, &[]) <= 600.0);
     }

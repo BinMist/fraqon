@@ -1508,4 +1508,5 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - `PrefsWindow::new` 用目标页高度建窗；切页签走 `PrefsWindow::set_tab`，用 `request_inner_size` 改成新页高度，`Resized` 现有逻辑同步 presenter。
 - 关于页窗口从 760 缩到 560，底部空白消失；通用/截图等页仍按内容给足高度，最高不超过 760。
 - 测试 `window_height_follows_content` 覆盖所有页边界；`rows_never_collide_with_the_footer` 改用自适应高度校验。
-- 截图 `/tmp/fq/adaptive-about.png`。
+- 移除底部「修改立即生效，并自动保存到本机配置」说明，最小高度随之降到 520，关于页窗口 800×520，卡片下留白 48。
+- 截图 `/tmp/fq/adaptive-nofooter.png`。
