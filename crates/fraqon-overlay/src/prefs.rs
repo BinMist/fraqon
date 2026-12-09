@@ -1055,7 +1055,7 @@ pub fn hit_scrolled(
             return Some(PrefsItem::Tab(*tab));
         }
     }
-    if y < layout.card.top() {
+    if y < layout.card.top() || y > WINDOW_H {
         return None;
     }
     let y = y + scroll;
@@ -2428,22 +2428,29 @@ mod tests {
         assert!(matches!(row.kind, RowKind::Select { count: 8 }));
         // 控件本身：点一下返回该行（应用层据此展开列表）。
         let cx = row.control.left() + row.control.width() / 2.0;
-        let cy = row.control.top() + row.control.height() / 2.0;
+        let max = max_scroll(PrefsTab::General, &[], None);
+        let cy = row.control.top() + row.control.height() / 2.0 - max;
         assert_eq!(
-            hit(&layout, &settings, cx, cy),
+            hit_scrolled(&layout, &settings, cx, cy, max),
             Some(PrefsItem::Lang(0)),
             "点下拉控件应命中语言行"
         );
         // 展开后的列表：第 3 项要能被点中。
         let rect = select_popup_rect(row, 8);
-        let third = rect.top() + 6.0 + 2.0 * 28.0 + 14.0;
+        let third = rect.top() + 6.0 + 2.0 * 28.0 + 14.0 - max;
         assert_eq!(
-            select_option_hit(&layout, PrefsItem::Lang(0), cx, third),
+            select_option_hit_scrolled(&layout, PrefsItem::Lang(0), cx, third, max),
             Some(2)
         );
         // 列表外沿不算命中，避免误点。
         assert_eq!(
-            select_option_hit(&layout, PrefsItem::Lang(0), cx, rect.bottom() + 4.0),
+            select_option_hit_scrolled(
+                &layout,
+                PrefsItem::Lang(0),
+                cx,
+                rect.bottom() + 4.0 - max,
+                max
+            ),
             None
         );
     }
@@ -2498,12 +2505,16 @@ mod tests {
                 if matches!(row.kind, RowKind::Label) {
                     continue;
                 }
+                let max = max_scroll(tab, &[], None);
+                let center_y = (row.control.top() + row.control.bottom()) / 2.0;
+                // 每行只滚到它刚好可见的位置：顶部的行保留在顶部，底部的行滚上来。
+                let scroll = (center_y - (WINDOW_H - 20.0)).max(0.0).min(max);
                 let (x, y) = (
                     (row.control.left() + row.control.right()) / 2.0,
-                    (row.control.top() + row.control.bottom()) / 2.0,
+                    center_y - scroll,
                 );
                 assert_eq!(
-                    hit(&layout, &settings, x, y),
+                    hit_scrolled(&layout, &settings, x, y, scroll),
                     Some(row.item),
                     "{tab:?} 的 {:?} 点不中",
                     row.item

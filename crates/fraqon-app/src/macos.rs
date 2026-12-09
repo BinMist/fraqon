@@ -4341,6 +4341,27 @@ impl App {
     /// 换某一个槽位的快捷键：先注销全部再注册；有一个注册失败就整体回退到旧设置，
     /// 别让用户手里一半快捷键能用、一半不能用。
     fn apply_hotkey(&mut self, slot: HotkeySlot, combo: KeyCombo) {
+        // 先查内置槽位有没有撞键。Carbon 不允许同一进程重复注册同一组合，
+        // 旧逻辑会让 sanitized 把后来者退回默认值，结果仍和前者相同，注册失败后
+        // 整体回滚，用户看到的就是「怎么设都没反应」。
+        if let Some(owner) = HotkeySlot::ALL
+            .iter()
+            .find(|other| **other != slot && other.get(&self.settings.hotkeys) == &combo)
+        {
+            let message = format!(
+                "{} 已经被「{}」使用，请先改掉那一个",
+                combo.label(),
+                owner.label()
+            );
+            tracing::warn!("快捷键冲突：{message}");
+            notify("Fraqon", &message);
+            self.resume_hotkeys();
+            let theme = self.panel_theme();
+            if let Some(prefs) = self.prefs.as_mut() {
+                prefs.render(&self.settings, theme);
+            }
+            return;
+        }
         let mut next = self.settings.hotkeys.clone();
         slot.set(&mut next, combo);
         let next = next.sanitized();
@@ -4359,6 +4380,7 @@ impl App {
             self.persist();
         } else {
             tracing::error!("新快捷键有注册失败的，整体回退");
+            notify("Fraqon", "这个组合被系统或其他应用占用，换一个试试");
             // 回退前必须先把这次刚挂上的注销掉，否则旧键会撞成「已注册」全部失败，
             // 结果是一条热键都不剩。
             system.unregister_hotkeys();
@@ -5902,25 +5924,6 @@ mod tests {
             ModifiersState::empty(),
         );
         assert!(plain.is_none());
-    }
-
-    /// 录制时先按下的修饰键不能算「失败按键」，否则 ⌥ 一按录制就结束。
-    #[test]
-    fn modifier_key_keeps_recording_alive() {
-        use super::is_modifier_key;
-        use winit::keyboard::{Key, NamedKey};
-
-        for key in [
-            NamedKey::Alt,
-            NamedKey::Shift,
-            NamedKey::Control,
-            NamedKey::Super,
-        ] {
-            assert!(is_modifier_key(&Key::Named(key)));
-        }
-        assert!(!is_modifier_key(&Key::Character("q".into())));
-        assert!(!is_modifier_key(&Key::Character("œ".into())));
-    }
 
         // Esc 是退出录制。
         assert!(
@@ -5939,6 +5942,24 @@ mod tests {
             ModifiersState::empty(),
         );
         assert_eq!(f8.map(|c| c.label()), Some("F8".to_owned()));
+    }
+
+    /// 录制时先按下的修饰键不能算「失败按键」，否则 ⌥ 一按录制就结束。
+    #[test]
+    fn modifier_key_keeps_recording_alive() {
+        use super::is_modifier_key;
+        use winit::keyboard::{Key, NamedKey};
+
+        for key in [
+            NamedKey::Alt,
+            NamedKey::Shift,
+            NamedKey::Control,
+            NamedKey::Super,
+        ] {
+            assert!(is_modifier_key(&Key::Named(key)));
+        }
+        assert!(!is_modifier_key(&Key::Character("q".into())));
+        assert!(!is_modifier_key(&Key::Character("œ".into())));
     }
 
     use super::*;

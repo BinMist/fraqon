@@ -541,24 +541,28 @@ impl Hotkeys {
     /// 后来的那个退回默认值——宁可让用户重设一次，也不让一个键触发两个动作。
     pub fn sanitized(mut self) -> Self {
         let defaults = Self::default();
+        let mut used: Vec<KeyCombo> = Vec::with_capacity(HotkeySlot::ALL.len());
         for slot in HotkeySlot::ALL {
-            let fallback = slot.get(&defaults).clone();
-            let combo = slot.get(&self);
-            let ok = !combo.is_empty()
-                && (!combo.key().chars().all(|c| c.is_ascii_alphabetic()) || combo.has_modifier());
-            if !ok {
-                slot.set(&mut self, fallback);
-            }
-        }
-        for (index, slot) in HotkeySlot::ALL.iter().enumerate() {
             let combo = slot.get(&self).clone();
-            let clash = HotkeySlot::ALL
-                .iter()
-                .take(index)
-                .any(|earlier| earlier.get(&self) == &combo);
-            if clash {
+            let valid = !combo.is_empty()
+                && (!combo.key().chars().all(|c| c.is_ascii_alphabetic()) || combo.has_modifier());
+            if !valid {
                 slot.set(&mut self, slot.get(&defaults).clone());
             }
+            // 重复组合不能「退回自己的默认」了事——默认值可能正被前一个槽位占着，
+            // 结果还是重复，Carbon 注册时必然失败。这里改找第一个没被占用的默认值。
+            let mut final_combo = slot.get(&self).clone();
+            if used.contains(&final_combo) {
+                if let Some(free) = HotkeySlot::ALL
+                    .iter()
+                    .map(|candidate| candidate.get(&defaults))
+                    .find(|candidate| !candidate.is_empty() && !used.contains(candidate))
+                {
+                    final_combo = free.clone();
+                    slot.set(&mut self, final_combo.clone());
+                }
+            }
+            used.push(final_combo);
         }
         self
     }
@@ -1203,6 +1207,22 @@ mod tests {
         .sanitized();
         assert_eq!(keys.area.label(), "F1", "纯字母要回落到默认");
         assert_eq!(keys.window.label(), "F2", "和别的动作撞了要回落");
+    }
+
+    /// 抢了别人的默认键时，后来者不能「退回自己的默认」又撞回去。
+    #[test]
+    fn duplicate_defaults_are_resolved_to_a_free_key() {
+        let keys = Hotkeys {
+            area: KeyCombo::new("Alt+W"),
+            ..Hotkeys::default()
+        }
+        .sanitized();
+        assert_eq!(keys.area.label(), "Opt+W");
+        assert_ne!(keys.record.label(), "Opt+W", "录屏不能还占着同一个组合");
+        let mut seen = std::collections::HashSet::new();
+        for slot in HotkeySlot::ALL {
+            assert!(seen.insert(slot.get(&keys).as_str().to_owned()), "{slot:?} 仍重复");
+        }
     }
 
     #[test]
