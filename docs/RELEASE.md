@@ -68,6 +68,7 @@ Fraqon 没有独立官网。下载页、更新清单和插件索引都挂在同�
 ## 约束
 
 - 单附件上限 100 MB，当前包远低于此。
-- ad-hoc 签名不满足公证，不能双击直开；这是 V1 的既定取舍。
+- 当前用 Apple Development 稳定签名（Team ID `MCJL6VLRBQ`），未做 Developer ID 公证，仍不能双击直开；这是 V1 的既定取舍。
+- 构建机需有可用的 Apple Development 身份；没有时 `bundle.sh` 会退回 ad-hoc 并提示，TCC 授权会随版本失效。
 - 自动更新只接受 zip 附件；`updates.json` 的 `url` 必须是直接下载地址，不能填发行版页面。
 - 插件包用 `scripts/plugin-pack.sh` 生成，下载地址需指向 Gitee Release 附件，索引提交到 `plugins/index.json`。

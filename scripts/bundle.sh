@@ -26,14 +26,25 @@ for tool in fraqon-ocr fraqon-rec fraqon-tr fraqon-cap fraqon-anim fraqon-video;
     fi
 done
 
+# 签名身份优先用 Apple Development：ad-hoc 每次构建 CDHash 都变，TCC 会把
+# 更新后的 app 当成新应用，屏幕录制授权虽然开关还亮着、实际会被拒。
+SIGN_ID="${FRAQON_SIGN_ID:-}"
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | \
+        sed -n 's/.*"\(Apple Development: .*\)"/\1/p' | head -1)
+fi
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="-"
+    echo "未找到 Apple Development 身份，退回 ad-hoc 签名（TCC 授权会在每次更新后失效）"
+fi
+
 # 小工具也要单独签：TCC 按「签名身份」记账，没签的 helper 拿不到录屏权限，
 # 表现是 SCShareableContent 返回 0 个显示器。
 for tool in fraqon-cap fraqon-anim fraqon-video fraqon-ocr fraqon-rec fraqon-tr; do
-    codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/$tool" >/dev/null 2>&1 || true
+    codesign --force --sign "$SIGN_ID" --timestamp=none "$APP/Contents/MacOS/$tool" >/dev/null 2>&1 || true
 done
 
-# 临时签名：本地开发够用，正式发布换 Developer ID + 公证。
-codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1 || \
+codesign --force --sign "$SIGN_ID" --timestamp=none "$APP" >/dev/null 2>&1 || \
     echo "codesign 失败（不影响本地运行，但 TCC 授权可能不稳定）"
 
 echo "打包完成：$APP"

@@ -1617,3 +1617,12 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 从 Gitee 下载 0.1.3 并装到 `/Applications`：SHA `9ba4b756…`、包内 0.1.3；启动后日志拉取线上清单，提示「已是最新版本 0.1.3」，托盘与 21 个全局热键均就绪。
 - 屏幕录制 TCC 未授权，SSH 侧无法代替人工点授权，因此截图链路留待屏幕共享里手工授权后复验。
 - 注意：0.1.2 的自动更新本身受上述缺陷影响，0.1.2 用户需要手动下载 0.1.3 一次；0.1.3 起更新链才可靠。
+
+## §86 macOS 26 屏幕录制授权与稳定签名
+
+- macOS 26 上 Fraqon 0.1.3 已在「屏幕与系统音频录制」里打开，系统 TCC 也写入 `kTCCServiceScreenCapture=2`，但启动仍报权限未授予、抓帧返回 `permission denied`。
+- 根因有两层：一是 ad-hoc 签名每次构建 CDHash 都变，更新后 TCC 把 app 当成新应用；二是 macOS 26 的 `CGPreflightScreenCaptureAccess()` 可能在已授权时仍返回 false，代码提前拒绝了抓帧。
+- 0.1.5 修复：抓帧不再被 preflight 一票否决，先向 ScreenCaptureKit 取显示器，取不到才判权限；构建签名为本机 Apple Development 身份（Team ID `MCJL6VLRBQ`），TCC 记录可跨版本保留。
+- 实测：0.1.4 授权后手动替换为同证书签名的 0.1.5，TCC 仍为 2，无需重新授权；`⌥A` 抓帧成功，选区 700×420，导出 1548×988 PNG（749 KB），剪贴板与 `~/Pictures/Fraqon` 均正常。
+- Gatekeeper 仍拒绝（未公证），首次打开要右键「打开」；稳定签名只解决 TCC 反复失效，不等于通过公证。
+- 发布包必须用带 Apple Development 身份的机器构建；`bundle.sh` 找不到身份时退回 ad-hoc 并打印警告。

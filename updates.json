@@ -1,6 +1,6 @@
 {
-  "version": "0.1.3",
-  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.3/Fraqon-0.1.3-arm64.zip",
-  "notes": "# Fraqon 0.1.3\n\n补丁版，macOS 14+，Apple Silicon。\n\n- 修复干净机器上自动更新脚本因 `~/Library/Logs/Fraqon` 不存在而直接退出的问题；更新前先建日志目录。\n- 关于页检查更新说明改为「比发布清单的版本号」，不再提官网。",
-  "sha256": "9ba4b756ee4a3700ef72b05260b3ad78aa68242ebab194d32a614c8cf93449ac"
+  "version": "0.1.5",
+  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.5/Fraqon-0.1.5-arm64.zip",
+  "notes": "# Fraqon 0.1.5\n\n补丁版，macOS 14+，Apple Silicon。\n\n- macOS 26 上不再用 `CGPreflightScreenCaptureAccess` 直接拒绝抓帧：系统已授权但它仍可能返回 false。改为先向 ScreenCaptureKit 取显示器，拿不到才判权限失败。\n- 构建改用本机 Apple Development 稳定签名（Team ID `MCJL6VLRBQ`），替代每次 CDHash 都会变的 ad-hoc 签名。屏幕录制等 TCC 授权可以跨版本保留，不再每次更新都要重新授权。",
+  "sha256": "07c4463fc3700f7c13c5384e4a303d1d04bb06ce1a954f8256bfb23c7e58ed44"
 }

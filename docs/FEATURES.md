@@ -29,7 +29,7 @@
 | 识别 | 二维码 / 条形码 | S | 2 | — |
 | 系统 | 全局热键自定义、托盘常驻、开机自启 | S+T | 6 | 热键冲突与权限 |
 | 系统 | 权限引导（macOS TCC / Windows 隐私设置） | S+T | 4 | macOS 需签名才持久 |
-| 工程 | macOS 打包（ad-hoc 签名）+ 官网分发（V1 已落地）；公证 / Windows SmartScreen 转 V2 | S+T | 12 | 无 Developer ID 时走 ad-hoc，首次打开需右键放行 |
+| 工程 | macOS 打包（Apple Development 稳定签名）+ Gitee Releases 分发（V1 已落地）；公证 / Windows SmartScreen 转 V2 | S+T | 12 | 未购买 Developer ID，首次打开仍需右键放行；稳定签名保证 TCC 授权跨版本 |
 | | **P0 合计** | | **≈ 122 人日** | 约 **6 个月** 单人 |
 
 ## P1 · 增强

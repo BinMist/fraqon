@@ -151,11 +151,22 @@ impl MacCapture {
 
     /// 指定要不要把鼠标指针截进画面。
     pub fn new_with_cursor(shows_cursor: bool) -> Result<Self, CaptureError> {
-        if !permission::preflight() {
+        // macOS 26 上 `CGPreflightScreenCaptureAccess` 可能在已授权时仍返回 false。
+        // 不再用 preflight 直接拒绝，先问 ScreenCaptureKit；拿不到显示器再判权限。
+        let content = match SCShareableContent::get() {
+            Ok(content) => content,
+            Err(e) => {
+                if !permission::preflight() {
+                    return Err(CaptureError::PermissionDenied);
+                }
+                return Err(CaptureError::Backend(format!(
+                    "SCShareableContent::get 失败：{e}"
+                )));
+            }
+        };
+        if content.displays().is_empty() {
             return Err(CaptureError::PermissionDenied);
         }
-        let content = SCShareableContent::get()
-            .map_err(|e| CaptureError::Backend(format!("SCShareableContent::get 失败：{e}")))?;
         let displays = content
             .displays()
             .into_iter()
