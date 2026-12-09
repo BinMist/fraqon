@@ -86,13 +86,21 @@ impl Presenter {
             self.buffer.reserve(len - self.buffer.len());
         }
         self.buffer.resize(len, 0);
+        // 图层 frame 是隐式可动画属性；不关掉会跟窗口 frame 分两拍落地，
+        // 看起来就是「框先缩、图后缩」。
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         self.layer.setContentsScale(contents_scale);
         self.layer.setFrame(self.root.bounds());
+        CATransaction::commit();
     }
 
     /// 整层不透明度。贴图窗用它做「半透明贴纸」：一次设置，不用逐像素乘 alpha。
     pub(crate) fn set_opacity(&self, opacity: f32) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         self.layer.setOpacity(opacity.clamp(0.0, 1.0));
+        CATransaction::commit();
     }
 
     pub(crate) fn buffer_mut(&mut self) -> &mut [u32] {
@@ -109,9 +117,12 @@ impl Presenter {
             self.resize(width, height, contents_scale);
         }
         let bounds = self.root.bounds();
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         self.layer.setFrame(bounds);
         self.layer.setContentsScale(self.contents_scale);
         self.layer.setPosition(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        CATransaction::commit();
     }
 
     /// 把当前缓冲提交给图层。

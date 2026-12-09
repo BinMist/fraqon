@@ -1526,9 +1526,9 @@ impl App {
     }
 
     /// 松手：裁剪 → 剪贴板 → 落 PNG → 收起窗口。
-    /// 按选区裁剪并把标注烧进成品，最后套上偏好里的圆角与阴影。
-    /// 没有标注、也没有装饰时直接复用裁剪帧，不做多余合成。
-    fn composed_frame(&self, rect: Rect<Logical>) -> Option<Frame> {
+    /// 按选区裁剪并把标注烧进成品。`decorated` 决定是否套偏好里的圆角与阴影：
+    /// 导出/拖拽要，贴图不要——贴图窗自己就是边框，再套一圈会多出厚灰边。
+    fn composed_frame(&self, rect: Rect<Logical>, decorated: bool) -> Option<Frame> {
         let frame = self.frame.as_ref()?;
         let cropped = frame.crop(RectInPixels::new(
             rect.left() * self.scale,
@@ -1553,7 +1553,11 @@ impl App {
                 }
             }
         };
-        Some(self.decorate(composed))
+        if decorated {
+            Some(self.decorate(composed))
+        } else {
+            Some(composed)
+        }
     }
 
     /// 圆角 + 阴影。两者都关掉时原样返回，不多花一毫秒。
@@ -1772,7 +1776,7 @@ impl App {
             return;
         };
         self.finish_typing();
-        let Some(frame) = self.composed_frame(rect) else {
+        let Some(frame) = self.composed_frame(rect, false) else {
             tracing::warn!("没有可用帧，钉住取消");
             return;
         };
@@ -2907,7 +2911,7 @@ impl App {
             return;
         };
         self.finish_typing();
-        let Some(frame) = self.composed_frame(rect) else {
+        let Some(frame) = self.composed_frame(rect, true) else {
             tracing::warn!("没有可用帧，另存取消");
             return;
         };
@@ -2940,7 +2944,7 @@ impl App {
             return;
         };
         self.finish_typing();
-        let Some(frame) = self.composed_frame(rect) else {
+        let Some(frame) = self.composed_frame(rect, true) else {
             tracing::warn!("没有可用帧，拖拽取消");
             return;
         };
@@ -2993,7 +2997,7 @@ impl App {
             return;
         }
         tracing::debug!("提交选区");
-        let Some(cropped) = self.composed_frame(rect) else {
+        let Some(cropped) = self.composed_frame(rect, true) else {
             tracing::warn!("选区为空或越界");
             self.end_capture();
             return;
