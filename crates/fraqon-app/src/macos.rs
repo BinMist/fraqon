@@ -2003,6 +2003,7 @@ impl App {
                         out,
                         temp: anim_temp,
                     });
+                    self.set_recording_indicator(true);
                 }
                 Err(err) => tracing::error!("启动录屏失败：{err}"),
             }
@@ -2036,6 +2037,7 @@ impl App {
                     out: path,
                     temp: None,
                 });
+                self.set_recording_indicator(true);
             }
             Err(err) => tracing::error!("启动录屏失败：{err}"),
         }
@@ -2046,6 +2048,7 @@ impl App {
         let Some(mut recording) = self.recorder.take() else {
             return;
         };
+        self.set_recording_indicator(false);
         match &recording.stop_file {
             Some(path) => {
                 let _ = std::fs::write(path, b"stop");
@@ -2060,7 +2063,7 @@ impl App {
         }
         // 转码前必须等中间文件写完；最多等 3 秒，超时就硬杀。
         let mut exited = false;
-        for _ in 0..60 {
+        for _ in 0..300 {
             if matches!(recording.child.try_wait(), Ok(Some(_))) {
                 exited = true;
                 break;
@@ -2106,6 +2109,20 @@ impl App {
         // 动图已经是最终形态（抽帧转码过），不再进裁剪压缩。MP4 / MOV 才值得再加工。
         if recording.out.is_file() && !self.settings.record_format.is_animated() {
             self.pending_edit = Some(recording.out.clone());
+        }
+    }
+
+    /// 录制时在菜单栏图标旁挂一个圆点，停止后摘掉。
+    fn set_recording_indicator(&mut self, on: bool) {
+        let Some(tray) = self.tray.as_mut() else {
+            return;
+        };
+        if on {
+            let _ = tray.set_title(Some("●"));
+            let _ = tray.set_tooltip(Some("Fraqon · 正在录屏，点此停止"));
+        } else {
+            let _ = tray.set_title(None::<&str>);
+            let _ = tray.set_tooltip(Some("Fraqon · 按 F1 截图"));
         }
     }
 
@@ -3626,6 +3643,10 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // 退出前把 helper 收尾，别留下还在写、没有 moov 的孤儿 mp4。
+        if self.recorder.is_some() {
+            self.stop_recording();
+        }
         self.tray = None;
         self.menu = None;
     }
@@ -4644,7 +4665,8 @@ impl App {
             self.close_menu();
             return;
         }
-        let entries = fraqon_overlay::traymenu::entries(&self.settings.hotkeys);
+        let entries =
+            fraqon_overlay::traymenu::entries(&self.settings.hotkeys, self.recorder.is_some());
         let Some(mut menu) = crate::menu::MenuWindow::new(
             event_loop,
             entries,

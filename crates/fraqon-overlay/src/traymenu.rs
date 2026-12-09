@@ -52,7 +52,7 @@ pub struct Entry {
 }
 
 /// 当前菜单内容。预设尺寸随偏好变化，所以每次打开都重新拼一遍。
-pub fn entries(keys: &fraqon_config::Hotkeys) -> Vec<Entry> {
+pub fn entries(keys: &fraqon_config::Hotkeys, recording: bool) -> Vec<Entry> {
     use fraqon_config::HotkeySlot;
     use fraqon_i18n::{t, Key};
     let hint = |slot: HotkeySlot| Some(keys_slot(keys, slot));
@@ -112,7 +112,11 @@ pub fn entries(keys: &fraqon_config::Hotkeys) -> Vec<Entry> {
             section: false,
         },
         Entry {
-            label: t(Key::TrayRecord).into(),
+            label: if recording {
+                t(Key::TrayRecordStop).into()
+            } else {
+                t(Key::TrayRecord).into()
+            },
             hint: hint(HotkeySlot::Record),
             id: "record",
             section: true,
