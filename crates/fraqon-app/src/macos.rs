@@ -504,6 +504,7 @@ impl App {
                 snap: None,
                 magnifier: None,
                 crosshair: true,
+                recording: false,
             },
             selection: SelectionMachine::new(),
             size: PhysicalSize::new(1, 1),
@@ -859,6 +860,7 @@ impl App {
 
     fn begin_capture(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode) {
         self.mode = mode;
+        self.scene.recording = mode == CaptureMode::RecordArea;
         if self.window.is_some() {
             tracing::debug!("已有会话在跑，忽略这次的触发");
             return;

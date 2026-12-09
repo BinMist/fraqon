@@ -54,6 +54,8 @@ pub struct OverlayScene {
     pub crosshair: bool,
     /// 多窗口模式里已经选中的窗口（物理像素），画成高亮描边。
     pub marks: Vec<Rect>,
+    /// 录屏选区模式：边框换成红色，并在顶部提示「松手开始录制」。
+    pub recording: bool,
 }
 
 impl OverlayScene {
@@ -78,6 +80,7 @@ impl OverlayScene {
             magnifier: None,
             crosshair: true,
             marks: Vec::new(),
+            recording: false,
         }
     }
 }
@@ -223,10 +226,35 @@ impl OverlayRenderer {
                 self.backdrop_px.as_ref(),
             );
         }
+        if scene.recording {
+            draw_recording_badge(canvas, w);
+        }
         if scene.show_toolbar {
             draw_toolbar_placeholder(canvas, w, scene);
         }
     }
+}
+
+/// 录屏选区顶部提示：红点 + 一句话，明确「这不是截图」。
+fn draw_recording_badge(canvas: &Canvas, w: f32) {
+    let text = fraqon_i18n::t(fraqon_i18n::Key::RecordAreaHint);
+    let font = crate::annotate::ui_font(14.0, true);
+    let text_w = font.measure_str(&text, None).0;
+    let pill_w = (text_w + 58.0).max(240.0);
+    let pill = Rect::from_xywh((w - pill_w) / 2.0, 34.0, pill_w, 38.0);
+    let mut bg = Paint::default();
+    bg.set_anti_alias(true);
+    bg.set_color(skia_color(Color::rgba(0, 0, 0, 220)));
+    canvas.draw_round_rect(pill, 19.0, 19.0, &bg);
+    let mut dot = Paint::default();
+    dot.set_anti_alias(true);
+    dot.set_color(skia_color(Color::rgb(255, 69, 58)));
+    canvas.draw_circle((pill.left() + 22.0, pill.center_y()), 5.0, &dot);
+    let mut ink = Paint::default();
+    ink.set_anti_alias(true);
+    ink.set_color(skia_color(Color::rgb(255, 255, 255)));
+    let baseline = pill.center_y() + font.metrics().1.ascent.abs() / 2.0;
+    canvas.draw_str(&text, (pill.left() + 38.0, baseline), &font, &ink);
 }
 
 /// 全屏压暗。有底图且选区非空时，选区内部不压暗——用户看到的就是最终结果。
@@ -271,7 +299,11 @@ fn draw_selection(canvas: &Canvas, scene: &OverlayScene) {
 
     paint.set_style(PaintStyle::Stroke);
     paint.set_stroke_width(2.0);
-    paint.set_color(skia_color(theme.accent));
+    paint.set_color(skia_color(if scene.recording {
+        Color::rgb(255, 69, 58)
+    } else {
+        theme.accent
+    }));
     canvas.draw_rect(sel, &paint);
 
     // 八个控制点。

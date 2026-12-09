@@ -64,6 +64,7 @@ keys! {
     TrayRecord       => ["开始 / 停止 录屏", "Start / stop recording", "録画開始/停止", "開始 / 停止 錄影", "녹화 시작/중지", "Vidéo on/off", "Aufnahme-Taste", "Grabar on/off"],
     TrayRecordStop   => ["停止录屏", "Stop recording", "録画を停止", "停止錄影", "녹화 중지", "Arrêter la vidéo", "Aufnahme stoppen", "Detener grabación"],
     TrayRecordArea       => ["录屏（选区）", "Record area", "範囲を録画", "錄影（選區）", "영역 녹화", "Zone à filmer", "Bereich filmen", "Grabar un área"],
+    RecordAreaHint       => ["拖动选择录制区域，松手开始录制", "Drag to choose the recording area", "録画範囲をドラッグで選択", "拖曳選擇錄影範圍", "녹화 영역을 드래그", "Glissez pour choisir la zone", "Bereich zum Aufnehmen ziehen", "Arrastra para elegir el área"],
     TrayAudio       => ["开始 / 停止 录音", "Start / stop audio", "録音開始/停止", "開始 / 停止 錄音", "녹음 시작/중지", "Audio on/off", "Audio an/aus", "Audio on/off"],
     TrayClipboard       => ["剪贴板历史", "Clipboard history", "クリップボード", "剪貼簿歷史", "클립보드", "Presse-papiers", "Zwischenablage", "Portapapeles"],
     TrayPinLib       => ["打开贴图库", "Open pin library", "ピン一覧", "開啟貼圖庫", "고정 보관함", "Bibliothèque", "Pin-Bibliothek", "Biblioteca"],
