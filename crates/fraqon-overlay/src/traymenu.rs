@@ -70,12 +70,6 @@ pub fn entries(keys: &fraqon_config::Hotkeys) -> Vec<Entry> {
             section: true,
         },
         Entry {
-            label: t(Key::TrayRepeat).into(),
-            hint: hint(HotkeySlot::Last),
-            id: "last",
-            section: false,
-        },
-        Entry {
             label: t(Key::TrayScroll).into(),
             hint: hint(HotkeySlot::Long),
             id: "long",

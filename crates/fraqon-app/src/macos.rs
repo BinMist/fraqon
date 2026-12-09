@@ -44,7 +44,6 @@ pub(crate) enum MenuAction {
     /// 直接截光标下面的那块窗口，不用框选。
     /// 以光标为中心截一块 400 × 300。
     /// 复用上一次确认的选区。
-    CaptureLast,
     /// 滚动长截图：先框一条，之后自动滚着抓、拼成一张长图。
     CaptureLong,
     /// 多窗口：点几个窗口，排成一列拼成一张。
@@ -3323,14 +3322,6 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Capture) => {
                 self.schedule_capture(event_loop, CaptureMode::Area)
             }
-            AppEvent::Menu(MenuAction::CaptureLast) => {
-                if self.settings.last_region.is_none() {
-                    tracing::info!("还没有上次区域，这次退回手动框选");
-                    self.schedule_capture(event_loop, CaptureMode::Area);
-                } else {
-                    self.schedule_capture(event_loop, CaptureMode::LastRegion);
-                }
-            }
             AppEvent::ProbeTray => {
                 let rect = self.tray.as_ref().and_then(|t| t.rect());
                 tracing::info!("托盘矩形（事件循环后）：物理 {rect:?}");
@@ -3891,11 +3882,6 @@ impl App {
             });
         };
         push("截图", PaletteRun::Builtin(M::Capture), "Fraqon");
-        push(
-            "重复上次区域",
-            PaletteRun::Builtin(M::CaptureLast),
-            "Fraqon",
-        );
         push("滚动长截图", PaletteRun::Builtin(M::CaptureLong), "Fraqon");
         push("多窗口截图", PaletteRun::Builtin(M::CaptureMulti), "Fraqon");
         push("贴图剪贴板", PaletteRun::Builtin(M::PinClipboard), "Fraqon");
@@ -5647,7 +5633,6 @@ fn stamp() -> String {
 fn action_for(id: &str) -> Option<MenuAction> {
     Some(match id {
         "capture" => MenuAction::Capture,
-        "last" => MenuAction::CaptureLast,
         "long" => MenuAction::CaptureLong,
         "multi" => MenuAction::CaptureMulti,
         "pinclip" => MenuAction::PinClipboard,
