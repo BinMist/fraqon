@@ -247,8 +247,9 @@ func record(_ opts: Options) async -> (Recorder, SCStream) {
     }
 
     let codec: AVVideoCodecType = opts.codec == "hevc" ? .hevc : .h264
-    // 码率按像素面积给，粗略 ≈ 0.1 bit/pixel/frame，夹在 2–40 Mbps。
-    let bitrate = min(40_000_000, max(2_000_000, pixelW * pixelH * Int(opts.fps) / 10))
+    // 码率按像素面积给，≈ 0.16 bit/pixel/frame；上限 100 Mbps。
+    // 录屏里大量文字和细线，0.1 bpp 在 60 fps 下会明显发软。
+    let bitrate = min(100_000_000, max(4_000_000, pixelW * pixelH * Int(opts.fps) * 16 / 100))
     var compression: [String: Any] = [
         AVVideoAverageBitRateKey: bitrate,
         AVVideoMaxKeyFrameIntervalKey: Int(opts.fps) * 2,
