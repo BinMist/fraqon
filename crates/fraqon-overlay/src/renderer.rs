@@ -170,8 +170,9 @@ impl OverlayRenderer {
                 &paint,
             );
         }
-        // 有底图时把选区挖空，用户直接看到成品范围。
-        let hole = if self.backdrop.is_some() && !scene.selection.is_empty() {
+        // 选区一出现就挖空：底图还没到时也不能让选区盖着灰。
+        // 否则按下快捷键立刻拖，前 200–300 ms 里选区内仍是一层灰。
+        let hole = if !scene.selection.is_empty() {
             Some(scene.selection)
         } else {
             None
@@ -291,12 +292,9 @@ fn draw_selection(canvas: &Canvas, scene: &OverlayScene) {
     let theme = scene.theme;
     let sel = scene.selection;
 
-    // 选区内的图像会被单独合成，这里用一层高亮模拟。
+    // 选区里不再叠任何高亮：底图原样透出来，避免看起来发灰。
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
-    paint.set_color(skia_color(Color::rgba(255, 255, 255, 12)));
-    canvas.draw_rect(sel, &paint);
-
     paint.set_style(PaintStyle::Stroke);
     paint.set_stroke_width(2.0);
     paint.set_color(skia_color(if scene.recording {

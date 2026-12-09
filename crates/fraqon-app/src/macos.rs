@@ -5992,6 +5992,9 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64, origin: (f
         // 透明部分会露出窗口自己的底色（一片死灰），盖住整个桌面。
         ns_window.setOpaque(false);
         ns_window.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+        // 遮罩要贴到屏幕物理边缘；系统投影会在窗口四周留 1px 透明边，
+        // 看上去就是蒙版没铺满，顶部和右侧尤其明显。
+        ns_window.setHasShadow(false);
         ns_window.setLevel(NSStatusWindowLevel + 1);
         ns_window.setCollectionBehavior(
             ns_window.collectionBehavior()
