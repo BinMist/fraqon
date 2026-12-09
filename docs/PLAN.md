@@ -1597,3 +1597,13 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 原来只有两行干巴巴的按钮；改成真正的两步说明：① 打开系统设置，在「屏幕与系统音频录制」里勾选 Fraqon；② 勾选后重启 Fraqon，再点这里重新检查。
 - 引导窗高度从 300 收到 170，窗口不再留一大片空白；仍只在「未授权 + 首启没提示过」时弹一次，`perm_hint_shown` 落盘。
 - 联调钩子 `FRAQON_AUTOGUIDE`，截图 `/tmp/fq/guide2.png`。
+
+
+## §84 发布改走 Gitee Releases
+
+- 没有独立官网，也不再维护 `fraqon.app` 占位域名：仓库 `binsail/fraqon` 的 Releases 页承担下载页，根目录 `updates.json` 承担更新清单，`plugins/index.json` 承担插件市场索引，默认分支 `main`。
+- `scripts/release.sh` 打 `dist/release/Fraqon-<版本>-arm64.zip`，顺带生成根目录 `updates.json`（直接下载地址 + SHA-256 + 发布说明），并补空插件索引。
+- `scripts/check-gitee-release.sh` 校验本地 zip、包内 Info.plist、清单 SHA；设 `FRAQON_VERIFY_REMOTE=1` 时匿名回读 Gitee 附件再比一次。
+- `scripts/publish-gitee-release.sh` 用 Gitee OpenAPI 建发行版并上传附件，凭据直接取本机 git credential，不落盘 token。
+- 旧配置里的 `https://fraqon.app/*` 在 `Settings::sanitized` 中迁到 Gitee 地址；真机验证旧设置启动后日志拉取 `gitee.com/binsail/fraqon/raw/main/updates.json`，提示「已是最新版本 0.1.1」。
+- 已发布 `v0.1.0` 与补丁 `v0.1.1`；0.1.1 修的就是旧配置地址迁移。线上附件 SHA 与清单一致。
