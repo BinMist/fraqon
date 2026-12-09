@@ -1065,8 +1065,16 @@ impl App {
         // 此时指针还是十字，final 图里会永久留一个十字光标。
         // 只有「整屏直出」才按偏好带指针，和系统截图的行为一致。
         let shows_cursor = self.settings.capture_cursor && matches!(self.mode, CaptureMode::Full);
+        // 覆盖层已经上屏：把它的窗口号明确交给抓帧端，不能只靠 SCK 的窗口枚举，
+        // 枚举慢一拍就会把自己的半透明遮罩拍进底图。
+        let exclude = if self.mode == CaptureMode::Full {
+            None
+        } else {
+            self.window.as_deref().and_then(overlay_window_id)
+        };
         std::thread::spawn(move || {
-            let result = capture_once(warm, display, shows_cursor).map_err(|e| e.to_string());
+            let result = capture_once(warm, display, shows_cursor, exclude)
+                .map_err(|e| e.to_string());
             let _ = proxy.send_event(AppEvent::Frame(result));
         });
     }
@@ -5945,6 +5953,7 @@ fn capture_once(
     warm: Option<Arc<fraqon_capture_mac::MacCapture>>,
     display: usize,
     shows_cursor: bool,
+    exclude_window: Option<u32>,
 ) -> Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), fraqon_capture::CaptureError> {
     use fraqon_capture::ScreenCapture;
 
@@ -5963,8 +5972,28 @@ fn capture_once(
             capture
         }
     };
+    capture.set_exclude_window(exclude_window);
     let frame = capture.grab_display(display)?;
     Ok((frame, capture))
+}
+
+/// 取 winit 窗口对应的原生窗口号，抓帧端用它排掉覆盖层。
+fn overlay_window_id(window: &Window) -> Option<u32> {
+    use objc2::MainThreadMarker;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    if MainThreadMarker::new().is_none() {
+        return None;
+    }
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: ns_view 归 winit 所有，窗口存活；主线程上读取窗口号。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>();
+        view.window().map(|w| w.windowNumber().max(0) as u32)
+    }
 }
 
 /// 把覆盖层窗口提到菜单栏之上，并铺满整块屏幕。

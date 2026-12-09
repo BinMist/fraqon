@@ -124,6 +124,9 @@ pub struct MacCapture {
     /// 抓帧时是否把鼠标指针一起截进来（SCK 的 `showsCursor`）。
     /// 构造时定死：config 是缓存复用的，中途改值会让缓存里的 config 全部失效。
     shows_cursor: bool,
+    /// 本次必须排掉的覆盖层窗口号。SCK 枚举本进程窗口有延迟，
+    /// 只靠「本进程 + 大窗口」匹配会漏掉刚创建的覆盖层，导致遮罩被拍进底图。
+    exclude_window: Mutex<Option<u32>>,
     /// `filter + config` 复用缓存。两个理由：
     /// 1. SCK 每新建一套 config 都会在内部挂一份 IOSurface 尺寸的资源池，
     ///    实测每次新建后 RSS 永久 +24 MB（正好一帧整屏）；复用后不再增长。
@@ -197,6 +200,7 @@ impl MacCapture {
             displays,
             own: Mutex::new((None, Vec::new(), 0)),
             shows_cursor,
+            exclude_window: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
         })
     }
@@ -221,6 +225,18 @@ impl MacCapture {
         if let Ok(mut own) = self.own.lock() {
             own.0 = None;
         }
+    }
+
+    /// 指定本次抓帧必须排掉的窗口号（覆盖层）。
+    ///
+    /// 不能只依赖 `SCShareableContent` 的窗口列表：覆盖层刚 `orderFront` 时
+    /// 列表还没刷新，filter 会漏排它，底图里就带上一层我们自己的半透明遮罩，
+    /// 表现为「选区里还是灰的」，保存出来的成品也是灰的。
+    pub fn set_exclude_window(&self, window_id: Option<u32>) {
+        if let Ok(mut slot) = self.exclude_window.lock() {
+            *slot = window_id;
+        }
+        self.invalidate_window_cache();
     }
 
     pub fn grab_with_timing(&self, display: usize) -> Result<(Frame, StageTiming), CaptureError> {
@@ -257,29 +273,51 @@ impl MacCapture {
         let stale = slot.0.is_none_or(|at: Instant| at.elapsed() > Duration::from_millis(250));
         if stale {
             let pid = std::process::id() as i32;
-            if let Ok(content) = SCShareableContent::get() {
-                let windows: Vec<SCWindow> = content
-                    .windows()
-                    .into_iter()
-                    .filter(|window| {
-                        if !window
-                            .owning_application()
-                            .is_some_and(|app| app.process_id() == pid)
-                        {
-                            return false;
+            let expected = self.exclude_window.lock().ok().and_then(|slot| *slot);
+            let pid_windows = || -> Option<Vec<SCWindow>> {
+                let content = SCShareableContent::get().ok()?;
+                Some(
+                    content
+                        .windows()
+                        .into_iter()
+                        .filter(|window| {
+                            window
+                                .owning_application()
+                                .is_some_and(|app| app.process_id() == pid)
+                        })
+                        .filter(|window| {
+                            // 只排掉截图覆盖层：它也是本进程的窗口，但铺满整块屏，
+                            // 不排掉就会把「冻结画面 + 半透明遮罩」拍进截图里。
+                            // 设置窗、搜索窗这些也要能入镜——用户就是要截它们。
+                            if expected.is_some_and(|id| window.window_id() == id) {
+                                return true;
+                            }
+                            let frame = window.frame();
+                            window.title().as_deref() == Some("Fraqon")
+                                && self.displays.iter().any(|display| {
+                                    let points = display.info.points;
+                                    frame.size.width >= points.width * 0.9
+                                        && frame.size.height >= points.height * 0.9
+                                })
+                        })
+                        .collect(),
+                )
+            };
+            if let Some(mut windows) = pid_windows() {
+                // 窗口号已知时等它出现在 SCK 列表里，最多 ~500ms；
+                // 枚举刷新通常在几十毫秒内完成，等不到也只是损失一点延迟。
+                if let Some(id) = expected {
+                    for _ in 0..12 {
+                        if windows.iter().any(|window| window.window_id() == id) {
+                            break;
                         }
-                        // 只排掉截图覆盖层：它也是本进程的窗口，但铺满整块屏，
-                        // 不排掉就会把「冻结画面 + 半透明遮罩」拍进截图里。
-                        // 设置窗、搜索窗这些也要能入镜——用户就是要截它们。
-                        let frame = window.frame();
-                        window.title().as_deref() == Some("Fraqon")
-                            && self.displays.iter().any(|display| {
-                                let points = display.info.points;
-                                frame.size.width >= points.width * 0.9
-                                    && frame.size.height >= points.height * 0.9
-                            })
-                    })
-                    .collect();
+                        std::thread::sleep(Duration::from_millis(40));
+                        match pid_windows() {
+                            Some(next) => windows = next,
+                            None => break,
+                        }
+                    }
+                }
                 let fingerprint = windows.iter().fold(0u64, |acc, window| {
                     acc.wrapping_mul(1_000_003)
                         .wrapping_add(u64::from(window.window_id()))
