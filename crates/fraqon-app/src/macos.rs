@@ -42,7 +42,6 @@ use winit::window::{CursorIcon, Window, WindowLevel};
 pub(crate) enum MenuAction {
     Capture,
     /// 直接截光标下面的那块窗口，不用框选。
-    CaptureWindow,
     /// 以光标为中心截一块 400 × 300。
     CapturePreset,
     /// 复用上一次确认的选区。
@@ -3326,9 +3325,6 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Capture) => {
                 self.schedule_capture(event_loop, CaptureMode::Area)
             }
-            AppEvent::Menu(MenuAction::CaptureWindow) => {
-                self.schedule_capture(event_loop, CaptureMode::WindowUnderCursor)
-            }
             AppEvent::Menu(MenuAction::CapturePreset) => {
                 self.schedule_capture(event_loop, CaptureMode::Preset)
             }
@@ -3901,7 +3897,6 @@ impl App {
             });
         };
         push("截图", PaletteRun::Builtin(M::Capture), "Fraqon");
-        push("截取窗口", PaletteRun::Builtin(M::CaptureWindow), "Fraqon");
         push("预设区域", PaletteRun::Builtin(M::CapturePreset), "Fraqon");
         push(
             "重复上次区域",
@@ -5662,7 +5657,6 @@ fn stamp() -> String {
 fn action_for(id: &str) -> Option<MenuAction> {
     Some(match id {
         "capture" => MenuAction::Capture,
-        "window" => MenuAction::CaptureWindow,
         "preset" => MenuAction::CapturePreset,
         "last" => MenuAction::CaptureLast,
         "long" => MenuAction::CaptureLong,

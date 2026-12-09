@@ -71,12 +71,6 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
             section: true,
         },
         Entry {
-            label: t(Key::TrayWindow).into(),
-            hint: hint(HotkeySlot::Window),
-            id: "window",
-            section: false,
-        },
-        Entry {
             label: format!("{} {pw} × {ph}", t(Key::TrayPreset)),
             hint: hint(HotkeySlot::Preset),
             id: "preset",
