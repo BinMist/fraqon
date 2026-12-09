@@ -749,6 +749,14 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         // 截图页从 10 行涨到 12 行，48 会顶出页脚，压到 40 正好装下。
         (PrefsTab::Capture, _) => 40.0,
         (PrefsTab::Plugins, _) => 40.0,
+        // 关于页的信息行是「标题 + 一行说明」，44 太挤，放开到 52。
+        (
+            PrefsTab::About,
+            PrefsItem::AboutVersion
+            | PrefsItem::AboutBuild
+            | PrefsItem::AboutFeed
+            | PrefsItem::AboutPlugins,
+        ) => 52.0,
         _ => ROW_H,
     }
 }
@@ -1405,7 +1413,11 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             canvas,
             note,
             row.row.left() + 18.0,
-            cy + 15.0,
+            if matches!(row.kind, RowKind::Label) {
+                cy + 20.0
+            } else {
+                cy + 15.0
+            },
             10.5,
             theme.text_secondary,
             (hint_right - row.row.left() - 18.0).max(40.0),
@@ -1449,7 +1461,11 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
                 canvas,
                 &row.label,
                 label_x,
-                cy + 4.5,
+                if matches!(row.kind, RowKind::Label) {
+                    cy - 5.5
+                } else {
+                    cy + 4.5
+                },
                 13.0,
                 theme.text_primary,
                 (limit - label_x - 6.0).max(24.0),
