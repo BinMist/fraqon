@@ -1552,3 +1552,9 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 
 - 视效材质层是 `UnderWindowBackground`，半透明底色叠上去会发灰（实测 #EEEEEF）。面板底色 alpha 收到 248、浅色通道再向白提 25%，实测 #F6F6F8，接近系统菜单；深色不做提亮。
 - 首行仍是「偏好设置…」，截图 `/tmp/fq/tray-light2.png`。
+
+## §77 通用页「恢复默认快捷键」
+
+- 通用页底部新增一行「恢复默认快捷键 / 按预设表重排全部内置热键」，按钮「恢复默认」。
+- app 侧 `reset_hotkeys`：注销旧注册 → 用 `Settings::default().hotkeys.sanitized()` 重注册 → 成功才写 settings；失败整体回退原键并通知，不留下半套。
+- 验证：`cargo test --release` 全绿；真机通用页滚到底可见该行，截图 `/tmp/fq/reset-row.png`。

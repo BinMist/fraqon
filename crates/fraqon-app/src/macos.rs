@@ -4394,6 +4394,28 @@ impl App {
         }
     }
 
+    /// 把所有内置快捷键恢复成预设表。注册失败就整体回退，不留下半套热键。
+    fn reset_hotkeys(&mut self) {
+        let defaults = fraqon_config::Settings::default().hotkeys.sanitized();
+        let system = MacSystem::new();
+        system.unregister_hotkeys();
+        let results = register_all_hotkeys(&system, &defaults);
+        let plugin_map = register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
+        if results.iter().all(Result::is_ok) {
+            self.settings.hotkeys = defaults;
+            self.plugin_hotkey_map = plugin_map;
+            tracing::info!("快捷键已恢复默认");
+            notify("Fraqon", "已恢复默认快捷键");
+        } else {
+            tracing::error!("默认快捷键注册失败，保留原设置");
+            notify("Fraqon", "默认快捷键被系统或其他应用占用，未恢复");
+            system.unregister_hotkeys();
+            let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
+            self.plugin_hotkey_map =
+                register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
+        }
+    }
+
     /// 打开偏好设置。已经开着就提到前面，不重复建窗。
     /// 点菜单栏图标：开着就收，没开就在它下面铺一张自绘面板。
     fn toggle_menu(&mut self, event_loop: &ActiveEventLoop, anchor: tray_icon::Rect) {
@@ -5185,6 +5207,7 @@ impl App {
                     self.settings.tool_keys = fraqon_config::DEFAULT_TOOL_KEYS.to_owned();
                 }
             }
+            I::ResetHotkeys => self.reset_hotkeys(),
             I::PinButtons => self.settings.pin_buttons = !self.settings.pin_buttons,
             I::PinDoubleClick => self.settings.pin_double_click = !self.settings.pin_double_click,
             I::PinSingleSpace => self.settings.pin_single_space = !self.settings.pin_single_space,

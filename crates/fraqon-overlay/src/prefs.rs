@@ -134,6 +134,8 @@ pub enum PrefsItem {
     HotkeySlot(usize),
     Launch,
     CopyAfter,
+    /// 把所有内置快捷键恢复成预设表。
+    ResetHotkeys,
     Snap,
     Magnifier,
     Crosshair,
@@ -379,6 +381,12 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                     label: fraqon_i18n::t(fraqon_i18n::Key::SetCopyAfter),
                     hint: Some(fraqon_i18n::tr("TIFF 先行，PNG 随后追加到同一条目")),
                     kind: Toggle,
+                },
+                RowSpec {
+                    item: PrefsItem::ResetHotkeys,
+                    label: fraqon_i18n::tr("恢复默认快捷键"),
+                    hint: Some(fraqon_i18n::tr("按预设表重排全部内置热键")),
+                    kind: Action,
                 },
             ]);
             rows
