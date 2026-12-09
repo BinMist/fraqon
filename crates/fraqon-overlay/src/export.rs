@@ -32,16 +32,39 @@ impl Decoration {
         self.radius <= 0.0 && self.shadow <= 0.0
     }
 
-    /// 四周要留出的透明边（像素）。
-    pub fn padding(&self) -> i32 {
-        let shadow = (self.shadow * self.scale).round();
-        if shadow <= 0.0 {
-            0
-        } else {
-            // 高斯尾巴约 3σ，σ = shadow/2，所以 1.5×shadow 就够，再留 2 px 兜底。
-            (shadow * 1.5).round() as i32 + 2
+    /// 阴影在四个方向各留多少像素。
+    ///
+    /// 不再四周等宽：光影要向下压一点，顶部和左右收紧、底部多留，
+    /// 否则一圈等宽的灰边会像给图加了个方框。
+    fn metrics(&self) -> ShadowMetrics {
+        let blur = (self.shadow * self.scale).max(0.0);
+        if blur <= 0.0 {
+            return ShadowMetrics::default();
         }
+        let offset = blur * 0.22;
+        // 高斯尾巴约 3σ，σ = blur/2，取 1.35×blur 已经能包住可见过渡；
+        // 顶部不需要为下方偏移买单，单独收窄。
+        let side = (blur * 1.35).round() as i32 + 2;
+        let top = (blur * 1.0).round() as i32 + 2;
+        let bottom = (blur * 1.35 + offset).round() as i32 + 2;
+        ShadowMetrics { blur, offset, left: side, top, right: side, bottom }
     }
+
+    /// 四周要留出的最大透明边（像素），主要给单测和边界判断用。
+    pub fn padding(&self) -> i32 {
+        let m = self.metrics();
+        m.left.max(m.top).max(m.right).max(m.bottom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ShadowMetrics {
+    blur: f32,
+    offset: f32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 /// 给成品加圆角与投影。
@@ -56,9 +79,9 @@ pub fn decorate(frame: &Frame, deco: Decoration) -> Option<Frame> {
     if w <= 0 || h <= 0 || frame.rgba.len() < (w as usize * h as usize * 4) {
         return None;
     }
-    let pad = deco.padding();
-    let out_w = w + pad * 2;
-    let out_h = h + pad * 2;
+    let m = deco.metrics();
+    let out_w = w + m.left + m.right;
+    let out_h = h + m.top + m.bottom;
 
     let info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Unpremul, None);
     let data = Data::new_copy(&frame.rgba[..(w as usize * h as usize * 4)]);
@@ -69,15 +92,15 @@ pub fn decorate(frame: &Frame, deco: Decoration) -> Option<Frame> {
     canvas.clear(skia_safe::Color::TRANSPARENT);
 
     let body = Rect::from_xywh(
-        pad as f32,
-        pad as f32,
+        m.left as f32,
+        m.top as f32,
         w as f32,
         h as f32,
     );
     let radius_px = (deco.radius * deco.scale).max(0.0).min(w as f32 / 2.0);
 
-    if deco.shadow > 0.0 && pad > 0 {
-        draw_shadow(canvas, body, radius_px, deco.shadow * deco.scale, deco.shadow_rgb);
+    if deco.shadow > 0.0 && m.blur > 0.0 {
+        draw_shadow(canvas, body, radius_px, m.blur, m.offset, deco.shadow_rgb);
     }
 
     // 主体：圆角裁剪后画图。半径 0 就不裁剪，省掉一次 save/clip。
@@ -88,7 +111,7 @@ pub fn decorate(frame: &Frame, deco: Decoration) -> Option<Frame> {
     }
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
-    canvas.draw_image(&image, (pad as f32, pad as f32), Some(&paint));
+    canvas.draw_image(&image, (m.left as f32, m.top as f32), Some(&paint));
     canvas.restore();
 
     let mut bytes = vec![0u8; (out_w * out_h * 4) as usize];
@@ -113,9 +136,10 @@ fn draw_shadow(
     body: skia_safe::Rect,
     radius_px: f32,
     blur_px: f32,
+    offset_y: f32,
     rgb: (u8, u8, u8),
 ) {
-    use skia_safe::{BlurStyle, MaskFilter, Paint, RRect};
+    use skia_safe::{BlurStyle, MaskFilter, Paint, RRect, Rect};
 
     let (r, g, b) = rgb;
     let mut paint = Paint::default();
@@ -123,10 +147,32 @@ fn draw_shadow(
     paint.set_style(skia_safe::PaintStyle::Fill);
     // sigma 取模糊半径的一半，是 Skia 里「看着像这么大一团」的惯用换算。
     paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, blur_px / 2.0, None));
-    // 模糊边缘本身会衰减，起始色不用太实；90 差不多是 macOS 阴影的量级。
-    paint.set_color(skia_safe::Color::from_argb(90, r, g, b));
-    let rrect = RRect::new_rect_xy(body, radius_px, radius_px);
-    canvas.draw_rrect(rrect, &paint);
+    // 模糊边缘本身会衰减。iShot 的阴影比一圈纯黑轻很多，这里压到 52，
+    // 再下面补一层更散的，近处收得住、远处也不硬。
+    paint.set_color(skia_safe::Color::from_argb(52, r, g, b));
+    let near = RRect::new_rect_xy(
+        Rect::from_xywh(body.left, body.top + offset_y, body.width(), body.height()),
+        radius_px,
+        radius_px,
+    );
+    canvas.draw_rrect(near, &paint);
+
+    let mut wide = Paint::default();
+    wide.set_anti_alias(true);
+    wide.set_style(skia_safe::PaintStyle::Fill);
+    wide.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, blur_px * 0.95, None));
+    wide.set_color(skia_safe::Color::from_argb(22, r, g, b));
+    let far = RRect::new_rect_xy(
+        Rect::from_xywh(
+            body.left,
+            body.top + offset_y * 1.6,
+            body.width(),
+            body.height(),
+        ),
+        radius_px,
+        radius_px,
+    );
+    canvas.draw_rrect(far, &wide);
 }
 
 #[cfg(test)]
@@ -202,15 +248,16 @@ mod tests {
             },
         )
         .expect("阴影应该能处理");
-        let pad = (10.0f32 * 1.5).round() as i32 + 2;
-        assert_eq!(out.size.width as i32, 40 + pad * 2);
-        assert_eq!(out.size.height as i32, 30 + pad * 2);
+        let deco = Decoration { radius: 4.0, shadow: 10.0, shadow_rgb: (0, 0, 0), scale: 1.0 };
+        let m = deco.metrics();
+        assert_eq!(out.size.width as i32, 40 + m.left + m.right);
+        assert_eq!(out.size.height as i32, 30 + m.top + m.bottom);
         // 画布最外一圈是透明的（阴影不铺满整张）。
         assert_eq!(pixel(&out, 0, 0)[3], 0);
         // 主体位置不变，只是整体平移了 padding。
-        assert_eq!(pixel(&out, pad + 20, pad + 15), [255, 0, 0, 255]);
+        assert_eq!(pixel(&out, m.left + 20, m.top + 15), [255, 0, 0, 255]);
         // 主体边缘外侧有阴影：不是全透明，也不是全不透明。
-        let edge = pixel(&out, pad + 1, pad + 15);
+        let edge = pixel(&out, m.left + 1, m.top + 15);
         assert!(edge[3] > 0, "主体左侧应该有阴影");
     }
 
@@ -222,8 +269,8 @@ mod tests {
             shadow_rgb: (0, 0, 0),
             scale: 2.0,
         };
-        // 10 pt 在 2x 上是 20 px，×1.5 得 30，再 +2 兜底。
-        assert_eq!(deco.padding(), 32);
+        // 10 pt 在 2x 上是 20 px，左右 1.35× 后取 29，顶部 22，底部 33。
+        assert_eq!(deco.padding(), 33);
     }
 
     #[test]

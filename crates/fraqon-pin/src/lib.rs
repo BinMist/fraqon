@@ -105,6 +105,25 @@ impl PinState {
     }
 }
 
+
+/// 以光标为锚点缩放：图片上被指到的那一点保持不动，窗口向四周长/收。
+///
+/// `anchor` 是光标在窗口内相对左上角的逻辑坐标。旧实现固定左上角，
+/// 放大时图往右下跑，和 iShot 的「滚轮放大光标下的内容」手感不一样。
+pub fn zoom_anchor(
+    origin: Point<Logical>,
+    old: Size,
+    new: Size,
+    anchor: Point<Logical>,
+) -> Point<Logical> {
+    let rx = if old.width > 0.0 { (anchor.x / old.width).clamp(0.0, 1.0) } else { 0.5 };
+    let ry = if old.height > 0.0 { (anchor.y / old.height).clamp(0.0, 1.0) } else { 0.5 };
+    Point::new(
+        origin.x + anchor.x - new.width * rx,
+        origin.y + anchor.y - new.height * ry,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +203,23 @@ mod tests {
         let mut pin = PinState::new(origin());
         pin.set_origin(Point::new(12.5, -3.0));
         assert_eq!(pin.origin(), Point::new(12.5, -3.0));
+    }
+
+    #[test]
+    fn zoom_anchor_keeps_the_point_under_the_cursor() {
+        let before = Size::new(400.0, 300.0);
+        let after = Size::new(800.0, 600.0);
+        // 光标在窗口中心 (200,150)，放大后窗口左上角应往左上退 200/150。
+        let next = zoom_anchor(Point::new(100.0, 100.0), before, after, Point::new(200.0, 150.0));
+        assert_eq!(next, Point::new(-100.0, -50.0));
+        // 原光标点在新窗口里的相对位置还是中心（光标全局坐标 = origin + anchor）。
+        assert!((300.0 - next.x) / after.width - 0.5 < 0.0001);
+        assert!((250.0 - next.y) / after.height - 0.5 < 0.0001);
+    }
+
+    #[test]
+    fn zoom_anchor_at_top_left_does_not_move_window() {
+        let next = zoom_anchor(Point::new(100.0, 100.0), Size::new(400.0, 300.0), Size::new(800.0, 600.0), Point::new(0.0, 0.0));
+        assert_eq!(next, Point::new(100.0, 100.0));
     }
 }

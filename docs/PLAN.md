@@ -1642,3 +1642,9 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 第一层根因是面板窗口在 App 尚未完成激活时出现，AppKit 把第一下鼠标当成激活点击，`acceptsFirstMouse` 默认不接收，菜单窗口收不到 `MouseInput`。修复：托盘面板窗口显式 `.with_accepts_first_mouse(true)`。
 - 加完 `acceptsFirstMouse` 后菜单点击已经能命中 `capture`，但 `open` 启动下覆盖层仍一闪就没。临时落盘日志抓到 `capture failed: screen recording permission denied`：从终端直接跑二进制时，屏幕录制授权记在终端进程上，所以正常；从 LaunchServices 启动时授权必须记在 Fraqon 自己身上，而本机这条 TCC 记录并没批。
 - 第二层修复：抓帧返回 `permission denied` 时不再静默 `end_capture`，而是把已有的权限引导窗顶出来，告诉用户去「屏幕与系统音频录制」里勾选 Fraqon。不在建窗前用 `CGPreflightScreenCaptureAccess()` 预判——§86 已记录 macOS 26 上它授权后仍可能返回 false，会把正常截图一起挡掉。
+## §89 阴影贴合 iShot 与贴图光标锚点缩放（0.1.7）
+
+- 用户验收指出成品阴影太大、贴图滚轮缩放不符合 iShot 手感。本机 iShot Pro 2.6.9 的阴影是更轻、向下压的一团，不是四周等宽的灰框。
+- `export.rs` 的阴影改为非对称留白：左右 `1.35×blur+2`、顶部 `1.0×blur+2`、底部额外加 `0.22×blur` 的偏移。起始 alpha 从 90 压到 52，再叠一层 alpha 22、更散的高斯，近处收得住、远处不硬。
+- Fraqon 本机阴影从 30 pt 调到 18 pt，对齐 iShot 设置页的常用档位；成品不再出现一圈明显灰色遮罩。
+- 贴图滚轮缩放原来锚定左上角，放大时整张图往右下跑。`fraqon_pin::zoom_anchor` 改为按光标在窗口内的相对位置换算新原点，放大缩小都保持光标压着的像素不动，和 iShot 一致。

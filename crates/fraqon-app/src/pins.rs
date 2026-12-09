@@ -140,15 +140,28 @@ impl PinWindow {
     }
 
     /// 把攒下的滚轮步数一次应用：改窗口尺寸 + 重画一张。
+    ///
+    /// 缩放锚点取光标：光标压着哪个像素，放大缩小后那个像素还在原地。
+    /// 旧版固定左上角，放大时整张图会往右下跑，手感离 iShot 很远。
     pub(crate) fn flush_zoom(&mut self) {
         let steps = std::mem::take(&mut self.zoom_pending);
-        if steps == 0.0 || !self.state.zoom_by_step(steps) {
+        if steps == 0.0 {
             return;
         }
-        let logical = self.state.window_size(self.frame.size, self.frame.scale);
+        let old = self.state.window_size(self.frame.size, self.frame.scale);
+        if !self.state.zoom_by_step(steps) {
+            return;
+        }
+        let next = self.state.window_size(self.frame.size, self.frame.scale);
+        let scale = self.frame.scale.max(0.01);
+        let anchor = Point::new(self.cursor.x / scale, self.cursor.y / scale);
+        let origin = fraqon_pin::zoom_anchor(self.state.origin(), old, next, anchor);
+        self.state.set_origin(origin);
         let _ = self
             .window
-            .request_inner_size(LogicalSize::new(logical.width, logical.height));
+            .request_inner_size(LogicalSize::new(next.width, next.height));
+        self.window
+            .set_outer_position(LogicalPosition::new(origin.x, origin.y));
         self.render();
     }
 
