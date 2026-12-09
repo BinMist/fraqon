@@ -148,6 +148,9 @@ keys! {
     ShelfHint         => ["点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look", "Click to copy · ⌥ drag as file · Space for Quick Look", "クリックでコピー · ⌥ でファイルとしてドラッグ · スペースで Quick Look", "點一下寫回剪貼簿 · ⌥ 拖成檔案 · 空白鍵 Quick Look", "클릭하면 복사 · ⌥ 파일로 드래그 · Space로 Quick Look", "Clic pour copier · ⌥ glisser en fichier · Espace pour Quick Look", "Klick kopiert · ⌥ als Datei ziehen · Leertaste für Quick Look", "Clic para copiar · ⌥ arrastrar como archivo · Espacio para Quick Look"],
     PinLibHint        => ["⌥ 拖出到 Finder · 空格 Quick Look", "⌥ drag to Finder · Space for Quick Look", "⌥ で Finder へドラッグ · スペースで Quick Look", "⌥ 拖到 Finder · 空白鍵 Quick Look", "⌥ Finder로 드래그 · Space로 Quick Look", "⌥ glisser vers Finder · Espace pour Quick Look", "⌥ in Finder ziehen · Leertaste für Quick Look", "⌥ arrastrar a Finder · Espacio para Quick Look"],
     PinLibTitle       => ["贴图库", "Pin library", "ピンライブラリ", "貼圖庫", "고정 라이브러리", "Bibliothèque d'épingles", "Pin-Bibliothek", "Biblioteca de fijados"],
+    ShotLibTitle      => ["截图成品库", "Screenshot library", "スクリーンショット履歴", "截圖成品庫", "스크린샷 보관함", "Bibliothèque de captures", "Screenshot-Bibliothek", "Biblioteca de capturas"],
+    ShotLibHint       => ["单击用预览打开 · ⌥ 拖出到 Finder · 空格 Quick Look", "Click to open · ⌥ drag out · Space Quick Look", "クリックで開く · ⌥ ドラッグ · スペースでプレビュー", "點擊用預覽開啟 · ⌥ 拖出 · 空白鍵 Quick Look", "클릭해 열기 · ⌥ 끌어내기 · 스페이스 미리보기", "Cliquer pour ouvrir · ⌥ glisser · Espace aperçu", "Klick zum Öffnen · ⌥ ziehen · Leertaste Vorschau", "Clic para abrir · ⌥ arrastrar · Espacio vista rápida"],
+    ShotLibEmpty      => ["截图目录里还没有成品", "No screenshots yet", "スクリーンショットがまだありません", "截圖目錄裡還沒有成品", "아직 스크린샷이 없습니다", "Aucune capture pour l'instant", "Noch keine Screenshots", "Aún no hay capturas"],
 
     // —— 通用页补充 ——
     SlotPin       => ["贴图剪贴板内容", "Pin clipboard content", "貼り付けピン", "貼圖剪貼簿內容", "클립보드 고정", "Épingler copie", "Bild anheften", "Fijar copia"],

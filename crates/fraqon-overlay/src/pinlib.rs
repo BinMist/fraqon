@@ -77,7 +77,7 @@ pub fn layout(width: f32, height: f32, count: usize, scroll: f32) -> Layout {
     let content = PAD * 2.0 + rows as f32 * ch + rows.saturating_sub(1) as f32 * GAP;
     Layout {
         cards,
-        max_scroll: (content - height).max(0.0),
+        max_scroll: (content + 26.0 - height).max(0.0),
         empty: count == 0,
     }
 }
@@ -242,8 +242,13 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
         );
     }
 
-    // 底栏提示：告诉用户还能拖出去 / 空格预览。
+    // 底栏提示：先铺一层底色，把滚到下面的卡片盖住，否则文字会和缩略图叠在一起。
     if !scene.hint.is_empty() {
+        fill(
+            canvas,
+            Rect::from_xywh(0.0, lh - 30.0, lw, 30.0),
+            scene.theme.background,
+        );
         let font = ui_font(12.0, false);
         let width = font.measure_str(scene.hint, None).0;
         text_at(

@@ -69,6 +69,8 @@ pub(crate) enum MenuAction {
     Audio,
     /// ⌥F：把贴图库（所有贴图）提到前面。
     PinLib,
+    /// 截图成品库：保存目录里的历史成品。
+    ShotLib,
     Shelf,
     /// ⌥K：OCR 索引里搜字。
     Search,
@@ -435,6 +437,8 @@ struct App {
     system_dark: bool,
     /// 偏好设置窗口。同一时刻最多一个，重复打开就提到前面。
     prefs: Option<crate::prefs::PrefsWindow>,
+    /// 设置页页内提示条的出现时间；到点自动清掉。
+    prefs_notice_at: Option<Instant>,
     /// 贴图库 / 文字结果窗。同一时刻最多一个。
     panel: Option<crate::panels::Panel>,
     /// 这次会话的成品要不要二次加工（壳 / OCR / 翻译）。
@@ -534,6 +538,7 @@ impl App {
             settings: Settings::default(),
             system_dark: false,
             prefs: None,
+            prefs_notice_at: None,
             panel: None,
             post: PostProcess::None,
             recorder: None,
@@ -2232,6 +2237,72 @@ impl App {
         tracing::info!("贴图库：{} 张贴图", self.pins.len());
     }
 
+    /// 截图成品库：扫截图保存目录，按修改时间倒序取最近 60 张成品。
+    fn shot_library(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(panel) = self.panel.as_ref() {
+            panel.window.focus_window();
+            panel.redraw();
+            return;
+        }
+        let dir = self.settings.target_dir();
+        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> =
+            std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let ext = path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "tiff" | "heic" | "webp") {
+                        return None;
+                    }
+                    let modified = entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH);
+                    Some((modified, path))
+                })
+                .collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        files.truncate(60);
+
+        let mut frames = Vec::new();
+        let mut paths = Vec::new();
+        let mut labels = Vec::new();
+        for (modified, path) in files {
+            let Some(frame) = frame_from_file(&path) else {
+                continue;
+            };
+            let when: chrono::DateTime<chrono::Local> = modified.into();
+            labels.push(format!("{} · {}", when.format("%m-%d %H:%M"), label_of(&frame)));
+            paths.push(path);
+            frames.push(frame);
+        }
+        if frames.is_empty() {
+            notify(
+                "Fraqon",
+                fraqon_i18n::t(fraqon_i18n::Key::ShotLibEmpty),
+            );
+            return;
+        }
+        crate::prefs::set_activation_policy(true);
+        let items: Vec<(&Frame, String)> = frames
+            .iter()
+            .zip(labels.iter())
+            .map(|(frame, label)| (frame, label.clone()))
+            .collect();
+        let Some(panel) = crate::panels::Panel::new_shots(event_loop, items, paths) else {
+            tracing::error!("截图成品库窗口建不出来");
+            return;
+        };
+        self.show_panel(panel);
+        tracing::info!("截图成品库：{} 张", frames.len());
+    }
+
     /// 按当前历史 / 手写便签拼出绳上的全部卡片（按容量截断，绳尾永远是「＋」）。
     fn build_shelf_cards(&self) -> Vec<crate::panels::ShelfCard> {
         let shown = usize::from(self.settings.shelf_keep.max(1));
@@ -2445,6 +2516,15 @@ impl App {
         match action {
             crate::panels::Action::None => {}
             crate::panels::Action::Close => self.close_panel(),
+            crate::panels::Action::OpenShot(index) => {
+                let path = self.panel.as_ref().and_then(|panel| panel.shot_path(index));
+                self.close_panel();
+                if let Some(path) = path {
+                    if let Err(err) = std::process::Command::new("open").arg(&path).spawn() {
+                        tracing::warn!("打不开 {}：{err}", path.display());
+                    }
+                }
+            }
             crate::panels::Action::Guide(index) => self.run_guide(index),
             crate::panels::Action::MarketInstall(index) => {
                 let _ = self.proxy.send_event(AppEvent::MarketConfirm(index));
@@ -2970,7 +3050,14 @@ impl ApplicationHandler<AppEvent> for App {
                 .unwrap_or(PrefsTab::General);
             self.open_prefs_tab(event_loop, tab);
         }
+        // 联调钩子：`FRAQON_NOTICE=…` 直接显示一条页内提示（截图验证用）。
+        if let Ok(message) = std::env::var("FRAQON_NOTICE") {
+            self.show_prefs_notice(&message);
+        }
         // 开发/演示用：带 `--capture` 启动就直接截一张，不用按 F1。
+        if std::env::args().any(|arg| arg == "--shotlib") {
+            self.shot_library(event_loop);
+        }
         if std::env::args().any(|arg| arg == "--capture") && self.window.is_none() {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, CaptureMode::Area);
@@ -3257,6 +3344,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
+            AppEvent::Menu(MenuAction::ShotLib) => self.shot_library(event_loop),
             AppEvent::Menu(MenuAction::Clipboard) => {
                 if self.panel.as_ref().is_some_and(|panel| panel.is_clipboard()) {
                     self.close_panel();
@@ -3412,6 +3500,17 @@ impl ApplicationHandler<AppEvent> for App {
             self.open_record_editor(event_loop, &path);
         }
         let now = Instant::now();
+        // 页内提示条 4 秒后自己消失，不用用户手动关。
+        if let Some(at) = self.prefs_notice_at
+            && now.duration_since(at) > std::time::Duration::from_secs(4)
+        {
+            self.prefs_notice_at = None;
+            let theme = self.panel_theme();
+            if let Some(prefs) = self.prefs.as_mut() {
+                prefs.notice = None;
+                prefs.render(&self.settings, theme);
+            }
+        }
         // 真正该退 Accessory 了：所有窗口都关着，且已过缓冲期。
         if let Some(at) = self.downgrade_at
             && now >= at
@@ -3773,6 +3872,7 @@ impl App {
         push("多窗口截图", PaletteRun::Builtin(M::CaptureMulti), "Fraqon");
         push("贴图剪贴板", PaletteRun::Builtin(M::PinClipboard), "Fraqon");
         push("贴图库", PaletteRun::Builtin(M::PinLib), "Fraqon");
+        push("截图成品库", PaletteRun::Builtin(M::ShotLib), "Fraqon");
         push("剪贴板历史", PaletteRun::Builtin(M::Clipboard), "Fraqon");
         push("晾衣绳", PaletteRun::Builtin(M::Shelf), "Fraqon");
         push("新建便签", PaletteRun::Builtin(M::NewNote), "Fraqon");
@@ -3895,7 +3995,7 @@ impl App {
         use fraqon_overlay::clipview;
         let rows = vec![
             clipview::Row {
-                text: fraqon_i18n::t(fraqon_i18n::Key::GuideOpenSettings).to_owned(),
+                text: "① 打开系统设置，在「屏幕与系统音频录制」里勾选 Fraqon".to_owned(),
                 when: String::new(),
                 kind: clipview::Kind::Text,
                 thumb: None,
@@ -3903,7 +4003,7 @@ impl App {
                 source: String::new(),
             },
             clipview::Row {
-                text: fraqon_i18n::t(fraqon_i18n::Key::GuideRecheck).to_owned(),
+                text: "② 勾选后重启 Fraqon，再点这里重新检查".to_owned(),
                 when: String::new(),
                 kind: clipview::Kind::Text,
                 thumb: None,
@@ -4429,6 +4529,16 @@ impl App {
 
     /// 换某一个槽位的快捷键：先注销全部再注册；有一个注册失败就整体回退到旧设置，
     /// 别让用户手里一半快捷键能用、一半不能用。
+    /// 在设置页顶部浮一条红色提示；冲突不再只靠系统通知，窗口里能直接看到。
+    fn show_prefs_notice(&mut self, message: &str) {
+        let theme = self.panel_theme();
+        if let Some(prefs) = self.prefs.as_mut() {
+            prefs.notice = Some(message.to_owned());
+            prefs.render(&self.settings, theme);
+        }
+        self.prefs_notice_at = Some(Instant::now());
+    }
+
     fn apply_hotkey(&mut self, slot: HotkeySlot, combo: KeyCombo) {
         // 先查内置槽位有没有撞键。Carbon 不允许同一进程重复注册同一组合，
         // 旧逻辑会让 sanitized 把后来者退回默认值，结果仍和前者相同，注册失败后
@@ -4437,14 +4547,10 @@ impl App {
             .iter()
             .find(|other| **other != slot && other.get(&self.settings.hotkeys) == &combo)
         {
-            let message = format!(
-                "{} 已经被「{}」使用，请先改掉那一个",
-                combo.label(),
-                owner.label()
-            );
+            let message = format!("{} 已被「{}」占用", combo.label(), owner.label());
             tracing::warn!("快捷键冲突：{message}");
-            notify("Fraqon", &message);
             self.resume_hotkeys();
+            self.show_prefs_notice(&message);
             let theme = self.panel_theme();
             if let Some(prefs) = self.prefs.as_mut() {
                 prefs.render(&self.settings, theme);
@@ -4469,7 +4575,7 @@ impl App {
             self.persist();
         } else {
             tracing::error!("新快捷键有注册失败的，整体回退");
-            notify("Fraqon", "这个组合被系统或其他应用占用，换一个试试");
+            self.show_prefs_notice("该组合被其他应用占用，换一个");
             // 回退前必须先把这次刚挂上的注销掉，否则旧键会撞成「已注册」全部失败，
             // 结果是一条热键都不剩。
             system.unregister_hotkeys();
@@ -5418,6 +5524,37 @@ fn parse_video_size(text: &str) -> Option<(f32, f32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// 从保存目录里的图片文件还原成 Frame（解码成 RGBA8）。
+fn frame_from_file(path: &std::path::Path) -> Option<Frame> {
+    let bytes = std::fs::read(path).ok()?;
+    let image = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&bytes))?;
+    let (w, h) = (image.width(), image.height());
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let info = skia_safe::ImageInfo::new(
+        (w, h),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Unpremul,
+        None,
+    );
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    if !image.read_pixels(
+        &info,
+        &mut rgba,
+        w as usize * 4,
+        (0, 0),
+        skia_safe::image::CachingHint::Allow,
+    ) {
+        return None;
+    }
+    Some(Frame {
+        size: fraqon_core::Size::new(f64::from(w), f64::from(h)),
+        scale: 2.0,
+        rgba: std::sync::Arc::from(rgba),
+    })
+}
+
 /// 贴图库里每张图下面的说明：物理像素尺寸。
 fn label_of(frame: &Frame) -> String {
     format!(
@@ -5486,6 +5623,7 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "recordarea" => MenuAction::RecordArea,
         "audio" => MenuAction::Audio,
         "pinlib" => MenuAction::PinLib,
+        "shotlib" => MenuAction::ShotLib,
         "clipboard" => MenuAction::Clipboard,
         "shelf" => MenuAction::Shelf,
         "search" => MenuAction::Search,

@@ -179,6 +179,12 @@ pub fn entries(preset: (u16, u16), keys: &fraqon_config::Hotkeys) -> Vec<Entry> 
             section: true,
         },
         Entry {
+            label: t(Key::ShotLibTitle).into(),
+            hint: None,
+            id: "shotlib",
+            section: false,
+        },
+        Entry {
             label: t(Key::TrayReveal).into(),
             hint: None,
             id: "reveal",

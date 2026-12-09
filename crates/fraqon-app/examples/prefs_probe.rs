@@ -80,6 +80,7 @@ fn main() {
                     remove_confirm: None,
                     expanded_plugin: None,
                     about: None,
+                    notice: std::env::var("FRAQON_PROBE_NOTICE").ok().as_deref(),
                     scroll: std::env::var("FRAQON_PROBE_SCROLL")
                         .ok()
                         .and_then(|v| v.parse().ok())

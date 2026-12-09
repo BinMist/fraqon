@@ -37,6 +37,8 @@ const TEXT_H: f64 = 420.0;
 
 pub(crate) enum Kind {
     Library,
+    /// 截图成品库：扫保存目录得到的历史成品，点开看文件、⌥ 拖出。
+    Shots,
     Text {
         body: String,
     },
@@ -78,6 +80,8 @@ pub(crate) struct RecordUi {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     None,
+    /// 截图成品库：用系统默认应用打开第 n 个文件。
+    OpenShot(usize),
     Close,
     /// 把第 n 张贴图提到最前。
     Raise(usize),
@@ -189,6 +193,8 @@ pub(crate) struct Panel {
     /// 绳上第一张被挤掉的那次下落动画的起点。
     shelf_drop: Option<std::time::Instant>,
 
+    /// 截图成品库每一项对应的文件路径。
+    shot_paths: Vec<std::path::PathBuf>,
     hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
     /// 晾衣绳的动画时钟（Panel 打开那一刻）。
@@ -209,6 +215,24 @@ impl Panel {
         let title = format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::PinLibTitle));
         let mut panel = Self::new(event_loop, &title, LIBRARY_W, LIBRARY_H, Kind::Library)?;
         panel.set_items(items);
+        Some(panel)
+    }
+
+    /// 截图成品库：数据源是保存目录里的文件，不是内存里的贴图。
+    pub(crate) fn new_shots(
+        event_loop: &ActiveEventLoop,
+        items: Vec<(&Frame, String)>,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Option<Self> {
+        let mut panel = Self::new(
+            event_loop,
+            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ShotLibTitle)),
+            LIBRARY_W,
+            LIBRARY_H,
+            Kind::Shots,
+        )?;
+        panel.set_items(items);
+        panel.shot_paths = paths;
         Some(panel)
     }
 
@@ -367,7 +391,7 @@ impl Panel {
             event_loop,
             &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::GuideTitle)),
             f64::from(clipview::PANEL_W),
-            300.0,
+            170.0,
             Kind::Guide,
             false,
             true,
@@ -377,7 +401,7 @@ impl Panel {
             .window
             .request_inner_size(winit::dpi::LogicalSize::new(
                 f64::from(clipview::PANEL_W),
-                300.0,
+                170.0,
             ));
         panel.center_top();
         panel.clip_all = rows;
@@ -613,6 +637,7 @@ impl Panel {
             kind,
             images: Vec::new(),
             labels: Vec::new(),
+            shot_paths: Vec::new(),
             size,
             scale,
             cursor: PhysicalPosition::new(0.0, 0.0),
@@ -774,7 +799,7 @@ impl Panel {
             self.window.request_redraw();
         }
         match &self.kind {
-            Kind::Library => {
+            Kind::Library | Kind::Shots => {
                 let items: Vec<pinlib::Item> = self
                     .images
                     .iter()
@@ -784,7 +809,11 @@ impl Panel {
                         label: label.clone(),
                     })
                     .collect();
-                let hint = fraqon_i18n::t(fraqon_i18n::Key::PinLibHint);
+                let hint = if matches!(self.kind, Kind::Shots) {
+                    fraqon_i18n::t(fraqon_i18n::Key::ShotLibHint)
+                } else {
+                    fraqon_i18n::t(fraqon_i18n::Key::PinLibHint)
+                };
                 let scene = pinlib::Scene {
                     hint,
                     items: &items,
@@ -1381,6 +1410,10 @@ impl Panel {
         self.clip_rows.get(visible).map(|row| row.index)
     }
 
+    pub(crate) fn shot_path(&self, index: usize) -> Option<std::path::PathBuf> {
+        self.shot_paths.get(index).cloned()
+    }
+
     pub(crate) fn record_path(&self) -> Option<&std::path::Path> {
         self.record.as_ref().map(|r| r.path.as_path())
     }
@@ -1394,7 +1427,7 @@ impl Panel {
         }
         let (x, y) = self.logical(self.cursor);
         match &self.kind {
-            Kind::Library => {
+            Kind::Library | Kind::Shots => {
                 let layout = pinlib::layout(self.lw(), self.lh(), self.images.len(), self.scroll);
                 self.hover = pinlib::hit(&layout, x, y);
             }
@@ -1444,7 +1477,7 @@ impl Panel {
     fn click(&mut self) -> Action {
         let (x, y) = self.logical(self.cursor);
         match &self.kind {
-            Kind::Library => {
+            Kind::Library | Kind::Shots => {
                 let layout = pinlib::layout(self.lw(), self.lh(), self.images.len(), self.scroll);
                 let Some(index) = pinlib::hit(&layout, x, y) else {
                     self.selected = None;
@@ -1452,12 +1485,19 @@ impl Panel {
                 };
                 self.selected = Some(index);
                 if self.modifiers.super_key() {
-                    return Action::Copy(index);
+                    return if matches!(self.kind, Kind::Shots) {
+                        Action::None
+                    } else {
+                        Action::Copy(index)
+                    };
                 }
                 // ⌥ 拖：直接拖成 PNG 文件，Finder / 聊天窗 / 浏览器都能接。
                 if self.modifiers.alt_key() {
                     self.drag_out(index);
                     return Action::None;
+                }
+                if matches!(self.kind, Kind::Shots) {
+                    return Action::OpenShot(index);
                 }
                 // 单击就把这张提到前面，然后收起面板——用户点它是为了看它。
                 Action::Raise(index)
@@ -1700,7 +1740,7 @@ impl Panel {
             }
         }
         // 贴图库 / 剪贴板图片行：空格用 Quick Look 看一眼，不看就走。
-        if let (Key::Named(winit::keyboard::NamedKey::Space), Kind::Library, Some(index)) =
+        if let (Key::Named(winit::keyboard::NamedKey::Space), Kind::Library | Kind::Shots, Some(index)) =
             (key, &self.kind, self.selected.or(self.hover))
         {
             self.quick_look(index);
@@ -1737,6 +1777,7 @@ impl Panel {
                             .selected
                             .or(self.hover)
                             .map_or(Action::None, Action::Copy),
+                        Kind::Shots => Action::None,
                         Kind::Record | Kind::Exclude | Kind::Shelf | Kind::NoteEdit => Action::None,
                         Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Confirm => self
                             .clip_rows
@@ -1762,6 +1803,7 @@ impl Panel {
         match &self.kind {
             Kind::Text { body } => Some(body),
             Kind::Library
+            | Kind::Shots
             | Kind::Record
             | Kind::Clipboard
             | Kind::Exclude

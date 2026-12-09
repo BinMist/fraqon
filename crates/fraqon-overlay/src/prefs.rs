@@ -1244,6 +1244,8 @@ pub struct PrefsScene<'a> {
     pub about: Option<&'a AboutInfo>,
     /// 内容卡片向上滚了多远。
     pub scroll: f32,
+    /// 页内提示条（快捷键冲突等），为空就不画。
+    pub notice: Option<&'a str>,
 }
 
 /// 关于页的只读信息写进行的副标题位置。
@@ -1414,6 +1416,31 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         draw_select_popup(canvas, &layout, open, scene);
     }
     canvas.restore();
+
+    // 4.55 页内提示条：冲突/失败不再只靠系统通知，当前这一页直接给一句话。
+    if let Some(notice) = scene.notice {
+        let font = ui_font(12.0, false);
+        let max_w = (logical_w - CONTENT_X * 2.0 - 24.0).max(120.0);
+        let (full_w, _) = font.measure_str(notice, None);
+        let w = full_w.min(max_w) + 28.0;
+        let rect = Rect::from_xywh(
+            CONTENT_X + ((logical_w - CONTENT_X * 2.0) - w).max(0.0) / 2.0,
+            logical_h - 52.0,
+            w,
+            30.0,
+        );
+        let red = Color::from_hex(0xD70015);
+        fill_rect(canvas, rect, red, 8.0);
+        text_fit(
+            canvas,
+            notice,
+            rect.left() + 14.0,
+            rect.top() + 19.0,
+            12.0,
+            Color::rgba(255, 255, 255, 245),
+            (rect.width() - 28.0).max(60.0),
+        );
+    }
 
     // 4.6 滚动条：只在内容超出可视高度时出现。
     if scroll_max > 0.5 {

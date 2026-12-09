@@ -1577,3 +1577,23 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 
 - 「拖出到其他应用」不再只给 NSImage：先写 `~/Library/Caches/Fraqon/preview/drag-<时间>.png`，再用 fileURL 起拖拽，Finder / 聊天窗口可直接得到原图文件。
 - 工具栏在拖出与贴图之间新增「另存」按钮（52pt，不带快捷键）：按当前格式编码后弹系统 `NSSavePanel`，默认落在截图目录、文件名沿用 `fraqon-时间戳`；写完即收窗口，不自动复制、不重复落盘。
+
+## §81 截图成品库
+
+- 托盘「截图成品库」+ 命令面板同名命令：扫截图保存目录（`settings.target_dir()`），只收 png/jpg/jpeg/tiff/heic/webp，按修改时间倒序最多 60 张。
+- 新建 `Panel::Kind::Shots`，复用贴图库的网格布局与缩略图：单击用系统预览打开文件，⌥ 拖出原文件，空格 Quick Look，⌘C 不复制（避免和贴图库语义混淆）。
+- 缩略图下的说明是「月-日 时:分 · 宽 × 高」。解码 `frame_from_file` 走 Skia `read_pixels` 还原 RGBA8。
+- 贴图库底栏提示改为先铺不透明底条，并把可滚动高度多留 26pt，滚到底时最后一行不再压在提示文字下面。
+- 联调：`--shotlib` / `FRAQON_AUTOGUIDE` 类钩子；真机 60 张成品网格，截图 `/tmp/fq/shotlib4.png`。
+
+## §82 设置页页内冲突提示
+
+- 快捷键撞内置槽位、或注册被系统占用时，不再只发系统通知：设置页底部浮一条红色提示条，4 秒后自动消失。
+- 文案压短为「⌥W 已被「开始 / 停止 录屏」占用」和「该组合被其他应用占用，换一个」，避免在 800 宽窗口里被截断。
+- `PrefsScene.notice` + `PrefsWindow.notice` 单项状态；联调钩子 `FRAQON_NOTICE`，截图 `/tmp/fq/inline-notice.png`。
+
+## §83 首启权限引导补全
+
+- 原来只有两行干巴巴的按钮；改成真正的两步说明：① 打开系统设置，在「屏幕与系统音频录制」里勾选 Fraqon；② 勾选后重启 Fraqon，再点这里重新检查。
+- 引导窗高度从 300 收到 170，窗口不再留一大片空白；仍只在「未授权 + 首启没提示过」时弹一次，`perm_hint_shown` 落盘。
+- 联调钩子 `FRAQON_AUTOGUIDE`，截图 `/tmp/fq/guide2.png`。

@@ -39,6 +39,8 @@ pub(crate) struct PrefsWindow {
     pub(crate) open_select: Option<PrefsItem>,
     /// 卡片区向上滚动的距离。固定窗高下长页靠它看到底部。
     pub(crate) scroll: f32,
+    /// 页内提示条：快捷键冲突之类，不弹系统通知。
+    pub(crate) notice: Option<String>,
     size: PhysicalSize<u32>,
     scale: f64,
     /// 最后一次光标位置（物理像素）。`MouseInput` 不带坐标，按下时要靠它。
@@ -93,6 +95,7 @@ impl PrefsWindow {
             capturing: None,
             open_select: None,
             scroll: 0.0,
+            notice: None,
             size,
             scale,
             cursor: PhysicalPosition::new(0.0, 0.0),
@@ -195,6 +198,7 @@ impl PrefsWindow {
             expanded_plugin: self.expanded_plugin,
             about: Some(&about),
             scroll: self.scroll,
+            notice: self.notice.as_deref(),
         };
         prefs::render(
             self.presenter.buffer_mut(),
