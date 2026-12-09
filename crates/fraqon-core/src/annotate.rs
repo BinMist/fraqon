@@ -11,6 +11,7 @@ use crate::geometry::{Logical, Point, Rect};
 /// 当前工具。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    Select,
     Rect,
     Ellipse,
     Arrow,
@@ -23,6 +24,7 @@ pub enum Tool {
 impl Tool {
     pub fn label(self) -> &'static str {
         match self {
+            Tool::Select => "选择",
             Tool::Rect => "矩形",
             Tool::Ellipse => "椭圆",
             Tool::Arrow => "箭头",
@@ -113,6 +115,10 @@ pub struct Annotator {
     text: Option<TextDraft>,
     stroke: f32,
     text_size: f32,
+    /// 用「选择」工具点中的第几条；只影响界面，不写进配置。
+    selected: Option<usize>,
+    /// 拖动已有标注时的起点与原始形状，松手才进撤销栈。
+    moving: Option<(usize, Shape, Point<Logical>)>,
     history: Vec<Step>,
     redo_stack: Vec<Step>,
 }
@@ -128,6 +134,8 @@ enum Step {
         before: Shape,
         after: Shape,
     },
+    /// 删除一条，撤销时按原下标插回去。
+    Remove { index: usize, shape: Shape },
 }
 
 impl Default for Annotator {
@@ -145,6 +153,8 @@ impl Annotator {
             text: None,
             stroke: 3.0,
             text_size: 14.0,
+            selected: None,
+            moving: None,
             history: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -158,6 +168,8 @@ impl Annotator {
     pub fn set_tool(&mut self, tool: Tool) {
         self.finish_text();
         self.draft = None;
+        self.moving = None;
+        self.selected = None;
         self.tool = tool;
     }
 
@@ -185,9 +197,110 @@ impl Annotator {
         self.shapes.is_empty() && self.draft.is_none() && self.text.is_none()
     }
 
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// 选中光标下最上面的一条。点空白处清空选择。
+    pub fn select_at(&mut self, at: Point<Logical>) -> Option<usize> {
+        self.selected = hit_shape(&self.shapes, at);
+        self.selected
+    }
+
+    /// 开始拖动已选中的标注。返回是否真的抓住了东西。
+    pub fn begin_move(&mut self, at: Point<Logical>) -> bool {
+        let Some(index) = hit_shape(&self.shapes, at) else {
+            self.selected = None;
+            return false;
+        };
+        self.selected = Some(index);
+        self.moving = Some((index, self.shapes[index].clone(), at));
+        true
+    }
+
+    /// 拖动中：整条标注按光标位移平移。
+    pub fn move_to(&mut self, at: Point<Logical>) {
+        let Some((index, before, last)) = self.moving.as_mut() else {
+            return;
+        };
+        let dx = at.x - last.x;
+        let dy = at.y - last.y;
+        *last = at;
+        if let Some(shape) = self.shapes.get_mut(*index) {
+            let _ = before;
+            translate_shape(shape, dx, dy);
+        }
+    }
+
+    /// 松开：位移过才记一步，避免点一下也污染撤销栈。
+    pub fn finish_move(&mut self) -> bool {
+        let Some((index, before, _)) = self.moving.take() else {
+            return false;
+        };
+        let Some(after) = self.shapes.get(index).cloned() else {
+            return false;
+        };
+        if before == after {
+            return false;
+        }
+        self.history.push(Step::Replace {
+            index,
+            before,
+            after,
+        });
+        self.redo_stack.clear();
+        true
+    }
+
+    /// 删除选中的一条（Delete / Backspace）。
+    pub fn delete_selected(&mut self) -> bool {
+        let Some(index) = self.selected.take() else {
+            return false;
+        };
+        if index >= self.shapes.len() {
+            return false;
+        }
+        let shape = self.shapes.remove(index);
+        self.history.push(Step::Remove { index, shape });
+        self.redo_stack.clear();
+        self.selected = if index > 0 && index <= self.shapes.len() {
+            Some(index - 1)
+        } else {
+            None
+        };
+        true
+    }
+
+    /// 调选中标注的线宽（矩形 / 椭圆 / 箭头 / 画笔 / 荧光笔）。
+    pub fn adjust_selected_stroke(&mut self, delta: f32) -> bool {
+        let Some(index) = self.selected else {
+            return false;
+        };
+        let Some(after) = self.shapes.get(index).cloned() else {
+            return false;
+        };
+        let before = after.clone();
+        let mut after = after;
+        let changed = set_stroke(&mut after, delta);
+        if !changed {
+            return false;
+        }
+        self.shapes[index] = after.clone();
+        self.history.push(Step::Replace {
+            index,
+            before,
+            after,
+        });
+        self.redo_stack.clear();
+        true
+    }
+
     /// 按下：矩形/箭头开始拉，文字开始输入。
     pub fn press(&mut self, at: Point<Logical>) {
         match self.tool {
+            Tool::Select => {
+                self.begin_move(at);
+            }
             Tool::Rect => {
                 self.draft = Some(Shape::Rect {
                     rect: Rect::new(at.x, at.y, 0.0, 0.0),
@@ -240,6 +353,10 @@ impl Annotator {
 
     /// 拖动：只更新草稿，不进撤销栈。
     pub fn drag(&mut self, at: Point<Logical>) {
+        if self.tool == Tool::Select {
+            self.move_to(at);
+            return;
+        }
         match self.draft.take() {
             Some(Shape::Rect { rect, stroke }) => {
                 // 起点记在 `left/top` 那一角，拖动时用对角点重建，反向拖也正确。
@@ -284,6 +401,9 @@ impl Annotator {
 
     /// 松开：草稿进撤销栈；太小就丢掉。返回是否真的落下一条。
     pub fn release(&mut self) -> bool {
+        if self.tool == Tool::Select {
+            return self.finish_move();
+        }
         let Some(draft) = self.draft.take() else {
             return false;
         };
@@ -339,6 +459,9 @@ impl Annotator {
             Step::Add(_) => {
                 self.shapes.pop();
             }
+            Step::Remove { index, shape } => {
+                self.shapes.insert(*index, shape.clone());
+            }
             Step::Replace { index, before, .. } => {
                 if let Some(slot) = self.shapes.get_mut(*index) {
                     *slot = before.clone();
@@ -351,6 +474,11 @@ impl Annotator {
         match step {
             Step::Add(shape) => {
                 self.shapes.push(shape.clone());
+            }
+            Step::Remove { index, .. } => {
+                if *index < self.shapes.len() {
+                    self.shapes.remove(*index);
+                }
             }
             Step::Replace { index, after, .. } => {
                 if let Some(slot) = self.shapes.get_mut(*index) {
@@ -481,6 +609,128 @@ impl Annotator {
         self.redo_stack.clear();
         self.draft = None;
         self.text = None;
+    }
+}
+
+/// 一条标注的外接矩形（逻辑点）。选择态画虚框、文字命中和缩放都要用。
+pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
+    match shape {
+        Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => *rect,
+        Shape::Arrow { from, to, .. } => Rect::from_points(*from, *to),
+        Shape::Pen { points, .. } | Shape::Highlight { points, .. } => points_bounds(points),
+        Shape::Text {
+            origin,
+            text,
+            size,
+        } => {
+            let width = text.chars().count().max(1) as f64 * f64::from(*size) * 0.62;
+            Rect::new(
+                origin.x,
+                origin.y - f64::from(*size),
+                width.max(f64::from(*size) * 0.4),
+                f64::from(*size) * 1.35,
+            )
+        }
+    }
+}
+
+fn points_bounds(points: &[Point<Logical>]) -> Rect<Logical> {
+    let Some(first) = points.first() else {
+        return Rect::new(0.0, 0.0, 0.0, 0.0);
+    };
+    let (mut left, mut top, mut right, mut bottom) =
+        (first.x, first.y, first.x, first.y);
+    for point in points {
+        left = left.min(point.x);
+        top = top.min(point.y);
+        right = right.max(point.x);
+        bottom = bottom.max(point.y);
+    }
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+fn hit_shape(shapes: &[Shape], at: Point<Logical>) -> Option<usize> {
+    shapes.iter().enumerate().rev().find_map(|(index, shape)| {
+        let bounds = shape_bounds(shape);
+        let pad = match shape {
+            Shape::Pen { stroke, .. } | Shape::Highlight { stroke, .. } => {
+                f64::from(*stroke) * 0.5 + 4.0
+            }
+            Shape::Arrow { stroke, .. } => f64::from(*stroke) * 0.5 + 6.0,
+            _ => 4.0,
+        };
+        let inside = at.x >= bounds.left() - pad
+            && at.x <= bounds.right() + pad
+            && at.y >= bounds.top() - pad
+            && at.y <= bounds.bottom() + pad;
+        if !inside {
+            return None;
+        }
+        let precise = match shape {
+            Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Mosaic { .. } => true,
+            Shape::Text { .. } => true,
+            Shape::Arrow { from, to, .. } => distance_to_segment(at, *from, *to) <= pad,
+            Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
+                points.windows(2).any(|pair| {
+                    distance_to_segment(at, pair[0], pair[1]) <= pad
+                })
+            }
+        };
+        precise.then_some(index)
+    })
+}
+
+fn distance_to_segment(p: Point<Logical>, a: Point<Logical>, b: Point<Logical>) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len2 = dx * dx + dy * dy;
+    if len2 <= f64::EPSILON {
+        return p.distance_to(a);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0);
+    p.distance_to(Point::new(a.x + t * dx, a.y + t * dy))
+}
+
+fn translate_shape(shape: &mut Shape, dx: f64, dy: f64) {
+    match shape {
+        Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
+            rect.origin.x += dx;
+            rect.origin.y += dy;
+        }
+        Shape::Arrow { from, to, .. } => {
+            from.x += dx;
+            from.y += dy;
+            to.x += dx;
+            to.y += dy;
+        }
+        Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
+            for point in points {
+                point.x += dx;
+                point.y += dy;
+            }
+        }
+        Shape::Text { origin, .. } => {
+            origin.x += dx;
+            origin.y += dy;
+        }
+    }
+}
+
+fn set_stroke(shape: &mut Shape, delta: f32) -> bool {
+    match shape {
+        Shape::Rect { stroke, .. }
+        | Shape::Ellipse { stroke, .. }
+        | Shape::Arrow { stroke, .. }
+        | Shape::Pen { stroke, .. }
+        | Shape::Highlight { stroke, .. } => {
+            let next = (*stroke + delta).clamp(1.0, 24.0);
+            if (next - *stroke).abs() < f32::EPSILON {
+                return false;
+            }
+            *stroke = next;
+            true
+        }
+        Shape::Mosaic { .. } | Shape::Text { .. } => false,
     }
 }
 
@@ -805,5 +1055,90 @@ mod tests {
             panic!("应是箭头");
         };
         assert_eq!(to.x, 60.0);
+    }
+
+    #[test]
+    fn select_drag_moves_shape_and_undo_restores() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(60.0, 50.0));
+        assert!(a.release());
+
+        a.set_tool(Tool::Select);
+        assert!(a.begin_move(p(20.0, 20.0)));
+
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        let before = (rect.left(), rect.top());
+
+        a.move_to(p(40.0, 30.0));
+        assert!(a.finish_move());
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!((rect.left(), rect.top()), (before.0 + 20.0, before.1 + 10.0));
+
+        assert!(a.undo());
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!((rect.left(), rect.top()), before);
+    }
+
+    #[test]
+    fn select_click_without_drag_does_not_add_history() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(60.0, 50.0));
+        assert!(a.release());
+
+        a.set_tool(Tool::Select);
+        let steps = a.history.len();
+        a.begin_move(p(30.0, 30.0));
+        a.move_to(p(30.0, 30.0));
+        assert!(!a.finish_move());
+        assert_eq!(a.history.len(), steps);
+    }
+
+    #[test]
+    fn delete_selected_can_be_undo_and_redo() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(60.0, 50.0));
+        assert!(a.release());
+        a.press(p(80.0, 80.0));
+        a.drag(p(120.0, 120.0));
+        assert!(a.release());
+        assert_eq!(a.shapes().len(), 2);
+
+        a.set_tool(Tool::Select);
+        assert_eq!(a.select_at(p(100.0, 100.0)), Some(1));
+        assert!(a.delete_selected());
+        assert_eq!(a.shapes().len(), 1);
+
+        assert!(a.undo());
+        assert_eq!(a.shapes().len(), 2);
+        assert!(a.redo());
+        assert_eq!(a.shapes().len(), 1);
+    }
+
+    #[test]
+    fn stroke_adjust_skips_shapes_without_stroke() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(60.0, 50.0));
+        assert!(a.release());
+        a.set_tool(Tool::Select);
+        assert_eq!(a.select_at(p(30.0, 30.0)), Some(0));
+        let Shape::Rect { stroke, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        let before = *stroke;
+        assert!(a.adjust_selected_stroke(2.0));
+        let Shape::Rect { stroke, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!(*stroke, before + 2.0);
     }
 }

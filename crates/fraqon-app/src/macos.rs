@@ -1207,6 +1207,7 @@ impl App {
             tool: self.annotator.tool(),
             can_undo: self.annotator.can_undo(),
             can_redo: self.annotator.can_redo(),
+            selected: self.annotator.selected(),
             tool_keys: self.settings.tool_keys.clone(),
         });
     }
@@ -1298,7 +1299,14 @@ impl App {
                 return;
             }
             // 工具类按钮已经在上面统一处理了。
-            B::Rect | B::Ellipse | B::Arrow | B::Text | B::Pen | B::Highlight | B::Mosaic => {}
+            B::Select
+            | B::Rect
+            | B::Ellipse
+            | B::Arrow
+            | B::Text
+            | B::Pen
+            | B::Highlight
+            | B::Mosaic => {}
             B::Pin => {
                 self.pin_capture(event_loop);
                 return;
@@ -1361,6 +1369,15 @@ impl App {
                 self.sync_annotate_view();
                 self.redraw();
             }
+            // 非输入态：退格/Delete 删掉选中的标注。
+            Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete)
+                if self.editing() =>
+            {
+                if self.annotator.delete_selected() {
+                    self.sync_annotate_view();
+                    self.redraw();
+                }
+            }
             Key::Named(NamedKey::Enter) => {
                 if self.annotator.is_typing() {
                     self.finish_typing();
@@ -1411,6 +1428,10 @@ impl App {
                 }
                 "=" | "+" => self.adjust_text_size(1.0),
                 "-" | "_" => self.adjust_text_size(-1.0),
+                "v" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Select),
+                // 选中标注后按 [ / ] 调线宽。
+                "[" => self.adjust_selected_stroke(-1.0),
+                "]" => self.adjust_selected_stroke(1.0),
                 "p" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pin),
                 "c" => self.copy_cursor_color(),
                 _ => {}
@@ -1418,6 +1439,14 @@ impl App {
             _ => {}
         }
         let _ = text;
+    }
+
+    /// 选中标注的线宽加减；没有选中或该形状没有线宽时什么都不做。
+    fn adjust_selected_stroke(&mut self, delta: f32) {
+        if self.annotator.adjust_selected_stroke(delta) {
+            self.sync_annotate_view();
+            self.redraw();
+        }
     }
 
     /// 字号加减：`+`/`-` 各走一档，只影响之后写的文字和正在编辑的那条。

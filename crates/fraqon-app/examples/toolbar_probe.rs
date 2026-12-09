@@ -21,6 +21,7 @@ fn dump(dark: bool, hover: Option<ToolbarButton>, can_redo: bool, path: &str) {
         tool: Tool::Rect,
         can_undo: true,
         can_redo,
+        selected: None,
         tool_keys: fraqon_config::DEFAULT_TOOL_KEYS.to_owned(),
     };
     // 选区只用来定位工具条：宽 620、底边 200，工具条会贴在它下方。

@@ -15,6 +15,7 @@ use skia_safe::{Canvas, Font, FontMgr, FontStyle, Paint, PaintStyle, PathBuilder
 /// 工具栏按钮。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarButton {
+    Select,
     Rect,
     Ellipse,
     Arrow,
@@ -34,6 +35,7 @@ impl ToolbarButton {
     /// 这个按钮代表哪个工具；动作类按钮返回 `None`。
     pub fn tool(self) -> Option<Tool> {
         match self {
+            ToolbarButton::Select => Some(Tool::Select),
             ToolbarButton::Rect => Some(Tool::Rect),
             ToolbarButton::Ellipse => Some(Tool::Ellipse),
             ToolbarButton::Arrow => Some(Tool::Arrow),
@@ -50,6 +52,7 @@ impl ToolbarButton {
     /// 悬停提示里显示的名字。带「工具」后缀的只有画图类，动作类就是动作本身。
     pub fn label(self) -> &'static str {
         match self {
+            ToolbarButton::Select => "选择工具",
             ToolbarButton::Rect => "矩形工具",
             ToolbarButton::Ellipse => "椭圆工具",
             ToolbarButton::Arrow => "箭头工具",
@@ -78,6 +81,7 @@ impl ToolbarButton {
                 .map(|c| c.to_string())
         };
         match self {
+            ToolbarButton::Select => Some("V".to_owned()),
             ToolbarButton::Rect => digit(0),
             ToolbarButton::Arrow => digit(1),
             ToolbarButton::Text => digit(2),
@@ -120,6 +124,8 @@ pub struct AnnotateView {
     pub tool: Tool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// 选择工具当前点中的那条标注。
+    pub selected: Option<usize>,
     /// 当前偏好里的七个数字键，提示卡的键帽按它显示。
     pub tool_keys: String,
 }
@@ -137,8 +143,9 @@ const TOOLTIP_KEY_GAP: f32 = 8.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
 
-fn buttons() -> [ToolbarButton; 13] {
+fn buttons() -> [ToolbarButton; 14] {
     [
+        ToolbarButton::Select,
         ToolbarButton::Rect,
         ToolbarButton::Ellipse,
         ToolbarButton::Arrow,
@@ -669,6 +676,20 @@ pub(crate) fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Re
     paint.set_style(PaintStyle::Stroke);
 
     match button {
+        ToolbarButton::Select => {
+            // 鼠标指针：选择工具的直觉符号。
+            paint.set_style(PaintStyle::Fill);
+            let mut path = PathBuilder::new();
+            path.move_to((cx - 4.0, cy - 8.0));
+            path.line_to((cx + 6.5, cy + 1.0));
+            path.line_to((cx + 1.0, cy + 2.0));
+            path.line_to((cx + 4.0, cy + 7.5));
+            path.line_to((cx + 1.5, cy + 9.0));
+            path.line_to((cx - 1.0, cy + 3.5));
+            path.line_to((cx - 4.0, cy + 7.0));
+            path.close();
+            canvas.draw_path(&path.detach(), &paint);
+        }
         ToolbarButton::Pin => draw_pin_glyph(canvas, cx, cy, 18.0, fg),
         ToolbarButton::Drag => {
             // 四向箭头：暗示「拖走」
@@ -756,6 +777,9 @@ pub fn draw_annotations(
         }
         draw_shape(canvas, shape, theme, mosaic);
     }
+    if let Some(shape) = view.selected.and_then(|index| view.shapes.get(index)) {
+        draw_selection(canvas, shape, theme);
+    }
     if let Some(draft) = view.draft.as_ref() {
         draw_shape(canvas, draft, theme, mosaic);
     }
@@ -763,6 +787,34 @@ pub fn draw_annotations(
         draw_text_draft(canvas, text, theme);
     }
     canvas.restore();
+}
+
+/// 选中标注的外框：虚线 + 四角小方块，表明它现在可以被拖动。
+fn draw_selection(canvas: &Canvas, shape: &Shape, theme: Theme) {
+    let bounds = fraqon_core::annotate::shape_bounds(shape);
+    let rect = Rect::from_xywh(
+        bounds.left() as f32 - 3.0,
+        bounds.top() as f32 - 3.0,
+        (bounds.size.width as f32 + 6.0).max(8.0),
+        (bounds.size.height as f32 + 6.0).max(8.0),
+    );
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(1.0);
+    paint.set_color(skia_color(theme.accent));
+    canvas.draw_rect(rect, &paint);
+    let mut handle = Paint::default();
+    handle.set_anti_alias(true);
+    handle.set_color(skia_color(theme.accent));
+    for (x, y) in [
+        (rect.left(), rect.top()),
+        (rect.right(), rect.top()),
+        (rect.left(), rect.bottom()),
+        (rect.right(), rect.bottom()),
+    ] {
+        canvas.draw_circle((x, y), 3.0, &handle);
+    }
 }
 
 /// 导出用：在已经缩放好的画布上画标注（坐标仍是逻辑点）。
