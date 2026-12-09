@@ -204,6 +204,14 @@ impl MacCapture {
     }
 
     /// 整屏抓取，输出原生像素（Retina 为 2x）。覆盖层预览用这个。
+    /// 新建或关掉自己的窗口后调用：让下次抓帧重新枚举本进程窗口。
+    /// 覆盖层的玻璃/遮罩不能进截图，设置窗又必须进，靠的就是这份列表。
+    pub fn invalidate_window_cache(&self) {
+        if let Ok(mut own) = self.own.lock() {
+            own.0 = None;
+        }
+    }
+
     pub fn grab_with_timing(&self, display: usize) -> Result<(Frame, StageTiming), CaptureError> {
         self.capture(display, None)
     }
@@ -243,9 +251,22 @@ impl MacCapture {
                     .windows()
                     .into_iter()
                     .filter(|window| {
-                        window
+                        if !window
                             .owning_application()
                             .is_some_and(|app| app.process_id() == pid)
+                        {
+                            return false;
+                        }
+                        // 只排掉截图覆盖层：它也是本进程的窗口，但铺满整块屏，
+                        // 不排掉就会把「冻结画面 + 半透明遮罩」拍进截图里。
+                        // 设置窗、搜索窗这些也要能入镜——用户就是要截它们。
+                        let frame = window.frame();
+                        window.title().as_deref() == Some("Fraqon")
+                            && self.displays.iter().any(|display| {
+                                let points = display.info.points;
+                                frame.size.width >= points.width * 0.9
+                                    && frame.size.height >= points.height * 0.9
+                            })
                     })
                     .collect();
                 let fingerprint = windows.iter().fold(0u64, |acc, window| {

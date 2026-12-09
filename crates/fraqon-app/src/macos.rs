@@ -922,6 +922,11 @@ impl App {
                 focus_overlay(window);
             }
         }
+        // 覆盖层刚建出来，本进程窗口列表变了：清掉缓存，让这次抓帧
+        // 只排覆盖层、保留设置窗等要入镜的窗口。
+        if let Some(capture) = self.capture.as_ref() {
+            capture.invalidate_window_cache();
+        }
         // 帧回来之前窗口必须已经存在，所以抓帧放在建窗之后发。
         self.request_capture();
     }
@@ -933,7 +938,9 @@ impl App {
     fn window_under_cursor(&self) -> Option<Rect<Logical>> {
         let (cx, cy) = global_cursor_points()?;
         let at = Point::<Logical>::new(cx, cy);
-        let rects = crate::snap::window_rects(std::process::id() as i32);
+        // 不再排除本进程：设置窗也要能被「截取光标下的窗口」命中。
+        // 覆盖层是 always-on-top，早被 window_rects 的 layer 过滤挡掉了。
+        let rects = crate::snap::window_rects(0);
         let target = rects.iter().find(|rect| rect.contains(at)).copied()?;
 
         let vw = f64::from(self.size.width) / self.scale;
@@ -3449,7 +3456,8 @@ impl App {
         self.snap_checked = Some(Instant::now());
         let origins = self.display_origin;
         let started = Instant::now();
-        let rects = crate::snap::window_rects(std::process::id() as i32)
+        // 同样把本进程的普通窗口算进来：设置窗开着时也要能吸附它。
+        let rects = crate::snap::window_rects(0)
             .into_iter()
             .map(|rect| crate::snap::to_local(rect, origins))
             .collect::<Vec<Rect<Logical>>>();
