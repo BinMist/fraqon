@@ -180,7 +180,7 @@ impl PrefsWindow {
         let about = prefs::AboutInfo {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             bundle_id: "app.fraqon.dev".to_owned(),
-            feed: "https://fraqon.app/updates.json".to_owned(),
+            feed: fraqon_config::DEFAULT_UPDATE_URL.to_owned(),
             plugins_total: self.plugins.len(),
             plugins_enabled: self.plugins.iter().filter(|plugin| plugin.enabled).count(),
         };
