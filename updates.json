@@ -1,6 +1,6 @@
 {
-  "version": "0.1.5",
-  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.5/Fraqon-0.1.5-arm64.zip",
-  "notes": "# Fraqon 0.1.5\n\n补丁版，macOS 14+，Apple Silicon。\n\n- macOS 26 上不再用 `CGPreflightScreenCaptureAccess` 直接拒绝抓帧：系统已授权但它仍可能返回 false。改为先向 ScreenCaptureKit 取显示器，拿不到才判权限失败。\n- 构建改用本机 Apple Development 稳定签名（Team ID `MCJL6VLRBQ`），替代每次 CDHash 都会变的 ad-hoc 签名。屏幕录制等 TCC 授权可以跨版本保留，不再每次更新都要重新授权。",
-  "sha256": "07c4463fc3700f7c13c5384e4a303d1d04bb06ce1a954f8256bfb23c7e58ed44"
+  "version": "0.1.6",
+  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.6/Fraqon-0.1.6-arm64.zip",
+  "notes": "# Fraqon 0.1.6\n\n功能补丁，macOS 14+，Apple Silicon。补齐 P2 最后一项：晾衣绳上的笔记卡与链接卡。\n\n- 文字卡把第一个非空行当标题，标题用更粗的字重单行显示，放不下自动省略；后面的内容作为正文，字号更小、颜色更淡，按卡片宽度折行并限制行数。\n- 链接卡从网址里拆出域名与路径：域名作为强调色标题（去掉 `www.`），路径 / 查询串放在下面；`mailto:` 也能识别成邮箱域名。\n- 便签纸不再半透明，避免底下窗口的文字透上来，标题和正文混在一起。\n- 新增联调钩子 `FRAQON_AUTOSHELF=<毫秒>`，延时自动打开晾衣绳，方便截图验收。",
+  "sha256": "be9884d3370a7f74a9f4ebe29c9cd95e281a72320748a041dfcde6c0f3ea73df"
 }
