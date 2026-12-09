@@ -1635,3 +1635,10 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 便签纸改成完全不透明；半透明时底下窗口的文字会透上来，标题和正文叠在一起读不清。
 - 新增联调钩子 `FRAQON_AUTOSHELF=<毫秒>`，延时投 `MenuAction::Shelf`，本地 `screencapture` 验收三张卡（两张便签 + 一张网址）。
 - 单测新增 `note_title_is_first_nonempty_line`、`link_card_splits_domain_and_path`；`cargo test --release` 全绿。
+
+## §88 托盘面板第一下点击与权限静默失败
+
+- 从菜单栏下拉面板点「截图」偶尔没反应，面板只是收起；热键正常，直接跑二进制也正常，只有通过 LaunchServices `open` 启动、App 还是 Accessory 激活态时复现。
+- 第一层根因是面板窗口在 App 尚未完成激活时出现，AppKit 把第一下鼠标当成激活点击，`acceptsFirstMouse` 默认不接收，菜单窗口收不到 `MouseInput`。修复：托盘面板窗口显式 `.with_accepts_first_mouse(true)`。
+- 加完 `acceptsFirstMouse` 后菜单点击已经能命中 `capture`，但 `open` 启动下覆盖层仍一闪就没。临时落盘日志抓到 `capture failed: screen recording permission denied`：从终端直接跑二进制时，屏幕录制授权记在终端进程上，所以正常；从 LaunchServices 启动时授权必须记在 Fraqon 自己身上，而本机这条 TCC 记录并没批。
+- 第二层修复：抓帧返回 `permission denied` 时不再静默 `end_capture`，而是把已有的权限引导窗顶出来，告诉用户去「屏幕与系统音频录制」里勾选 Fraqon。不在建窗前用 `CGPreflightScreenCaptureAccess()` 预判——§86 已记录 macOS 26 上它授权后仍可能返回 false，会把正常截图一起挡掉。

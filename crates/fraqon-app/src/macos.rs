@@ -1069,6 +1069,7 @@ impl App {
 
     fn handle_frame(
         &mut self,
+        event_loop: &ActiveEventLoop,
         result: Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), String>,
     ) {
         self.capture_in_flight = false;
@@ -1145,6 +1146,17 @@ impl App {
                 // 后端可能已经过期（比如显示器热插拔），丢掉它，下次重建。
                 self.capture = None;
                 self.end_capture();
+                // 没有屏幕录制权限时抓帧会直接拒绝，覆盖层一闪就没了。单纯吞掉
+                // 错误会让用户以为「点了没反应」，这里改成把权限引导窗顶出来。
+                // 不在建窗之前用 CGPreflight 预判：macOS 26 上它在已授权时也可能
+                // 返回 false，会把正常截图一起挡掉。
+                if err.contains("permission denied") || err.contains("TCC") {
+                    if !self.settings.perm_hint_shown {
+                        self.settings.perm_hint_shown = true;
+                        self.persist();
+                    }
+                    self.show_guide(event_loop);
+                }
             }
         }
     }
@@ -3493,7 +3505,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.flush_pin_zoom();
             }
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
-            AppEvent::Frame(result) => self.handle_frame(result),
+            AppEvent::Frame(result) => self.handle_frame(event_loop, result),
             AppEvent::Warm(capture) => {
                 tracing::info!("抓帧管线预热完成");
                 self.capture = Some(capture);

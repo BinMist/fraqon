@@ -62,6 +62,10 @@ impl MenuWindow {
                             .with_title_hidden(true)
                             .with_titlebar_buttons_hidden(true)
                             .with_fullsize_content_view(true)
+                            // 后台常驻的 Accessory App 打开面板时，系统可能还没
+                            // 完成激活；不接第一下鼠标，用户点「截图」就只会把
+                            // 面板关掉。显式打开 acceptsFirstMouse。
+                            .with_accepts_first_mouse(true)
                             .with_resizable(false)
                             .with_window_level(WindowLevel::AlwaysOnTop)
                             .with_inner_size(LogicalSize::new(pw, ph))
