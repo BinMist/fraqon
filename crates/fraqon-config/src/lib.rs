@@ -786,6 +786,9 @@ pub const DEFAULT_UPDATE_URL: &str =
 /// 插件市场索引的默认地址，和更新清单放在同一个仓库里。
 pub const DEFAULT_MARKET_URL: &str =
     "https://gitee.com/binsail/fraqon/raw/main/plugins/index.json";
+/// 旧版默认地址。用户配置里存过这一份，加载时迁到 Gitee。
+const LEGACY_UPDATE_URL: &str = "https://fraqon.app/updates.json";
+const LEGACY_MARKET_URL: &str = "https://fraqon.app/plugins/index.json";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -913,6 +916,12 @@ impl Settings {
             self.last_region = None;
         }
         self.tool_keys = sanitize_tool_keys(&self.tool_keys);
+        if self.update_url.trim().is_empty() || self.update_url == LEGACY_UPDATE_URL {
+            self.update_url = DEFAULT_UPDATE_URL.to_owned();
+        }
+        if self.market_url.trim().is_empty() || self.market_url == LEGACY_MARKET_URL {
+            self.market_url = DEFAULT_MARKET_URL.to_owned();
+        }
         if let Some(dir) = self.save_dir.as_ref()
             && dir.trim().is_empty()
         {
@@ -1031,6 +1040,16 @@ mod tests {
         assert!(settings.auto_save);
         assert_eq!(settings.format, SaveFormat::Png);
         assert_eq!(settings.default_tool, DefaultTool::Rect);
+    }
+
+    #[test]
+    fn legacy_release_urls_migrate_to_gitee() {
+        let mut settings = Settings::default();
+        settings.update_url = "https://fraqon.app/updates.json".to_owned();
+        settings.market_url = "https://fraqon.app/plugins/index.json".to_owned();
+        let fixed = settings.sanitized();
+        assert_eq!(fixed.update_url, DEFAULT_UPDATE_URL);
+        assert_eq!(fixed.market_url, DEFAULT_MARKET_URL);
     }
 
     #[test]

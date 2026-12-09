@@ -1,6 +1,6 @@
 {
-  "version": "0.1.0",
-  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.0/Fraqon-0.1.0-arm64.zip",
-  "notes": "# Fraqon 0.1.0\n\n首个公开版本，macOS 14+，Apple Silicon。\n\n- 截图：区域、窗口、预设区域、重复上次、延时全屏、滚动长截图、多窗口\n- 标注：矩形、椭圆、箭头、文字、画笔、荧光笔、马赛克，可再选中、移动、删除、调线宽\n- 输出：复制、保存、另存为、拖成文件、贴图、贴图库、截图成品库\n- 识别：OCR、二维码、翻译\n- 录屏与录音：MP4 / MOV / GIF / APNG / WebP，系统内录与麦克风\n- 效率：剪贴板历史、晾衣绳、便签、全局搜索、命令面板\n- 扩展：插件扫描、启停、热键、市场安装与升级\n- 八语言界面；ad-hoc 签名，首次打开需右键选择「打开」",
-  "sha256": "efd2f5d9d367d04108d28a292590bcc17156023d129b11fea79e0add5a2ab299"
+  "version": "0.1.1",
+  "url": "https://gitee.com/binsail/fraqon/releases/download/v0.1.1/Fraqon-0.1.1-arm64.zip",
+  "notes": "# Fraqon 0.1.1\n\n首个公开版本的补丁版，macOS 14+，Apple Silicon。修复旧配置的更新地址迁移。\n\n- 截图：区域、窗口、预设区域、重复上次、延时全屏、滚动长截图、多窗口\n- 标注：矩形、椭圆、箭头、文字、画笔、荧光笔、马赛克，可再选中、移动、删除、调线宽\n- 输出：复制、保存、另存为、拖成文件、贴图、贴图库、截图成品库\n- 识别：OCR、二维码、翻译\n- 录屏与录音：MP4 / MOV / GIF / APNG / WebP，系统内录与麦克风\n- 效率：剪贴板历史、晾衣绳、便签、全局搜索、命令面板\n- 扩展：插件扫描、启停、热键、市场安装与升级\n- 八语言界面；ad-hoc 签名，首次打开需右键选择「打开」",
+  "sha256": "b003ad7d947447e719bfb1182577919cd6f3bdf99c200da3ae55d941314df3fd"
 }
