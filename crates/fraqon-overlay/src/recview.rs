@@ -54,7 +54,7 @@ pub fn layout(width: f32, height: f32) -> Layout {
     let toolbar_top = height - TOOLBAR_H;
     let toolbar = Rect::from_xywh(PAD, toolbar_top, width - PAD * 2.0, TOOLBAR_H - 12.0);
     let save = Rect::from_xywh(toolbar.right() - 84.0, toolbar_top + 4.0, 84.0, 32.0);
-    let skip = Rect::from_xywh(save.left() - 8.0 - 72.0, toolbar_top + 4.0, 72.0, 32.0);
+    let skip = Rect::from_xywh(save.left() - 8.0 - 104.0, toolbar_top + 4.0, 104.0, 32.0);
     let seg_w = 60.0;
     let seg_left = PAD + 44.0;
     let seg = Rect::from_xywh(

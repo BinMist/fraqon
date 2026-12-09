@@ -90,9 +90,9 @@ keys! {
     RecHigh       => ["原画", "Max", "最高画質", "原畫", "원본", "Max", "Maximal", "Máxima"],
     RecMedium       => ["均衡", "Balanced", "バランス", "均衡", "균형", "Équilibré", "Ausgeglichen", "Equilibrada"],
     RecLow       => ["最小", "Smallest", "最小", "最小", "최소", "Minimal", "Minimal", "Mínima"],
-    RecSkip       => ["跳过", "Skip", "スキップ", "跳過", "건너뛰기", "Ignorer", "Überspringen", "Omitir"],
+    RecSkip       => ["保留原片", "Keep original", "元動画を残す", "保留原片", "원본 유지", "Garder l'original", "Original behalten", "Conservar original"],
     RecSave       => ["保存", "Save", "保存", "儲存", "저장", "Enregistrer", "Speichern", "Guardar"],
-    RecHint       => ["拖拽画面选裁剪范围 · 回车保存 · Esc 跳过", "Drag to crop · Enter to save · Esc to skip", "ドラッグで範囲指定 · Enter で保存 · Esc でスキップ", "拖曳畫面選裁切範圍 · Enter 儲存 · Esc 跳過", "드래그로 자르기 · Enter 저장 · Esc 건너뛰기", "Glisser pour recadrer · Entrée pour enregistrer · Échap pour ignorer", "Ziehen zum Zuschneiden · Enter speichern · Esc überspringen", "Arrastra para recortar · Intro para guardar · Esc para omitir"],
+    RecHint       => ["拖拽画面选裁剪范围 · 回车导出 · Esc 取消并保留原片", "Drag to crop · Enter to export · Esc cancels and keeps the original", "ドラッグで範囲指定 · Enter で書き出し · Esc で取消（元動画は残る）", "拖曳畫面選裁切範圍 · Enter 匯出 · Esc 取消並保留原片", "드래그로 자르기 · Enter 내보내기 · Esc 취소(원본 유지)", "Glisser pour recadrer · Entrée pour exporter · Échap annule et garde l'original", "Ziehen zum Zuschneiden · Enter exportieren · Esc bricht ab, Original bleibt", "Arrastra para recortar · Intro para exportar · Esc cancela y conserva el original"],
 
     // —— 偏好设置页签 ——
     TabGeneral       => ["通用", "General", "一般", "一般", "일반", "Général", "Allgemein", "General"],
