@@ -443,8 +443,12 @@ struct App {
     recorder: Option<Recording>,
     /// 正在进行的录音进程（`fraqon-rec`）。
     audio: Option<std::process::Child>,
-    /// 刚录完、等着开「录屏后处理」窗的文件。放到 `about_to_wait` 再开窗，
+    /// 刚录完、等着弹右下角预览缩略图的文件。放到 `about_to_wait` 再建窗，
     /// 是为了拿到 `ActiveEventLoop`（停录的调用点没有它）。
+    pending_thumb: Option<std::path::PathBuf>,
+    /// 预览缩略图的自动收起时间。
+    thumb_until: Option<Instant>,
+    /// 刚录完、要点缩略图才进的后处理文件。
     pending_edit: Option<std::path::PathBuf>,
 
     /// 剪贴板历史（文字 / 图片，内存里留一份，落盘一份）。
@@ -540,6 +544,8 @@ impl App {
             post: PostProcess::None,
             recorder: None,
             audio: None,
+            pending_thumb: None,
+            thumb_until: None,
             pending_edit: None,
             history: crate::history::History::load(),
             notes: crate::notes::load(),
@@ -2108,9 +2114,10 @@ impl App {
         }
         notify("Fraqon", "录屏已停止，存到 ~/Movies/Fraqon");
         tracing::info!("录屏已停止：{}", recording.out.display());
-        // 动图已经是最终形态（抽帧转码过），不再进裁剪压缩。MP4 / MOV 才值得再加工。
+        // 像 macOS 原生录屏一样，录完只在右下角浮一张预览，不抢前台。
+        // 动图已经是最终形态（抽帧转码过），不再进裁剪压缩。
         if recording.out.is_file() && !self.settings.record_format.is_animated() {
-            self.pending_edit = Some(recording.out.clone());
+            self.pending_thumb = Some(recording.out.clone());
         }
     }
 
@@ -2134,36 +2141,9 @@ impl App {
             tracing::info!("已有面板开着，这次跳过录屏后处理");
             return;
         }
-        let source = path.to_string_lossy().into_owned();
-        let info = match run_tool("fraqon-video", &["info", &source]) {
-            Ok(text) => text,
-            Err(err) => {
-                tracing::warn!("读视频信息失败，不进后处理：{err}");
-                return;
-            }
-        };
-        let Some((w, h)) = parse_video_size(&info) else {
-            tracing::warn!("视频尺寸解析不了：{}", info.trim());
+        let Some((w, h, png)) = record_preview(path, 1400) else {
             return;
         };
-        let preview =
-            std::env::temp_dir().join(format!("fraqon-preview-{}.png", std::process::id()));
-        let preview_s = preview.to_string_lossy().into_owned();
-        if let Err(err) = run_tool(
-            "fraqon-video",
-            &["frame", &source, &preview_s, "--max", "1400"],
-        ) {
-            tracing::warn!("抽预览帧失败：{err}");
-            return;
-        }
-        let png = match std::fs::read(&preview) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                tracing::warn!("读预览图失败：{err}");
-                return;
-            }
-        };
-        let _ = std::fs::remove_file(&preview);
         crate::prefs::set_activation_policy(true);
         let Some(panel) =
             crate::panels::Panel::new_record(event_loop, path.to_path_buf(), (w, h), &png)
@@ -2173,6 +2153,27 @@ impl App {
         };
         self.show_panel(panel);
         tracing::info!("录屏后处理：{}（{}×{}）", path.display(), w, h);
+    }
+
+    /// 录完像系统一样在右下角浮一张小预览，不把 Fraqon 拉到前台。
+    fn show_record_thumb(&mut self, event_loop: &ActiveEventLoop, path: &std::path::Path) {
+        let Some((video, png)) = record_preview_parts(path, 480) else {
+            return;
+        };
+        // 新录屏来了就换掉旧预览，不叠两张。
+        self.panel = None;
+        let Some(panel) = crate::panels::Panel::new_record_thumb(
+            event_loop,
+            path.to_path_buf(),
+            video,
+            &png,
+        ) else {
+            tracing::warn!("录屏缩略图建不出来：{}", path.display());
+            return;
+        };
+        self.show_panel(panel);
+        self.thumb_until = Some(Instant::now() + std::time::Duration::from_secs(6));
+        tracing::info!("录屏缩略图：{}", path.display());
     }
 
     /// 按面板上的裁剪框 + 压缩档导出，成功后保留原文件。
@@ -2544,7 +2545,7 @@ impl App {
     }
 
     /// 面板窗口的拖放、滚动、点击、按键，最后按返回的动作落到 App 状态上。
-    fn panel_event(&mut self, event: WindowEvent) {
+    fn panel_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         let theme = self.panel_theme();
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         let Some(panel) = self.panel.as_mut() else {
@@ -2752,6 +2753,15 @@ impl App {
                     panel.set_exclude_rows(rows);
                 }
             }
+            crate::panels::Action::OpenRecord => {
+                let path = self.panel.as_ref().and_then(|panel| panel.record_path_owned());
+                self.thumb_until = None;
+                self.close_panel();
+                if let Some(path) = path {
+                    // 点缩略图才进后处理，和原生录屏「点预览再编辑」一致。
+                    self.open_record_editor(event_loop, &path);
+                }
+            }
             crate::panels::Action::RecordSkip => {
                 tracing::info!("跳过录屏后处理，保留原文件");
                 self.close_panel();
@@ -2802,6 +2812,9 @@ impl App {
     }
 
     fn close_panel(&mut self) {
+        if self.panel.as_ref().is_some_and(|p| p.is_record_thumb()) {
+            self.thumb_until = None;
+        }
         self.panel = None;
         // 偏好窗还在的话保持 Regular，别把它的红绿灯变灰。
         if self.prefs.is_none() {
@@ -3205,7 +3218,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         // 贴图库 / 文字结果窗：自己一套事件。
         if self.panel.as_ref().is_some_and(|p| p.window.id() == id) {
-            self.panel_event(event);
+            self.panel_event(event_loop, event);
             return;
         }
         // 贴图窗是独立窗口，事件不能落到覆盖层那套状态机上。
@@ -3538,7 +3551,17 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // 刚录完的视频：趁现在有 event loop，把后处理窗开出来。
+        // 刚录完的视频：先像系统一样浮一张缩略图，不抢前台。
+        if let Some(path) = self.pending_thumb.take() {
+            self.show_record_thumb(event_loop, &path);
+        }
+        if self.thumb_until.is_some_and(|at| Instant::now() >= at) {
+            self.thumb_until = None;
+            if self.panel.as_ref().is_some_and(|p| p.is_record_thumb()) {
+                self.close_panel();
+            }
+        }
+        // 只有点了缩略图，才在下一轮打开后处理窗。
         if let Some(path) = self.pending_edit.take() {
             self.open_record_editor(event_loop, &path);
         }
@@ -3643,6 +3666,9 @@ impl ApplicationHandler<AppEvent> for App {
             .min(self.shelf_edge_next);
         if let Some((due, _)) = self.pending {
             deadline = deadline.min(due);
+        }
+        if let Some(at) = self.thumb_until {
+            deadline = deadline.min(at);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }
@@ -5568,6 +5594,46 @@ fn run_tool(name: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// `VIDEO 3024x1964 4.67 audio=1` → `(3024, 1964)`。
+/// 抽一帧做预览：读尺寸 + 落一张临时 PNG，读完就删。
+fn record_preview(path: &std::path::Path, max: u32) -> Option<(f32, f32, Vec<u8>)> {
+    let (video, png) = record_preview_parts(path, max)?;
+    Some((video.0, video.1, png))
+}
+
+fn record_preview_parts(path: &std::path::Path, max: u32) -> Option<((f32, f32), Vec<u8>)> {
+    let source = path.to_string_lossy().into_owned();
+    let info = match run_tool("fraqon-video", &["info", &source]) {
+        Ok(text) => text,
+        Err(err) => {
+            tracing::warn!("读视频信息失败：{err}");
+            return None;
+        }
+    };
+    let Some(video) = parse_video_size(&info) else {
+        tracing::warn!("视频尺寸解析不了：{}", info.trim());
+        return None;
+    };
+    let preview =
+        std::env::temp_dir().join(format!("fraqon-preview-{}.png", std::process::id()));
+    let preview_s = preview.to_string_lossy().into_owned();
+    if let Err(err) = run_tool(
+        "fraqon-video",
+        &["frame", &source, &preview_s, "--max", &max.to_string()],
+    ) {
+        tracing::warn!("抽预览帧失败：{err}");
+        return None;
+    }
+    let png = match std::fs::read(&preview) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::warn!("读预览图失败：{err}");
+            return None;
+        }
+    };
+    let _ = std::fs::remove_file(&preview);
+    Some((video, png))
+}
+
 fn parse_video_size(text: &str) -> Option<(f32, f32)> {
     let body = text.trim().strip_prefix("VIDEO ")?;
     let size = body.split_whitespace().next()?;
