@@ -2655,7 +2655,7 @@ mod tests {
         let info = AboutInfo {
             version: "0.1.0".into(),
             bundle_id: "app.fraqon.dev".into(),
-            feed: "https://fraqon.app/updates.json".into(),
+            feed: fraqon_config::DEFAULT_UPDATE_URL.to_owned(),
             plugins_total: 2,
             plugins_enabled: 1,
         };
@@ -2672,7 +2672,7 @@ mod tests {
         assert!(note(PrefsItem::AboutBuild).contains("app.fraqon.dev"));
         assert_eq!(
             note(PrefsItem::AboutFeed),
-            "https://fraqon.app/updates.json"
+            fraqon_config::DEFAULT_UPDATE_URL
         );
         assert_eq!(note(PrefsItem::AboutPlugins), "共 2 个 · 启用 1 个");
         // 只读行点不出任何动作。

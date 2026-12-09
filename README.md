@@ -2,6 +2,19 @@
 
 截图工具。纯 Rust 原生实现，不使用 WebView，全部界面自绘。
 
+
+要求 macOS 14+、Apple Silicon。ad-hoc 签名，首次打开需在 Finder 里右键选择「打开」。
+
+## 下载
+
+没有独立官网，安装包与更新清单都放在 Gitee：
+
+- 下载页：[gitee.com/binsail/fraqon/releases](https://gitee.com/binsail/fraqon/releases)
+- 更新清单：[updates.json](https://gitee.com/binsail/fraqon/raw/main/updates.json)
+- 发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)
+
+要求 macOS 14+、Apple Silicon。ad-hoc 签名，首次打开需在 Finder 里右键选择「打开」。
+
 **V1 只发 macOS**；Windows 放进 V2，但代码分层保留（业务 crate 不出现 `cfg(target_os)`），V2 是补平台实现而非重写。
 
 ## 状态

@@ -780,6 +780,13 @@ pub struct Settings {
     pub plugin_hotkeys: std::collections::BTreeMap<String, String>,
 }
 
+/// 更新清单的默认地址。Gitee 仓库的 `updates.json` 是唯一发布真源。
+pub const DEFAULT_UPDATE_URL: &str =
+    "https://gitee.com/binsail/fraqon/raw/main/updates.json";
+/// 插件市场索引的默认地址，和更新清单放在同一个仓库里。
+pub const DEFAULT_MARKET_URL: &str =
+    "https://gitee.com/binsail/fraqon/raw/main/plugins/index.json";
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -825,8 +832,8 @@ impl Default for Settings {
             shelf_on_new: false,
             shelf_keep: 8,
             shelf_size: ShelfSize::Medium,
-            market_url: "https://fraqon.app/plugins/index.json".to_owned(),
-            update_url: "https://fraqon.app/updates.json".to_owned(),
+            market_url: DEFAULT_MARKET_URL.to_owned(),
+            update_url: DEFAULT_UPDATE_URL.to_owned(),
             perm_hint_shown: false,
             disabled_plugins: Vec::new(),
             plugin_hotkeys: std::collections::BTreeMap::new(),

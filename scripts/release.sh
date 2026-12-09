@@ -1,63 +1,92 @@
-#!/bin/sh
-# 打官网可发的 zip，生成 updates.json，并把下载页上的版本 / 体积 / 链接一起刷新。
-# 版本号只有一个来源：Cargo.toml。要发新版本先改 Cargo.toml 的 version。
-# 用法：./scripts/release.sh [版本号]（传了就必须和 Cargo.toml 一致，防手滑）
-# 联调：FRAQON_SITE_DIR=/tmp/site ./scripts/release.sh 只写临时站点目录。
-set -eu
+#!/usr/bin/env bash
+# 打一个可上传到 Gitee Releases 的发布包，并生成仓库根目录的 updates.json。
+#
+# 产物：
+#   dist/release/Fraqon-<版本>-arm64.zip
+#   dist/release/Fraqon-<版本>-arm64.zip.sha256
+#   updates.json          → Gitee raw/main/updates.json 的源文件
+#   plugins/index.json    → 不存在时补一个空索引，避免市场拉取 404
+#
+# 用法：
+#   ./scripts/release.sh                 # 完整打包 .app 后再出发布包
+#   ./scripts/release.sh --skip-build    # 复用现有 dist/Fraqon.app
+#   FRAQON_GITEE_REPO=binsail/fraqon ./scripts/release.sh
+#
+# 上传顺序见 docs/RELEASE.md：先发 Release 并上传 zip，再提交 updates.json。
+set -euo pipefail
+
 cd "$(dirname "$0")/.."
-
-VER=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' Cargo.toml | head -1)
-[ -n "$VER" ] || { echo "Cargo.toml 里读不到 version"; exit 1; }
-if [ "$#" -ge 1 ] && [ "$1" != "$VER" ]; then
-  echo "版本不一致：参数 ${1}，Cargo.toml ${VER}。请先改 Cargo.toml 再发布。"
-  exit 1
-fi
-
-SITE="${FRAQON_SITE_DIR:-site}"
-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
-CARGO_NET_OFFLINE=true cargo build --release -p fraqon-app
-./scripts/bundle.sh
-
-BUILT=$(defaults read "$PWD/dist/Fraqon.app/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)
-if [ "$BUILT" != "$VER" ]; then
-  echo "打包出来的版本是 $BUILT，和 Cargo.toml 的 ${VER} 不一致，停。"
-  exit 1
-fi
-
-mkdir -p "$SITE/download"
-ZIP="$SITE/download/Fraqon-$VER.zip"
-rm -f "$ZIP"
-ditto -c -k --keepParent dist/Fraqon.app "$ZIP"
-
-SHA=$(shasum -a 256 "$ZIP" | cut -d' ' -f1)
-BYTES=$(stat -f%z "$ZIP")
-SIZE=$(awk -v b="$BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')
-
-cat > "$SITE/updates.json" <<JSON
-{
-  "version": "$VER",
-  "url": "https://fraqon.app/download/Fraqon-$VER.zip",
-  "notes": "Fraqon $VER · macOS 14+",
-  "sha256": "$SHA"
-}
-JSON
-
-if [ -f "$SITE/index.html" ]; then
-  VER="$VER" SIZE="$SIZE" python3 - "$SITE/index.html" <<'PY'
-import os, re, sys
-path = sys.argv[1]
-text = open(path, encoding="utf-8").read()
-ver, size = os.environ["VER"], os.environ["SIZE"]
-text = re.sub(r"v\d+\.\d+\.\d+ · [0-9.]+ ?MB", f"v{ver} · {size}", text)
-text = re.sub(r"版本 \d+\.\d+\.\d+ · arm64 · [0-9.]+ ?MB", f"版本 {ver} · arm64 · {size}", text)
-text = re.sub(r"download/Fraqon-\d+\.\d+\.\d+\.zip", f"download/Fraqon-{ver}.zip", text)
-open(path, "w", encoding="utf-8").write(text)
+ROOT="$(pwd)"
+REPO="${FRAQON_GITEE_REPO:-binsail/fraqon}"
+VERSION="$(python3 - <<'PY'
+import pathlib
+for line in pathlib.Path('Cargo.toml').read_text().splitlines():
+    line = line.strip()
+    if line.startswith('version = '):
+        print(line.split('"')[1])
+        break
 PY
+)"
+[ -n "$VERSION" ] || { echo "Cargo.toml 里读不到 version"; exit 1; }
+
+TAG="v${VERSION}"
+ASSET="Fraqon-${VERSION}-arm64.zip"
+BASE="https://gitee.com/${REPO}/releases/download/${TAG}"
+OUT="dist/release"
+
+if [[ "${1:-}" != "--skip-build" ]]; then
+    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+    ./scripts/bundle.sh
 fi
 
-SITE="$SITE" ./scripts/check-release.sh
+[[ -d dist/Fraqon.app ]] || { echo "缺少 dist/Fraqon.app，先运行 ./scripts/bundle.sh" >&2; exit 1; }
 
-echo "版本：$VER"
-echo "产物：${ZIP}（${SIZE}，${BYTES} 字节）"
-echo "SHA-256：${SHA}"
-echo "清单：$SITE/updates.json"
+BUILT="$(defaults read "$ROOT/dist/Fraqon.app/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)"
+[[ "$BUILT" == "$VERSION" ]] || {
+    echo "打包版本 ${BUILT:-空} 与 Cargo.toml 的 ${VERSION} 不一致，停。" >&2
+    exit 1
+}
+
+mkdir -p "$OUT"
+rm -f "$OUT/$ASSET" "${OUT}/${ASSET}.sha256"
+# --keepParent：解压出来就是 Fraqon.app，不会把 Contents 散在根目录。
+ditto -c -k --sequesterRsrc --keepParent dist/Fraqon.app "$OUT/$ASSET"
+shasum -a 256 "$OUT/$ASSET" > "${OUT}/${ASSET}.sha256"
+
+NOTES_FILE="docs/releases/${VERSION}.md"
+if [[ -f "$NOTES_FILE" ]]; then
+    NOTES="$(cat "$NOTES_FILE")"
+else
+    NOTES="Fraqon ${VERSION} · macOS 14+"
+fi
+
+python3 - "$VERSION" "$BASE/$ASSET" "${OUT}/${ASSET}.sha256" "$NOTES" <<'PY'
+import json, pathlib, sys
+version, url, sha_file, notes = sys.argv[1:5]
+sha = pathlib.Path(sha_file).read_text().split()[0].lower()
+pathlib.Path('updates.json').write_text(json.dumps({
+    'version': version,
+    'url': url,
+    'notes': notes.strip(),
+    'sha256': sha,
+}, ensure_ascii=False, indent=2) + '\n')
+pathlib.Path('plugins').mkdir(exist_ok=True)
+index = pathlib.Path('plugins/index.json')
+if not index.exists():
+    index.write_text('{\n  "plugins": []\n}\n')
+print(f'updates.json：{version}')
+print(f'下载地址：{url}')
+print(f'SHA-256：{sha}')
+PY
+
+BYTES="$(stat -f%z "$OUT/$ASSET")"
+SIZE="$(awk -v b="$BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')"
+echo
+echo "发布包：${OUT}/${ASSET}（${SIZE}）"
+echo "校验值：${OUT}/${ASSET}.sha256"
+echo
+echo "下一步："
+echo "  1. Gitee 仓库 ${REPO} → 发行版 → 新建 ${TAG}，上传 $OUT/$ASSET"
+echo "  2. 正文用 $NOTES_FILE 的内容"
+echo "  3. 上传后运行 ./scripts/check-gitee-release.sh 核对匿名下载与 SHA"
+echo "  4. git add updates.json plugins/index.json && git commit && git push"

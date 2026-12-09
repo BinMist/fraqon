@@ -1,0 +1,73 @@
+# 发布流程（Gitee Releases）
+
+Fraqon 没有独立官网。下载页、更新清单和插件索引都挂在同一个 Gitee 仓库：
+
+- 下载页：`https://gitee.com/binsail/fraqon/releases`
+- 更新清单：`https://gitee.com/binsail/fraqon/raw/main/updates.json`
+- 插件索引：`https://gitee.com/binsail/fraqon/raw/main/plugins/index.json`
+
+默认分支必须是 `main`，否则应用里的默认地址会 404。
+
+## 首次发布
+
+1. 在 Gitee 新建公开仓库 `binsail/fraqon`，不要勾选自动初始化。
+2. 本地接上远端并推送 `main`：
+
+   ```bash
+   git remote add origin https://gitee.com/binsail/fraqon.git
+   git push -u origin main
+   ```
+
+3. 出发布包：
+
+   ```bash
+   ./scripts/release.sh
+   ```
+
+   产物在 `dist/release/`，同时会生成根目录的 `updates.json`。
+
+4. 在 Gitee 仓库「发行版」里新建 `v0.1.0`：
+
+   - 标题：`Fraqon 0.1.0`
+   - 正文：粘贴 `docs/releases/0.1.0.md`
+   - 附件：上传 `dist/release/Fraqon-0.1.0-arm64.zip`
+   - 不要勾「预览版本」
+
+5. 上传完成后核对匿名下载：
+
+   ```bash
+   FRAQON_VERIFY_REMOTE=1 ./scripts/check-gitee-release.sh
+   ```
+
+6. 确认下载地址能拿到正确包后，再提交清单并推送：
+
+   ```bash
+   git add updates.json plugins/index.json docs/releases
+   git commit -m "发布 v0.1.0"
+   git push
+   ```
+
+顺序不能反：先有附件，再把 `updates.json` 指向它；否则已经装了旧版的用户会检查到一个 404 地址。
+
+## 后续版本
+
+1. 改 `Cargo.toml` 的 `workspace.package.version`，同步 `packaging/Info.plist` 的 `CFBundleShortVersionString`。
+2. 写 `docs/releases/<版本>.md`。
+3. `./scripts/release.sh`。
+4. 新建 `v<版本>` 发行版并上传 zip。
+5. `FRAQON_VERIFY_REMOTE=1 ./scripts/check-gitee-release.sh`。
+6. 提交 `updates.json` 并推送。
+
+## 用户安装说明
+
+1. 从发行版页下载 `Fraqon-<版本>-arm64.zip` 并解压。
+2. 把 `Fraqon.app` 拖进「应用程序」。
+3. 首次打开若提示「无法验证开发者」，在 Finder 里右键 `Fraqon.app` →「打开」。
+4. 首次截图时按系统提示授予「屏幕与系统音频录制」权限；授权后重启 Fraqon。
+
+## 约束
+
+- 单附件上限 100 MB，当前包远低于此。
+- ad-hoc 签名不满足公证，不能双击直开；这是 V1 的既定取舍。
+- 自动更新只接受 zip 附件；`updates.json` 的 `url` 必须是直接下载地址，不能填发行版页面。
+- 插件包用 `scripts/plugin-pack.sh` 生成，下载地址需指向 Gitee Release 附件，索引提交到 `plugins/index.json`。
