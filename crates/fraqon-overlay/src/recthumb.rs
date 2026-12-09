@@ -8,15 +8,15 @@ use skia_safe::{Image, ImageInfo, Paint, Rect, RRect};
 use fraqon_ui::Color;
 
 /// 缩略图宽度（逻辑点）。
-pub const WIDTH: f32 = 200.0;
+pub const WIDTH: f32 = 160.0;
 /// 缩略图高度上限，竖屏视频也不至于顶穿屏幕。
-pub const MAX_HEIGHT: f32 = 150.0;
+pub const MAX_HEIGHT: f32 = 120.0;
 /// 关闭按钮直径。
-const CLOSE: f32 = 22.0;
+const CLOSE: f32 = 20.0;
 /// 关闭按钮距边。
-const CLOSE_INSET: f32 = 8.0;
+const CLOSE_INSET: f32 = 6.0;
 /// 圆角。
-const RADIUS: f32 = 10.0;
+const RADIUS: f32 = 8.0;
 
 /// 按视频比例算缩略图尺寸。
 pub fn size(video: (f32, f32)) -> (f32, f32) {
@@ -28,7 +28,7 @@ pub fn size(video: (f32, f32)) -> (f32, f32) {
 }
 
 /// 关闭按钮的矩形（左上角，和系统录屏预览一致）。
-pub fn close_rect(h: f32) -> Rect {
+pub fn close_rect() -> Rect {
     Rect::from_xywh(CLOSE_INSET, CLOSE_INSET, CLOSE, CLOSE)
 }
 
@@ -74,16 +74,16 @@ pub fn render(dst: &mut [u32], width: usize, height: usize, scale: f32, scene: &
     canvas.draw_image_rect(scene.image, None, full, &paint);
     canvas.restore();
 
-    // 一圈极细描边，浅色桌面上也能看出边界。
+    // 系统截图缩略图有一圈细白边，深色画面上尤其明显。
     let mut stroke = Paint::default();
     stroke.set_anti_alias(true);
     stroke.set_style(skia_safe::PaintStyle::Stroke);
-    stroke.set_stroke_width(1.0);
-    stroke.set_color(skia_color(Color::rgba(0, 0, 0, 28)));
+    stroke.set_stroke_width(1.5);
+    stroke.set_color(skia_color(Color::rgba(255, 255, 255, 220)));
     canvas.draw_rrect(rrect, &stroke);
 
     if scene.hover {
-        let close = close_rect(lh);
+        let close = close_rect();
         let mut fill = Paint::default();
         fill.set_anti_alias(true);
         fill.set_color(skia_color(Color::rgba(20, 20, 22, 150)));

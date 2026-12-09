@@ -448,8 +448,6 @@ struct App {
     pending_thumb: Option<std::path::PathBuf>,
     /// 预览缩略图的自动收起时间。
     thumb_until: Option<Instant>,
-    /// 刚录完、要点缩略图才进的后处理文件。
-    pending_edit: Option<std::path::PathBuf>,
 
     /// 剪贴板历史（文字 / 图片，内存里留一份，落盘一份）。
     history: crate::history::History,
@@ -546,7 +544,6 @@ impl App {
             audio: None,
             pending_thumb: None,
             thumb_until: None,
-            pending_edit: None,
             history: crate::history::History::load(),
             notes: crate::notes::load(),
             search: crate::search::load(),
@@ -2135,27 +2132,58 @@ impl App {
         }
     }
 
-    /// 录屏后处理窗：抽一帧做预览，带上视频像素尺寸。
-    fn open_record_editor(&mut self, event_loop: &ActiveEventLoop, path: &std::path::Path) {
-        if self.panel.is_some() {
-            tracing::info!("已有面板开着，这次跳过录屏后处理");
-            return;
+    /// 点缩略图：和系统一样交给 QuickTime 播放 / 修剪。
+    fn open_recording(path: &std::path::Path) {
+        match std::process::Command::new("open")
+            .arg("-a")
+            .arg("QuickTime Player")
+            .arg(path)
+            .spawn()
+        {
+            Ok(_) => tracing::info!("QuickTime 打开录屏：{}", path.display()),
+            Err(err) => tracing::warn!("QuickTime 打不开录屏：{err}"),
         }
-        let Some((w, h, png)) = record_preview(path, 1400) else {
-            return;
-        };
-        crate::prefs::set_activation_policy(true);
-        let Some(panel) =
-            crate::panels::Panel::new_record(event_loop, path.to_path_buf(), (w, h), &png)
-        else {
-            tracing::error!("录屏后处理窗建不出来");
-            return;
-        };
-        self.show_panel(panel);
-        tracing::info!("录屏后处理：{}（{}×{}）", path.display(), w, h);
+    }
+
+    /// 点缩略图的叉：和系统一样丢弃，移到废纸篓而不是直接删。
+    fn discard_recording(path: &std::path::Path) {
+        match move_to_trash(path) {
+            Ok(dest) => tracing::info!("录屏已移到废纸篓：{}", dest.display()),
+            Err(err) => tracing::warn!("移入废纸篓失败：{err}（原文件保留）"),
+        }
     }
 
     /// 录完像系统一样在右下角浮一张小预览，不把 Fraqon 拉到前台。
+    /// 光标是否压在缩略图左上角的叉号上。
+    fn thumb_cursor_on_close(&self) -> bool {
+        let Some(panel) = self.panel.as_ref() else {
+            return false;
+        };
+        let Some((cx, cy)) = global_cursor_points() else {
+            return false;
+        };
+        let Some((x, y, _, _)) = window_global_frame(&panel.window) else {
+            return false;
+        };
+        let x = x + 6.0;
+        let y = y + 6.0;
+        cx >= x && cx < x + 20.0 && cy >= y && cy < y + 20.0
+    }
+
+    /// 光标的全局点是否落在缩略图窗口里。
+    fn thumb_cursor_inside(&self) -> bool {
+        let Some(panel) = self.panel.as_ref() else {
+            return false;
+        };
+        let Some((cx, cy)) = global_cursor_points() else {
+            return false;
+        };
+        let Some((x, y, w, h)) = window_global_frame(&panel.window) else {
+            return false;
+        };
+        cx >= x && cx < x + w && cy >= y && cy < y + h
+    }
+
     fn show_record_thumb(&mut self, event_loop: &ActiveEventLoop, path: &std::path::Path) {
         let Some((video, png)) = record_preview_parts(path, 480) else {
             return;
@@ -2172,68 +2200,8 @@ impl App {
             return;
         };
         self.show_panel(panel);
-        self.thumb_until = Some(Instant::now() + std::time::Duration::from_secs(6));
+        self.thumb_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         tracing::info!("录屏缩略图：{}", path.display());
-    }
-
-    /// 按面板上的裁剪框 + 压缩档导出，成功后保留原文件。
-    fn export_recording(&mut self, x: u32, y: u32, w: u32, h: u32, quality: usize) {
-        let Some(path) = self
-            .panel
-            .as_ref()
-            .and_then(|p| p.record_path())
-            .map(|p| p.to_path_buf())
-        else {
-            return;
-        };
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_else(|| "mp4".into());
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "fraqon".into());
-        let out = path.with_file_name(format!("{stem}-edit.{ext}"));
-        let label = match quality {
-            0 => "high",
-            2 => "low",
-            _ => "medium",
-        };
-        let args = [
-            "edit".to_string(),
-            path.to_string_lossy().into_owned(),
-            out.to_string_lossy().into_owned(),
-            "--x".into(),
-            x.to_string(),
-            "--y".into(),
-            y.to_string(),
-            "--w".into(),
-            w.to_string(),
-            "--h".into(),
-            h.to_string(),
-            "--quality".into(),
-            label.to_string(),
-        ];
-        let borrowed: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        match run_tool("fraqon-video", &borrowed) {
-            Ok(text) => {
-                tracing::info!("录屏后处理完成：{} {}", out.display(), text.trim());
-                notify(
-                    "Fraqon",
-                    &format!(
-                        "已导出 {}",
-                        out.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                );
-                crate::output::reveal_path(&out);
-            }
-            Err(err) => {
-                tracing::error!("录屏后处理失败：{err}");
-                notify("Fraqon", "裁剪压缩失败，原文件还在录屏目录里");
-            }
-        }
-        self.close_panel();
     }
 
     /// 录音开 / 关，走 `fraqon-rec`。
@@ -2545,7 +2513,7 @@ impl App {
     }
 
     /// 面板窗口的拖放、滚动、点击、按键，最后按返回的动作落到 App 状态上。
-    fn panel_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    fn panel_event(&mut self, event: WindowEvent) {
         let theme = self.panel_theme();
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         let Some(panel) = self.panel.as_mut() else {
@@ -2757,23 +2725,20 @@ impl App {
                 let path = self.panel.as_ref().and_then(|panel| panel.record_path_owned());
                 self.thumb_until = None;
                 self.close_panel();
+                self.thumb_until = None;
+                self.close_panel();
                 if let Some(path) = path {
-                    // 点缩略图才进后处理，和原生录屏「点预览再编辑」一致。
-                    self.open_record_editor(event_loop, &path);
+                    // 和系统一样：缩略图点开交给 QuickTime。
+                    Self::open_recording(&path);
                 }
             }
-            crate::panels::Action::RecordSkip => {
-                tracing::info!("跳过录屏后处理，保留原文件");
+            crate::panels::Action::DiscardRecord => {
+                let path = self.panel.as_ref().and_then(|panel| panel.record_path_owned());
+                self.thumb_until = None;
                 self.close_panel();
-            }
-            crate::panels::Action::RecordSave {
-                x,
-                y,
-                w,
-                h,
-                quality,
-            } => {
-                self.export_recording(x, y, w, h, quality);
+                if let Some(path) = path {
+                    Self::discard_recording(&path);
+                }
             }
             crate::panels::Action::Delete(index) => {
                 if index < self.pins.len() {
@@ -3218,7 +3183,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         // 贴图库 / 文字结果窗：自己一套事件。
         if self.panel.as_ref().is_some_and(|p| p.window.id() == id) {
-            self.panel_event(event_loop, event);
+            self.panel_event(event);
             return;
         }
         // 贴图窗是独立窗口，事件不能落到覆盖层那套状态机上。
@@ -3555,15 +3520,23 @@ impl ApplicationHandler<AppEvent> for App {
         if let Some(path) = self.pending_thumb.take() {
             self.show_record_thumb(event_loop, &path);
         }
+        // 缩略图是后台的非激活窗，收不到 mouseMoved，只能自己查全局光标。
+        if self.panel.as_ref().is_some_and(|p| p.is_record_thumb()) {
+            let inside = self.thumb_cursor_inside();
+            let close = self.thumb_cursor_on_close();
+            if let Some(panel) = self.panel.as_mut() {
+                panel.set_record_thumb_hover(inside, close);
+            }
+            if inside {
+                // 鼠标停在缩略图上时先不收，离开后再给 5 秒。
+                self.thumb_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+            }
+        }
         if self.thumb_until.is_some_and(|at| Instant::now() >= at) {
             self.thumb_until = None;
             if self.panel.as_ref().is_some_and(|p| p.is_record_thumb()) {
                 self.close_panel();
             }
-        }
-        // 只有点了缩略图，才在下一轮打开后处理窗。
-        if let Some(path) = self.pending_edit.take() {
-            self.open_record_editor(event_loop, &path);
         }
         let now = Instant::now();
         // 页内提示条 4 秒后自己消失，不用用户手动关。
@@ -3669,6 +3642,10 @@ impl ApplicationHandler<AppEvent> for App {
         }
         if let Some(at) = self.thumb_until {
             deadline = deadline.min(at);
+        }
+        // 缩略图没有鼠标事件，靠 100ms 轮询全局光标画出叉号、暂停收回。
+        if self.panel.as_ref().is_some_and(|p| p.is_record_thumb()) {
+            deadline = deadline.min(Instant::now() + std::time::Duration::from_millis(100));
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }
@@ -4555,7 +4532,11 @@ impl App {
     fn show_panel(&mut self, panel: crate::panels::Panel) {
         self.downgrade_at = None;
         // 晾衣绳是「绳子挂在桌面上」，整窗透明，铺毛玻璃就成一块灰板了。
-        if self.settings.material && !panel.is_shelf() && !panel.is_note_edit() {
+        if self.settings.material
+            && !panel.is_shelf()
+            && !panel.is_note_edit()
+            && !panel.is_record_thumb()
+        {
             crate::vibrancy::install(&panel.window);
         }
         self.panel = Some(panel);
@@ -5634,6 +5615,33 @@ fn record_preview_parts(path: &std::path::Path, max: u32) -> Option<((f32, f32),
     Some((video, png))
 }
 
+/// 移到 `~/.Trash`，重名时补时间戳；失败就保留原文件。
+fn move_to_trash(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| std::io::Error::other("没有 HOME 环境变量"))?;
+    let trash = std::path::PathBuf::from(home).join(".Trash");
+    std::fs::create_dir_all(&trash)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "fraqon-recording".into());
+    let mut dest = trash.join(&name);
+    if dest.exists() {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "fraqon".into());
+        let ext = path
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        let stamp = stamp();
+        dest = trash.join(format!("{stem}-{stamp}{ext}"));
+    }
+    std::fs::rename(path, &dest)?;
+    Ok(dest)
+}
+
 fn parse_video_size(text: &str) -> Option<(f32, f32)> {
     let body = text.trim().strip_prefix("VIDEO ")?;
     let size = body.split_whitespace().next()?;
@@ -6065,6 +6073,33 @@ fn focus_overlay(window: &Window) {
         if let Some(ns_window) = view.window() {
             ns_window.makeKeyAndOrderFront(None);
         }
+    }
+}
+
+/// 窗口在全局坐标里的矩形（点，主屏左上为原点、y 向下）。
+///
+/// `NSWindow::frame` 是 AppKit 的左下原点；winit 的 `outer_position` 在窗口被
+/// `setFrame` 直接搬走之后可能还是旧值，缩略图不能靠它做命中。
+fn window_global_frame(window: &winit::window::Window) -> Option<(f64, f64, f64, f64)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSScreen, NSView};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    let mtm = MainThreadMarker::new()?;
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        let frame = view.window()?.frame();
+        let h = NSScreen::mainScreen(mtm)?.frame().size.height;
+        Some((
+            frame.origin.x,
+            h - frame.origin.y - frame.size.height,
+            frame.size.width,
+            frame.size.height,
+        ))
     }
 }
 

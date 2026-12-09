@@ -84,8 +84,6 @@ keys! {
     ClipNoMatch         => ["没有匹配的条目", "No matching entries", "一致する項目はありません", "沒有符合的項目", "일치하는 항목 없음", "Aucun résultat", "Keine Treffer", "Sin coincidencias"],
     ClipExcludeApp      => ["排除这个应用", "Exclude this app", "このアプリを除外", "排除這個應用", "이 앱 제외", "Exclure cette app", "Diese App ausschließen", "Excluir esta app"],
 
-    // —— 录屏后处理 ——
-    RecTitle       => ["录屏后处理", "Recording editor", "録画の後処理", "錄影後處理", "녹화 후처리", "Édition de l'enregistrement", "Aufnahme bearbeiten", "Edición de la grabación"],
     RecCompress       => ["压缩", "Compress", "圧縮", "壓縮", "압축", "Compresser", "Komprimieren", "Comprimir"],
     RecHigh       => ["原画", "Max", "最高画質", "原畫", "원본", "Max", "Maximal", "Máxima"],
     RecMedium       => ["均衡", "Balanced", "バランス", "均衡", "균형", "Équilibré", "Ausgeglichen", "Equilibrada"],

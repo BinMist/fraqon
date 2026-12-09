@@ -11,13 +11,11 @@ use fraqon_capture::Frame;
 use fraqon_overlay::clipview;
 use fraqon_overlay::pinlib;
 use fraqon_overlay::recthumb;
-use fraqon_overlay::recview;
 use fraqon_overlay::textview;
 use fraqon_ui::Theme;
-use skia_safe::Contains;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use skia_safe::image::images;
-use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Rect};
+use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -44,7 +42,7 @@ pub(crate) enum Kind {
     Text {
         body: String,
     },
-    /// 录屏后处理：一帧预览 + 裁剪框 + 压缩档。
+    /// 录屏完成后的右下角预览缩略图。
     Record,
     /// 剪贴板历史列表。
     Clipboard,
@@ -66,18 +64,11 @@ pub(crate) enum Kind {
     Confirm,
 }
 
-/// 录屏后处理面板的状态。图片只在这里留一份像素。
+/// 录屏完成后缩略图的状态。图片只在这里留一份像素。
 pub(crate) struct RecordUi {
     pub image: Image,
     pub video: (f32, f32),
-    /// 裁剪范围，视频像素坐标，左上原点。
-    pub crop: Rect,
-    pub quality: usize,
     pub path: std::path::PathBuf,
-    /// 录完的悬浮缩略图；`true` 时点它才进后处理。
-    pub thumb: bool,
-    /// 正在拖裁剪框时的起点（视频坐标）。
-    anchor: Option<(f32, f32)>,
 }
 
 /// 面板要 app 层替它做的事。没动作就是 `None`。
@@ -116,18 +107,10 @@ pub(crate) enum Action {
     /// 确认安装 / 取消。
     ConfirmYes,
     ConfirmNo,
-    /// 按当前裁剪框 + 压缩档导出。
-    RecordSave {
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
-        quality: usize,
-    },
-    /// 点录屏缩略图：进入后处理。
+    /// 点录屏缩略图：用 QuickTime 打开。
     OpenRecord,
-    /// 保留原文件、关掉面板。
-    RecordSkip,
+    /// 点缩略图上的叉：把录屏移进废纸篓。
+    DiscardRecord,
     /// 把第 n 条剪贴板历史写回系统剪贴板。
     CopyClip(usize),
     DeleteClip(usize),
@@ -173,6 +156,9 @@ pub(crate) struct Panel {
     scale: f64,
     cursor: PhysicalPosition<f64>,
     pub(crate) hover: Option<usize>,
+    /// 录屏缩略图：光标在窗内 / 正压在关闭按钮上。
+    record_hover: bool,
+    record_close: bool,
     hover_button: Option<textview::Button>,
     scroll: f32,
     /// 键盘选中（点过或用方向键移过）的那张。
@@ -201,7 +187,6 @@ pub(crate) struct Panel {
 
     /// 截图成品库每一项对应的文件路径。
     shot_paths: Vec<std::path::PathBuf>,
-    hover_record: Option<recview::Hit>,
     modifiers: ModifiersState,
     /// 晾衣绳的动画时钟（Panel 打开那一刻）。
     opened: std::time::Instant,
@@ -543,34 +528,7 @@ impl Panel {
         self.exclude_rows.get(index)
     }
 
-    /// 录屏后处理窗。`png` 是已经抽好的预览帧，解码失败就不开窗（宁可回到原文件）。
-    pub(crate) fn new_record(
-        event_loop: &ActiveEventLoop,
-        path: std::path::PathBuf,
-        video: (f32, f32),
-        png: &[u8],
-    ) -> Option<Self> {
-        let data = Data::new_copy(png);
-        let image = Image::from_encoded(data)?;
-        let mut panel = Self::new(
-            event_loop,
-            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::RecTitle)),
-            f64::from(recview::PANEL_W),
-            f64::from(recview::PANEL_H),
-            Kind::Record,
-        )?;
-        panel.record = Some(RecordUi {
-            image,
-            video,
-            crop: Rect::from_xywh(0.0, 0.0, video.0, video.1),
-            quality: 1,
-            path,
-            thumb: false,
-            anchor: None,
-        });
-        Some(panel)
-    }
-
+    /// 录屏完成后的右下角预览缩略图。`png` 是已经抽好的预览帧，解码失败就不开窗。
     /// 录屏完成后的悬浮缩略图：不抢前台，贴在屏幕右下角，点开才进后处理。
     pub(crate) fn new_record_thumb(
         event_loop: &ActiveEventLoop,
@@ -590,15 +548,9 @@ impl Panel {
             false,
             false,
         )?;
-        panel.record = Some(RecordUi {
-            image,
-            video,
-            crop: Rect::from_xywh(0.0, 0.0, video.0, video.1),
-            quality: 1,
-            path,
-            thumb: true,
-            anchor: None,
-        });
+        panel.record = Some(RecordUi { image, video, path });
+        // 窗口遮罩的圆角要和画面一致，否则白边会被裁掉一圈。
+        crate::vibrancy::round_corners(&panel.window, 8.0);
         set_nonactivating(&panel.window);
         panel.join_all_spaces();
         place_bottom_right(&panel.window, f64::from(w), f64::from(h));
@@ -633,10 +585,12 @@ impl Panel {
         // 要不要把整个 App 拉到前台。晾衣绳不走这条，否则一唤出就换成了 Fraqon。
         activate: bool,
     ) -> Option<Self> {
+        use winit::platform::macos::WindowAttributesExtMacOS;
         let window = Arc::new(
             event_loop
                 .create_window(
                     Window::default_attributes()
+                        .with_accepts_first_mouse(true)
                         .with_title(title)
                         .with_inner_size(LogicalSize::new(w, h))
                         .with_resizable(false)
@@ -684,6 +638,8 @@ impl Panel {
             scale,
             cursor: PhysicalPosition::new(0.0, 0.0),
             hover: None,
+            record_hover: false,
+            record_close: false,
             hover_button: None,
             scroll: 0.0,
             selected: None,
@@ -698,7 +654,6 @@ impl Panel {
             note_editing: None,
             shelf_drop: None,
             shelf_meta: Vec::new(),
-            hover_record: None,
             opened: std::time::Instant::now(),
             shelf_in: false,
             shelf_armed: false,
@@ -760,7 +715,7 @@ impl Panel {
         let visible = screen.visibleFrame();
         let inset = (frame.size.height - (visible.origin.y + visible.size.height)).max(0.0);
         // 晾衣绳铺满整个屏幕宽度，绳从最左挂到最右，但落在菜单栏下面。
-        let (w, h) = (self.lw() as f64, self.lh() as f64);
+        let h = self.lh() as f64;
         let target = NSRect::new(
             NSPoint::new(
                 frame.origin.x,
@@ -1075,35 +1030,14 @@ impl Panel {
             }
             Kind::Record => {
                 if let Some(record) = self.record.as_ref() {
-                    if record.thumb {
-                        let image = record.image.clone();
-                        let hover = self.hover.is_some();
-                        let scene = recthumb::Scene {
-                            image: &image,
-                            hover,
-                        };
-                        let buffer = self.presenter.buffer_mut();
-                        recthumb::render(
-                            buffer,
-                            w as usize,
-                            h as usize,
-                            self.scale as f32,
-                            &scene,
-                        );
-                        self.presenter.sync(w, h, self.scale);
-                        self.presenter.present();
-                        return;
-                    }
-                    let scene = recview::Scene {
-                        image: &record.image,
-                        video: record.video,
-                        crop: record.crop,
-                        quality: record.quality,
-                        hover: self.hover_record,
-                        theme,
-                        scale: self.scale as f32,
+                    let image = record.image.clone();
+                    let hover = self.record_close;
+                    let scene = recthumb::Scene {
+                        image: &image,
+                        hover,
                     };
-                    recview::render(self.presenter.buffer_mut(), w, h, &scene);
+                    let buffer = self.presenter.buffer_mut();
+                    recthumb::render(buffer, w as usize, h as usize, self.scale as f32, &scene);
                 }
             }
         }
@@ -1113,7 +1047,7 @@ impl Panel {
 
     pub(crate) fn event(&mut self, event: &WindowEvent) -> Action {
         if matches!(self.kind, Kind::Record) {
-            return self.record_event(event);
+            return self.record_thumb_event(event);
         }
         match event {
             WindowEvent::CloseRequested => return Action::Close,
@@ -1192,97 +1126,10 @@ impl Panel {
         Action::None
     }
 
-    /// 录屏后处理窗的全部交互：拖裁剪框、点压缩档、保存 / 跳过。
-    fn record_event(&mut self, event: &WindowEvent) -> Action {
-        if self.record.as_ref().is_some_and(|r| r.thumb) {
-            return self.record_thumb_event(event);
-        }
-        match event {
-            WindowEvent::CloseRequested => return Action::RecordSkip,
-            WindowEvent::Resized(size) => {
-                self.size = *size;
-                self.presenter
-                    .resize(size.width.max(1), size.height.max(1), self.scale);
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = *position;
-                let (x, y) = self.logical(*position);
-                let layout = recview::layout(self.lw(), self.lh());
-                if let Some(record) = self.record.as_mut() {
-                    if let Some(anchor) = record.anchor {
-                        let current = recview::to_video(&layout, record.video, x, y);
-                        record.crop = drag_rect(anchor, current, record.video);
-                    } else {
-                        self.hover_record = recview::hit(&layout, x, y);
-                    }
-                }
-            }
-            WindowEvent::CursorLeft { .. } => self.hover_record = None,
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let (x, y) = self.logical(self.cursor);
-                let layout = recview::layout(self.lw(), self.lh());
-                tracing::debug!(
-                    "录屏面板点击：cursor={:?} logical=({x:.1},{y:.1}) 面板={:.0}x{:.0} scale={} hit={:?}",
-                    self.cursor,
-                    self.lw(),
-                    self.lh(),
-                    self.scale,
-                    recview::hit(&layout, x, y)
-                );
-                match recview::hit(&layout, x, y) {
-                    Some(recview::Hit::Quality(index)) => {
-                        if let Some(record) = self.record.as_mut() {
-                            record.quality = index;
-                        }
-                    }
-                    Some(recview::Hit::Save) => return self.save_action(),
-                    Some(recview::Hit::Skip) => return Action::RecordSkip,
-                    Some(recview::Hit::Preview) => {
-                        if let Some(record) = self.record.as_mut() {
-                            let at = recview::to_video(&layout, record.video, x, y);
-                            record.anchor = Some(at);
-                        }
-                    }
-                    None => {}
-                }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => {
-                if let Some(record) = self.record.as_mut() {
-                    record.anchor = None;
-                }
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state != ElementState::Pressed {
-                    return Action::None;
-                }
-                match &event.logical_key {
-                    Key::Named(winit::keyboard::NamedKey::Escape) => return Action::RecordSkip,
-                    Key::Named(winit::keyboard::NamedKey::Enter) => return self.save_action(),
-                    Key::Character(text)
-                        if text.to_lowercase() == "w" && self.modifiers.super_key() =>
-                    {
-                        return Action::RecordSkip;
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-        Action::None
-    }
-
     /// 缩略图的交互：移动只影响关闭按钮是否出现；点击画面进入后处理。
     fn record_thumb_event(&mut self, event: &WindowEvent) -> Action {
         match event {
-            WindowEvent::CloseRequested => Action::Close,
+            WindowEvent::CloseRequested => Action::DiscardRecord,
             WindowEvent::Resized(size) => {
                 self.size = *size;
                 self.presenter
@@ -1291,22 +1138,17 @@ impl Panel {
             },
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = *position;
-                self.hover = Some(0);
                 Action::None
             },
-            WindowEvent::CursorLeft { .. } => {
-                self.hover = None;
-                Action::None
-            },
+            WindowEvent::CursorLeft { .. } => Action::None,
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
-                let (x, y) = self.logical(self.cursor);
-                let close = recthumb::close_rect(self.lh());
-                if close.contains(skia_safe::Point::new(x, y)) {
-                    Action::Close
+                // 后台窗可能收不到 CursorMoved，叉号命中靠外部光标轮询。
+                if self.record_close {
+                    Action::DiscardRecord
                 } else {
                     Action::OpenRecord
                 }
@@ -1316,31 +1158,32 @@ impl Panel {
                     && matches!(
                         event.logical_key,
                         Key::Named(winit::keyboard::NamedKey::Escape)
-                    ) => Action::Close,
+                    ) => Action::DiscardRecord,
             _ => Action::None,
         }
     }
 
-    fn save_action(&self) -> Action {
-        let Some(record) = self.record.as_ref() else {
-            return Action::None;
-        };
-        let x = record.crop.left().round().max(0.0) as u32;
-        let y = record.crop.top().round().max(0.0) as u32;
-        let w = record.crop.width().round().max(2.0) as u32;
-        let h = record.crop.height().round().max(2.0) as u32;
-        Action::RecordSave {
-            x,
-            y,
-            w,
-            h,
-            quality: record.quality,
-        }
+    /// 录屏文件路径（调用方要关面板时用所有权版）。
+    pub(crate) fn record_path_owned(&self) -> Option<std::path::PathBuf> {
+        self.record.as_ref().map(|r| r.path.clone())
     }
 
-    /// 当前面板是不是录屏完成缩略图。
     pub(crate) fn is_record_thumb(&self) -> bool {
-        self.record.as_ref().is_some_and(|r| r.thumb)
+        matches!(self.kind, Kind::Record)
+    }
+
+    /// 鼠标是否停在缩略图上：停着就不自动收回。
+    pub(crate) fn record_thumb_hovered(&self) -> bool {
+        matches!(self.kind, Kind::Record) && self.record_hover
+    }
+
+    /// 外部（后台查全局光标）设置缩略图悬停 / 是否压在叉号上。
+    pub(crate) fn set_record_thumb_hover(&mut self, inside: bool, close: bool) {
+        if self.record_hover != inside || self.record_close != close {
+            self.record_hover = inside;
+            self.record_close = close;
+            self.window.request_redraw();
+        }
     }
 
     /// 当前面板是不是剪贴板历史。
@@ -1529,18 +1372,8 @@ impl Panel {
         self.record.as_ref().map(|r| r.path.as_path())
     }
 
-    /// 录屏文件路径（拥有所有权版，调用方要关面板时用）。
-    pub(crate) fn record_path_owned(&self) -> Option<std::path::PathBuf> {
-        self.record.as_ref().map(|r| r.path.clone())
-    }
 
     fn refresh_hover(&mut self) {
-        if matches!(self.kind, Kind::Record) {
-            let (x, y) = self.logical(self.cursor);
-            let layout = recview::layout(self.lw(), self.lh());
-            self.hover_record = recview::hit(&layout, x, y);
-            return;
-        }
         let (x, y) = self.logical(self.cursor);
         match &self.kind {
             Kind::Library | Kind::Shots => {
@@ -1626,7 +1459,7 @@ impl Panel {
                     None => Action::None,
                 }
             }
-            // 录屏后处理窗的点击走 `record_event`，这里只是补齐 match。
+            // 录屏缩略图的点击由 `record_thumb_event` 处理。
             Kind::Record => Action::None,
             // 便签编辑窗只有键盘，鼠标点了不做事。
             Kind::NoteEdit => Action::None,
@@ -2049,25 +1882,6 @@ fn image_of(frame: &Frame) -> Option<Image> {
     images::raster_from_data(&info, pixels, frame.size.width as usize * 4)
 }
 
-/// 从起点拉到当前点，得到一块正向矩形；两边都不小于 `MIN_CROP`，
-/// 且整体夹在画面内——拖出画面外不应该生成越界裁剪。
-fn drag_rect(a: (f32, f32), b: (f32, f32), video: (f32, f32)) -> Rect {
-    let min = recview::MIN_CROP;
-    let mut left = a.0.min(b.0);
-    let mut top = a.1.min(b.1);
-    let mut right = a.0.max(b.0).max(left + min);
-    let mut bottom = a.1.max(b.1).max(top + min);
-    if right > video.0 {
-        right = video.0;
-        left = (right - min).max(0.0);
-    }
-    if bottom > video.1 {
-        bottom = video.1;
-        top = (bottom - min).max(0.0);
-    }
-    Rect::from_ltrb(left, top, right, bottom)
-}
-
 /// 把窗口摆到光标所在显示器的正中间（winit 默认位置不可控）。
 /// 无边框条只摆到「屏幕顶端居中」；滑下动画由 `slide_from_top` 接着做。
 /// 主屏宽度（逻辑点）：晾衣绳要铺满整屏。
@@ -2195,8 +2009,8 @@ fn place_bottom_right(window: &winit::window::Window, w: f64, h: f64) {
         return;
     };
     let visible = screen.visibleFrame();
-    let x = visible.origin.x + visible.size.width - w - 24.0;
-    let y = visible.origin.y + 24.0;
+    let x = visible.origin.x + visible.size.width - w - 20.0;
+    let y = visible.origin.y + 20.0;
     ns_window.setFrame_display(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)), false);
     ns_window.setOpaque(false);
     ns_window.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
@@ -2327,7 +2141,7 @@ fn focus(window: &Window) {
             objc2_app_kit::NSApplicationActivationOptions::ActivateIgnoringOtherApps,
         );
         // `activate()` 在后台进程里常被系统忽略，先按老接口强行抢一次前台，
-        // 否则录屏后处理窗弹出来时焦点还在别的 App 上，第一次点击只能用来激活。
+        // 否则面板弹出来时焦点还在别的 App 上，第一次点击只能用来激活。
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
     }
