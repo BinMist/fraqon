@@ -1536,3 +1536,9 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 修复：`sanitized` 改为维护已用集合，重复项落到第一个空闲默认值，保证 21 个槽位唯一。
 - 验证：⌥W 冲突被拦截；唯一组合 Ctrl+Shift+J 可正常写入，随后恢复 F1；最终把「截图」设为 ⌥Q、「滚动长截图」恢复 F5。
 - 截图 `/tmp/fq/hotkey-final.png`；日志 `/tmp/fq/hotkey-conflict3.log`、`/tmp/fq/hotkey-final.log`。
+
+## §74 预设快捷键改为 Opt 系
+
+- 按用户提供的新表重排 21 个内置热键：截图 ⌥A、窗口 ⌥Q、预设区域 ⌥1、重复上次 ⌥2、滚动长截图 ⌥3、多窗口 ⌥4；贴图 ⌥S、隐藏 ⌥H、延时全屏 ⌥D、带壳 ⌥R、OCR ⌥O、翻译 ⌥T、录屏 ⌥W、选区录屏 ⌥⇧W、录音 ⌥E、贴图库 ⌥F、剪贴板历史 ⌥⇧V、晾衣绳 ⌥⇧T、便签 ⌥N、搜索 ⌥K、命令面板 ⌥P。
+- `Hotkeys::default` 同步，测试断言改为 Opt+A；当前本机 settings 按新表重排，插件热键保持不变。
+- 验证：真机通用页 800×520 显示新表，底部 OCR 不挤；截图 `/tmp/fq/preset-general.png`、`/tmp/fq/preset-bottom.png`。

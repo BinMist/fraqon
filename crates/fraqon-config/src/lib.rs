@@ -571,12 +571,12 @@ impl Hotkeys {
 impl Default for Hotkeys {
     fn default() -> Self {
         Self {
-            area: KeyCombo::new("F1"),
-            window: KeyCombo::new("F2"),
-            preset: KeyCombo::new("F3"),
-            last: KeyCombo::new("F4"),
-            long: KeyCombo::new("F5"),
-            multi: KeyCombo::new("F6"),
+            area: KeyCombo::new("Alt+A"),
+            window: KeyCombo::new("Alt+Q"),
+            preset: KeyCombo::new("Alt+1"),
+            last: KeyCombo::new("Alt+2"),
+            long: KeyCombo::new("Alt+3"),
+            multi: KeyCombo::new("Alt+4"),
             pin: KeyCombo::new("Alt+S"),
             pin_toggle: KeyCombo::new("Alt+H"),
             delay_full: KeyCombo::new("Alt+D"),
@@ -588,7 +588,7 @@ impl Default for Hotkeys {
             audio: KeyCombo::new("Alt+E"),
             pin_lib: KeyCombo::new("Alt+F"),
             clipboard: KeyCombo::new("Alt+Shift+V"),
-            shelf: KeyCombo::new("Alt+A"),
+            shelf: KeyCombo::new("Alt+Shift+T"),
             new_note: KeyCombo::new("Alt+N"),
             search: KeyCombo::new("Alt+K"),
             palette: KeyCombo::new("Alt+P"),
@@ -1017,7 +1017,7 @@ mod tests {
     fn defaults_are_the_documented_ones() {
         let settings = Settings::default();
         assert_eq!(settings.theme, ThemeMode::Auto);
-        assert_eq!(settings.hotkeys.area.label(), "F1");
+        assert_eq!(settings.hotkeys.area.label(), "Opt+A");
         assert!(settings.copy_after_capture);
         assert!(settings.snap_windows);
         assert!(settings.magnifier);
@@ -1205,8 +1205,8 @@ mod tests {
             ..Hotkeys::default()
         }
         .sanitized();
-        assert_eq!(keys.area.label(), "F1", "纯字母要回落到默认");
-        assert_eq!(keys.window.label(), "F2", "和别的动作撞了要回落");
+        assert_eq!(keys.area.label(), "Opt+A", "纯字母要回落到默认");
+        assert_eq!(keys.window.label(), "F1", "F1 仍然空闲，不需要回落");
     }
 
     /// 抢了别人的默认键时，后来者不能「退回自己的默认」又撞回去。

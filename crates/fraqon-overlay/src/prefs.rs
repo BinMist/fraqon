@@ -459,7 +459,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::Delay(0),
                 label: fraqon_i18n::tr("延时截图"),
-                hint: Some(fraqon_i18n::tr("按 F1 后等几秒再抓帧，方便展开菜单")),
+                hint: Some(fraqon_i18n::tr("按截图热键后等几秒再抓帧，方便展开菜单")),
                 kind: Select { count: 4 },
             },
             RowSpec {
