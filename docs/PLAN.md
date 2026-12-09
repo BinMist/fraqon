@@ -1626,3 +1626,12 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 实测：0.1.4 授权后手动替换为同证书签名的 0.1.5，TCC 仍为 2，无需重新授权；`⌥A` 抓帧成功，选区 700×420，导出 1548×988 PNG（749 KB），剪贴板与 `~/Pictures/Fraqon` 均正常。
 - Gatekeeper 仍拒绝（未公证），首次打开要右键「打开」；稳定签名只解决 TCC 反复失效，不等于通过公证。
 - 发布包必须用带 Apple Development 身份的机器构建；`bundle.sh` 找不到身份时退回 ad-hoc 并打印警告。
+
+## §87 笔记卡与链接卡
+
+- P2 最后一项落地：`shelfview.rs` 不再把文字卡所有行按同一字号铺开，而是第一个非空行做标题、其余做正文。
+- 标题用 12pt / 11pt 粗体、主文字色，单行超宽用省略号；正文 9.5pt 次级色，按卡宽折行，按卡高截断，最后一行补省略号。
+- 链接卡从 URL 拆域名和路径：`https://www.gitee.com/...` 显示标题 `gitee.com`（accent 色），正文 `binsail/fraqon/...`；`mailto:a@b.com` 也按邮箱域名处理。
+- 便签纸改成完全不透明；半透明时底下窗口的文字会透上来，标题和正文叠在一起读不清。
+- 新增联调钩子 `FRAQON_AUTOSHELF=<毫秒>`，延时投 `MenuAction::Shelf`，本地 `screencapture` 验收三张卡（两张便签 + 一张网址）。
+- 单测新增 `note_title_is_first_nonempty_line`、`link_card_splits_domain_and_path`；`cargo test --release` 全绿。

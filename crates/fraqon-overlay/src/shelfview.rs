@@ -393,15 +393,15 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             let mut paper = Paint::default();
             paper.set_anti_alias(true);
             let base = if dark {
-                Color::from_argb(238, 52, 54, 62)
+                Color::from_argb(255, 52, 54, 62)
             } else {
-                Color::from_argb(246, 255, 247, 219)
+                Color::from_argb(255, 255, 247, 219)
             };
             paper.set_color(if hovered {
                 if dark {
-                    Color::from_argb(244, 62, 64, 74)
+                    Color::from_argb(255, 62, 64, 74)
                 } else {
-                    Color::from_argb(252, 255, 250, 226)
+                    Color::from_argb(255, 255, 250, 226)
                 }
             } else {
                 base
@@ -429,8 +429,22 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             });
             canvas.draw_rrect(RRect::new_rect_xy(clip, 3.0, 3.0), &clip_paint);
 
-            // 正文：按卡宽折行，行数按卡高截断；最后一行放不下的字用省略号收尾。
-            let body = ui_font(10.5, false);
+            // 笔记卡：首行做标题，后面的内容才是正文；网址卡把域名当标题，
+            // 路径 / 查询串放在下面。这样一叠卡里不用逐行读也能分清主题。
+            let (title, body_text) = if item.link {
+                let title = link_host(item.text).unwrap_or_else(|| "链接".to_string());
+                let body_text = link_path(item.text);
+                (title, body_text)
+            } else {
+                split_title_body(item.text)
+            };
+            let pad = 9.0;
+            let left = rect.left() + pad + if item.link { 3.0 } else { 0.0 };
+            let limit = cw - pad * 2.0 - if item.link { 3.0 } else { 0.0 };
+            let top = rect.top() + pad;
+            let bottom = rect.bottom() - 15.0;
+            let title_font = ui_font(if cw < 108.0 { 11.0 } else { 12.0 }, true);
+            let body_font = ui_font(9.5, false);
             let mut ink = Paint::default();
             ink.set_anti_alias(true);
             ink.set_color(if dark {
@@ -438,16 +452,32 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             } else {
                 Color::from_argb(240, 44, 46, 52)
             });
-            let pad = 9.0;
-            let limit = cw - pad * 2.0 - if item.link { 3.0 } else { 0.0 };
-            let line_h = 14.0;
-            let top = rect.top() + pad;
-            let bottom = rect.bottom() - 17.0;
-            let max_lines = (((bottom - top) / line_h).floor() as usize).max(1);
+            let mut muted = Paint::default();
+            muted.set_anti_alias(true);
+            muted.set_color(if dark {
+                Color::from_argb(190, 186, 188, 196)
+            } else {
+                Color::from_argb(190, 92, 94, 102)
+            });
+            let title_color = if item.link {
+                let mut accent = Paint::default();
+                accent.set_anti_alias(true);
+                accent.set_color(skia_color(scene.theme.accent));
+                accent
+            } else {
+                ink.clone()
+            };
+            if !title.is_empty() {
+                let shown = ellipsize(&title, &title_font, limit);
+                text_at(canvas, &shown, &title_font, left, top + 13.0, &title_color);
+            }
+            let body_top = top + 30.0;
+            let line_h = 13.0;
+            let max_lines = (((bottom - body_top) / line_h).floor() as usize).max(1);
             let mut lines: Vec<String> = Vec::new();
             let mut current = String::new();
             let mut clipped = false;
-            'wrap: for ch in item.text.chars() {
+            'wrap: for ch in body_text.chars() {
                 if ch == '\n' {
                     lines.push(std::mem::take(&mut current));
                     if lines.len() >= max_lines {
@@ -458,7 +488,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 }
                 let mut probe = current.clone();
                 probe.push(ch);
-                if body.measure_str(&probe, None).0 > limit && !current.is_empty() {
+                if body_font.measure_str(&probe, None).0 > limit && !current.is_empty() {
                     lines.push(std::mem::take(&mut current));
                     if lines.len() >= max_lines {
                         clipped = true;
@@ -472,14 +502,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             }
             if clipped {
                 if let Some(last) = lines.last_mut() {
-                    let mut chars: Vec<char> = last.chars().collect();
-                    while !chars.is_empty()
-                        && body.measure_str(&format!("{}…", chars.iter().collect::<String>()), None).0
-                            > limit
-                    {
-                        chars.pop();
-                    }
-                    *last = format!("{}…", chars.into_iter().collect::<String>().trim_end());
+                    *last = ellipsize(last, &body_font, limit);
                 }
             }
             for (row, text) in lines.iter().enumerate() {
@@ -489,10 +512,10 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 text_at(
                     canvas,
                     text,
-                    &body,
-                    rect.left() + pad + if item.link { 3.0 } else { 0.0 },
-                    top + line_h * (row as f32 + 1.0) - 4.0,
-                    &ink,
+                    &body_font,
+                    left,
+                    body_top + line_h * (row as f32 + 1.0) - 3.0,
+                    &muted,
                 );
             }
         }
@@ -559,6 +582,70 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     }
 }
 
+
+/// 首行当标题，其余行当正文；首行前的空行跳过。
+fn split_title_body(text: &str) -> (String, String) {
+    let mut lines = text.lines();
+    let mut title = String::new();
+    for line in lines.by_ref() {
+        let t = line.trim();
+        if !t.is_empty() {
+            title = t.to_string();
+            break;
+        }
+    }
+    let body = lines.collect::<Vec<_>>().join("\n");
+    (title, body.trim_start_matches('\n').to_string())
+}
+
+/// 从网址里取主机名，`https://www.example.com/a` → `example.com`。
+fn link_host(text: &str) -> Option<String> {
+    let text = text.trim();
+    let rest = if let Some(rest) = text.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("http://") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("mailto:") {
+        rest
+    } else {
+        return None;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if host.is_empty() {
+        return None;
+    }
+    Some(host.strip_prefix("www.").unwrap_or(host).to_string())
+}
+
+/// 网址卡正文：去掉 scheme 和主机，只留路径 / 查询串。
+fn link_path(text: &str) -> String {
+    let text = text.trim();
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+        .unwrap_or(text);
+    let Some((_, path)) = rest.split_once('/') else {
+        return String::new();
+    };
+    path.to_string()
+}
+
+/// 单行标题放不下时用省略号收尾。
+fn ellipsize(text: &str, font: &skia_safe::Font, limit: f32) -> String {
+    if font.measure_str(text, None).0 <= limit {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let probe = format!("{}…", chars.iter().collect::<String>());
+        if font.measure_str(&probe, None).0 <= limit {
+            return probe;
+        }
+    }
+    "…".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,5 +672,28 @@ mod tests {
         let card = layout.cards[1];
         assert_eq!(hit(&layout, card.center.0, card.center.1), Some(1));
         assert_eq!(hit(&layout, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn note_title_is_first_nonempty_line() {
+        assert_eq!(
+            split_title_body("\n  设计评审  \n第一行正文\n第二行"),
+            ("设计评审".into(), "第一行正文\n第二行".into())
+        );
+        assert_eq!(split_title_body("只有一行"), ("只有一行".into(), String::new()));
+    }
+
+    #[test]
+    fn link_card_splits_domain_and_path() {
+        assert_eq!(
+            link_host("https://www.gitee.com/binsail/fraqon/releases"),
+            Some("gitee.com".into())
+        );
+        assert_eq!(
+            link_path("https://gitee.com/binsail/fraqon/releases"),
+            "binsail/fraqon/releases"
+        );
+        assert_eq!(link_host("mailto:a@b.com"), Some("a@b.com".into()));
+        assert_eq!(link_host("https://"), None);
     }
 }

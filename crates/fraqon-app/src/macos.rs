@@ -801,6 +801,18 @@ impl App {
             });
         }
 
+        // 自动化钩子：`FRAQON_AUTOSHELF=<毫秒>` 直接开一次晾衣绳（截图 / 联调用）。
+        if let Some(ms) = std::env::var("FRAQON_AUTOSHELF")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = proxy.send_event(AppEvent::Menu(MenuAction::Shelf));
+            });
+        }
+
         match crate::tray::build(self.proxy.clone()) {
             Ok(tray) => {
                 self.tray = Some(tray);
