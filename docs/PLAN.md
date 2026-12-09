@@ -1326,7 +1326,7 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 崩溃日志：启动装 panic hook，写 `~/Library/Logs/Fraqon/crash-<时间戳>.log`（版本 / 系统 / 位置 / 信息 / backtrace），保留默认 hook。
 - 联调钩子：`FRAQON_AUTOUPDATE=<ms>`、`FRAQON_AUTOGUIDE=<ms>`、`FRAQON_AUTOSEARCH=<ms>`、`FRAQON_SEARCHQ=<词>`。
 - 验证：本地 `updates.json` 版本 0.1.0 → 日志「已是最新版本 0.1.0」；强制 panic 产出 crash log；引导窗截图 `/tmp/fq/guide2.png`；关于页 `/tmp/fq/about1.png`。
-- 未做：官网下载页、下载页与 updates.json 的真实托管、自动更新安装。
+- 未做（已由 §84 处理）：下载页不再自建官网，改由 Gitee Releases 承担；更新清单与附件已真实托管并校验。
 
 ## §49 搜索窗（⌥K）样式与热键开关
 
