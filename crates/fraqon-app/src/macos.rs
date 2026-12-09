@@ -4892,7 +4892,7 @@ impl App {
         }
         match item {
             I::Tab(tab) => {
-                prefs.tab = tab;
+                prefs.set_tab(tab);
                 return;
             }
             I::AboutVersion | I::AboutBuild | I::AboutFeed | I::AboutPlugins => return,

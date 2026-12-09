@@ -50,6 +50,7 @@ impl PrefsWindow {
         plugins: Vec<PluginInfo>,
     ) -> Option<Self> {
         let t_start = std::time::Instant::now();
+        let height = prefs::desired_height(tab, &plugins);
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -57,7 +58,7 @@ impl PrefsWindow {
                         .with_title(format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::WinPrefs)).as_str())
                         .with_inner_size(LogicalSize::new(
                             f64::from(prefs::WINDOW_W),
-                            f64::from(prefs::WINDOW_H),
+                            f64::from(height),
                         ))
                         .with_resizable(false)
                         .with_window_level(WindowLevel::Normal)
@@ -102,6 +103,17 @@ impl PrefsWindow {
         focus(&shown);
         order_front(&shown);
         Some(this)
+    }
+
+    /// 切页签时把窗口高度贴到新页内容，别一直维持 760 的高个子。
+    pub(crate) fn set_tab(&mut self, tab: PrefsTab) {
+        self.tab = tab;
+        let height = prefs::desired_height(tab, &self.plugins);
+        let want = PhysicalSize::new(self.size.width, (height * self.scale as f32) as u32);
+        if want.height != self.size.height {
+            self.window
+                .request_inner_size(LogicalSize::new(f64::from(prefs::WINDOW_W), f64::from(height)));
+        }
     }
 
     pub(crate) fn remember_cursor(&mut self, position: PhysicalPosition<f64>) {

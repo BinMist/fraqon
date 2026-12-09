@@ -1501,3 +1501,11 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 关于页四行发布信息从 44 pt 抬到 52 pt，标题基线由行中心上移到 `cy - 5.5`，说明文字下移到 `cy + 20`，两行基线间距从 19 pt 拉到 25.5 pt，视觉上不再「标题贴说明」。
 - 仅作用于 `RowKind::Label` 与四个 About 信息项，插件命令清单、普通设置行维持原有行高与位置。
 - 截图 `/tmp/fq/about-spacing.png`，布局与防溢出测试全绿。
+
+## §70 设置窗高度随内容自适应
+
+- 新增 `prefs::desired_height(tab, plugins)`：按当前页卡片底边 + 52 pt 页脚留白算窗高，夹在 `[560, 760]`。侧栏十个页签到 484 pt 结束，560 不会切掉页签。
+- `PrefsWindow::new` 用目标页高度建窗；切页签走 `PrefsWindow::set_tab`，用 `request_inner_size` 改成新页高度，`Resized` 现有逻辑同步 presenter。
+- 关于页窗口从 760 缩到 560，底部空白消失；通用/截图等页仍按内容给足高度，最高不超过 760。
+- 测试 `window_height_follows_content` 覆盖所有页边界；`rows_never_collide_with_the_footer` 改用自适应高度校验。
+- 截图 `/tmp/fq/adaptive-about.png`。

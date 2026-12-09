@@ -858,6 +858,13 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
     }
 }
 
+/// 让窗口高度贴近当前页内容：卡片底边 + 页脚留白，限制在 [560, 760]。
+/// 侧栏十个页签到 484 pt 结束，560 仍然装得下。
+pub fn desired_height(tab: PrefsTab, plugins: &[PluginInfo]) -> f32 {
+    let layout = layout_with_plugins(tab, plugins, None);
+    (layout.card.bottom() + 52.0).clamp(560.0, WINDOW_H)
+}
+
 #[allow(unused_assignments)]
 pub fn layout(tab: PrefsTab) -> Layout {
     layout_with_plugins(tab, &[], None)
@@ -2403,13 +2410,24 @@ mod tests {
         for tab in PrefsTab::ALL {
             let layout = layout(tab);
             let last = layout.rows.last().expect("每页至少一行");
+            let window_h = desired_height(tab, &[]);
             assert!(
-                layout.card.bottom() < WINDOW_H - 40.0,
-                "{tab:?} 的内容压到了底部说明（{}）",
+                layout.card.bottom() < window_h - 40.0,
+                "{tab:?} 的内容压到了底部说明（{} / 窗高 {window_h}）",
                 layout.card.bottom()
             );
             assert!(last.row.bottom() <= layout.card.bottom());
         }
+    }
+
+    /// 窗口高度跟着当前页内容走：关于页明显矮于 760，任何页都不超过 760。
+    #[test]
+    fn window_height_follows_content() {
+        for tab in PrefsTab::ALL {
+            let h = desired_height(tab, &[]);
+            assert!((560.0..=WINDOW_H).contains(&h), "{tab:?} 高度 {h} 越界");
+        }
+        assert!(desired_height(PrefsTab::About, &[]) <= 600.0);
     }
 
     /// 点控件中心必须落到对应项——这是布局与命中同源的验收。
