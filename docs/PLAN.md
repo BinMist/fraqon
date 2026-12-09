@@ -1510,3 +1510,12 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 测试 `window_height_follows_content` 覆盖所有页边界；`rows_never_collide_with_the_footer` 改用自适应高度校验。
 - 移除底部「修改立即生效，并自动保存到本机配置」说明，最小高度随之降到 520，关于页窗口 800×520，卡片下留白 48。
 - 截图 `/tmp/fq/adaptive-nofooter.png`。
+
+## §71 固定窗高与内容滚动（取代 §70 的动态高度）
+
+- 窗口固定为 800×520，切页签只重绘、不再 `request_inner_size`；`desired_height` 删除。
+- 内容更高的页签只滚动卡片区：绘制时裁剪到卡片顶边、整体上移，标题与侧栏保持不动。
+- `max_scroll(tab, plugins, expanded)` 给出可滚距离；右侧 3.5 pt 滚动条只在需要时出现，滑块长度按可视比例计算。
+- 命中与下拉列表都按滚动偏移加回原坐标（`hit_scrolled`、`select_option_hit_scrolled`），滚到底最后一行仍可点。
+- `prefs_event` 接入 `MouseWheel`：行滚动 8 行、像素滚动 40 px 一格，滚到边界不回弹。
+- 离屏探针加 `FRAQON_PROBE_SCROLL`，可复现任意滚动位置；真机滚轮验证截图 `/tmp/fq/scroll-top.png`、`/tmp/fq/scroll-bottom.png`。

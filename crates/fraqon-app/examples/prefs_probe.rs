@@ -80,6 +80,10 @@ fn main() {
                     remove_confirm: None,
                     expanded_plugin: None,
                     about: None,
+                    scroll: std::env::var("FRAQON_PROBE_SCROLL")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0.0),
                 },
             );
 

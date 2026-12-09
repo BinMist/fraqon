@@ -4701,11 +4701,16 @@ impl App {
                         (cursor.x / prefs.window.scale_factor()) as f32,
                         (cursor.y / prefs.window.scale_factor()) as f32,
                     );
-                    if let Some(index) = fraqon_overlay::prefs::select_option_hit(
-                        &fraqon_overlay::prefs::layout(prefs.tab),
+                    if let Some(index) = fraqon_overlay::prefs::select_option_hit_scrolled(
+                        &fraqon_overlay::prefs::layout_with_plugins(
+                            prefs.tab,
+                            &prefs.plugins,
+                            prefs.expanded_plugin,
+                        ),
                         open,
                         x,
                         y,
+                        prefs.scroll,
                     ) {
                         let item = fraqon_overlay::prefs::with_index(open, index);
                         prefs.open_select = None;
@@ -4758,6 +4763,15 @@ impl App {
                 ..
             } => {
                 if prefs.dragging.take().is_some() {
+                    dirty = true;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 40.0,
+                };
+                if prefs.open_select.is_none() && prefs.wheel(steps) {
                     dirty = true;
                 }
             }

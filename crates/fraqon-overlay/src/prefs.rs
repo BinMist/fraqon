@@ -19,7 +19,8 @@ use skia_safe::{
 
 /// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
 pub const WINDOW_W: f32 = 800.0;
-pub const WINDOW_H: f32 = 760.0;
+/// 固定窗高：内容更高的页签在卡片区上下滚动，窗口不再随内容伸缩。
+pub const WINDOW_H: f32 = 520.0;
 
 /// 侧栏宽度。
 const SIDEBAR_W: f32 = 196.0;
@@ -860,9 +861,10 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
 
 /// 让窗口高度贴近当前页内容：卡片底边 + 页脚留白，限制在 [560, 760]。
 /// 侧栏十个页签到 484 pt 结束，560 仍然装得下。
-pub fn desired_height(tab: PrefsTab, plugins: &[PluginInfo]) -> f32 {
-    let layout = layout_with_plugins(tab, plugins, None);
-    (layout.card.bottom() + 48.0).clamp(520.0, WINDOW_H)
+/// 当前页签需要滚动的最大距离。卡片底边离窗口下沿还有余量时为 0。
+pub fn max_scroll(tab: PrefsTab, plugins: &[PluginInfo], expanded: Option<usize>) -> f32 {
+    let layout = layout_with_plugins(tab, plugins, expanded);
+    (layout.card.bottom() + 16.0 - (WINDOW_H - 12.0)).max(0.0)
 }
 
 #[allow(unused_assignments)]
@@ -1035,23 +1037,39 @@ pub fn layout_with_plugins(
 
 /// 命中测试。`settings` 用来判断置灰行（PNG 下的质量滑杆不可点）。
 pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<PrefsItem> {
+    hit_scrolled(layout, settings, x, y, 0.0)
+}
+
+/// 带滚动偏移的命中：窗口坐标先加回滚动距离，再按整页布局判断。
+/// 卡片上方（标题区）和窗口外都不参与行命中，避免滚动后点到看不见的行。
+pub fn hit_scrolled(
+    layout: &Layout,
+    settings: &Settings,
+    x: f32,
+    y: f32,
+    scroll: f32,
+) -> Option<PrefsItem> {
     let p = (x, y);
     for (tab, rect) in &layout.tabs {
         if inside(*rect, p.0, p.1) {
             return Some(PrefsItem::Tab(*tab));
         }
     }
+    if y < layout.card.top() {
+        return None;
+    }
+    let y = y + scroll;
     for row in &layout.rows {
-        if !inside(row.row, p.0, p.1) {
+        if !inside(row.row, p.0, y) {
             continue;
         }
         if let Some((rect, item)) = row.extra {
-            if inside(rect, p.0, p.1) {
+            if inside(rect, p.0, y) {
                 return Some(item);
             }
         }
         if let Some(item) = row.label_hit {
-            if !inside(row.control, p.0, p.1) {
+            if !inside(row.control, p.0, y) {
                 return Some(item);
             }
         }
@@ -1063,25 +1081,25 @@ pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<Prefs
             return None;
         }
         if matches!(row.kind, RowKind::Action) {
-            if inside(row.control, p.0, p.1) {
+            if inside(row.control, p.0, y) {
                 return Some(row.item);
             }
             continue;
         }
         if let RowKind::KeyChip { editable } = row.kind {
-            if editable && inside(row.control, p.0, p.1) {
+            if editable && inside(row.control, p.0, y) {
                 return Some(row.item);
             }
             continue;
         }
         if let RowKind::Select { .. } = row.kind {
-            if inside(row.control, p.0, p.1) {
+            if inside(row.control, p.0, y) {
                 return Some(row.item);
             }
             continue;
         }
         if let RowKind::Segment { count } = row.kind {
-            if inside(row.control, p.0, p.1) {
+            if inside(row.control, p.0, y) {
                 let seg = segment_width(count);
                 let index = ((p.0 - row.control.left() - 4.0) / seg).floor();
                 if index >= 0.0 && (index as usize) < count {
@@ -1090,7 +1108,7 @@ pub fn hit(layout: &Layout, settings: &Settings, x: f32, y: f32) -> Option<Prefs
             }
             continue;
         }
-        if inside(row.control, p.0, p.1) {
+        if inside(row.control, p.0, y) {
             return Some(row.item);
         }
         // 链接行整行可点，其它行只认控件本身的矩形。
@@ -1215,6 +1233,8 @@ pub struct PrefsScene<'a> {
     pub expanded_plugin: Option<usize>,
     /// 关于页用：版本、签名、更新清单与插件统计。
     pub about: Option<&'a AboutInfo>,
+    /// 内容卡片向上滚了多远。
+    pub scroll: f32,
 }
 
 /// 关于页的只读信息写进行的副标题位置。
@@ -1259,6 +1279,8 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
     if let Some(about) = scene.about {
         apply_about(&mut layout, about);
     }
+    let scroll_max = max_scroll(scene.tab, scene.plugins, scene.expanded_plugin);
+    let scroll = scene.scroll.clamp(0.0, scroll_max);
     let canvas = surface.canvas();
     // 同上：半透明材质下必须每帧清底，避免残影。
     canvas.clear(skia_safe::Color::TRANSPARENT);
@@ -1345,7 +1367,14 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         scene.theme.text_secondary,
     );
 
-    // 4. 卡片与行
+    // 4. 卡片与行：固定窗高下只滚动卡片区，标题和侧栏保持不动。
+    canvas.save();
+    canvas.clip_rect(
+        Rect::from_xywh(0.0, layout.card.top() - 1.0, logical_w, logical_h),
+        None,
+        true,
+    );
+    canvas.translate((0.0, -scroll));
     fill_rect(canvas, layout.card, scene.theme.surface, Radius::MD as f32);
     hairline_rect(
         canvas,
@@ -1375,7 +1404,19 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
     if let Some(open) = scene.open {
         draw_select_popup(canvas, &layout, open, scene);
     }
+    canvas.restore();
 
+    // 4.6 滚动条：只在内容超出可视高度时出现。
+    if scroll_max > 0.5 {
+        let track_top = layout.card.top() + 2.0;
+        let track_h = logical_h - track_top - 12.0;
+        let track = Rect::from_xywh(logical_w - 14.0, track_top, 3.5, track_h);
+        fill_rect(canvas, track, scene.theme.border.with_alpha(80), 1.75);
+        let knob_h = (track_h * track_h / (track_h + scroll_max)).max(26.0);
+        let knob_top = track_top + (track_h - knob_h) * (scroll / scroll_max);
+        let knob = Rect::from_xywh(track.left(), knob_top, track.width(), knob_h);
+        fill_rect(canvas, knob, scene.theme.text_secondary.with_alpha(150), 1.75);
+    }
 }
 
 fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
@@ -1985,6 +2026,18 @@ pub fn is_select_row(layout: &Layout, item: PrefsItem) -> bool {
 
 /// 展开列表里的命中：返回被点中的选项序号。
 pub fn select_option_hit(layout: &Layout, open: PrefsItem, x: f32, y: f32) -> Option<usize> {
+    select_option_hit_scrolled(layout, open, x, y, 0.0)
+}
+
+/// 下拉列表跟着内容滚动，命中同样要加回滚动距离。
+pub fn select_option_hit_scrolled(
+    layout: &Layout,
+    open: PrefsItem,
+    x: f32,
+    y: f32,
+    scroll: f32,
+) -> Option<usize> {
+    let y = y + scroll;
     let row = layout.rows.iter().find(|row| row.item == open)?;
     let count = match row.kind {
         RowKind::Select { count } => count,
@@ -2396,28 +2449,31 @@ mod tests {
     }
 
     #[test]
-    fn rows_never_collide_with_the_footer() {
+    fn rows_stay_inside_the_card() {
         for tab in PrefsTab::ALL {
             let layout = layout(tab);
             let last = layout.rows.last().expect("每页至少一行");
-            let window_h = desired_height(tab, &[]);
-            assert!(
-                layout.card.bottom() < window_h - 40.0,
-                "{tab:?} 的内容压到了底部说明（{} / 窗高 {window_h}）",
-                layout.card.bottom()
-            );
             assert!(last.row.bottom() <= layout.card.bottom());
         }
     }
 
-    /// 窗口高度跟着当前页内容走：关于页明显矮于 760，任何页都不超过 760。
+    /// 固定窗高：矮页不滚动，长页给出正的最大滚动距离，滚到底最后一行仍可命中。
     #[test]
-    fn window_height_follows_content() {
-        for tab in PrefsTab::ALL {
-            let h = desired_height(tab, &[]);
-            assert!((520.0..=WINDOW_H).contains(&h), "{tab:?} 高度 {h} 越界");
-        }
-        assert!(desired_height(PrefsTab::About, &[]) <= 600.0);
+    fn tall_pages_scroll_and_remain_hittable() {
+        assert_eq!(WINDOW_H, 520.0);
+        assert_eq!(max_scroll(PrefsTab::About, &[], None), 0.0);
+        let general = layout(PrefsTab::General);
+        let max = max_scroll(PrefsTab::General, &[], None);
+        assert!(max > 0.0, "通用页应超过固定窗高");
+        let last = general.rows.last().unwrap();
+        let center = (
+            last.control.left() + last.control.width() / 2.0,
+            last.row.top() + last.h / 2.0 - max,
+        );
+        assert_eq!(
+            hit_scrolled(&general, &at(60), center.0, center.1, max),
+            Some(last.item)
+        );
     }
 
     /// 点控件中心必须落到对应项——这是布局与命中同源的验收。

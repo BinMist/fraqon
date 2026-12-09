@@ -37,6 +37,8 @@ pub(crate) struct PrefsWindow {
     pub(crate) capturing: Option<PrefsItem>,
     /// 展开着的下拉控件（目前只有语言）。
     pub(crate) open_select: Option<PrefsItem>,
+    /// 卡片区向上滚动的距离。固定窗高下长页靠它看到底部。
+    pub(crate) scroll: f32,
     size: PhysicalSize<u32>,
     scale: f64,
     /// 最后一次光标位置（物理像素）。`MouseInput` 不带坐标，按下时要靠它。
@@ -50,7 +52,6 @@ impl PrefsWindow {
         plugins: Vec<PluginInfo>,
     ) -> Option<Self> {
         let t_start = std::time::Instant::now();
-        let height = prefs::desired_height(tab, &plugins);
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -58,7 +59,7 @@ impl PrefsWindow {
                         .with_title(format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::WinPrefs)).as_str())
                         .with_inner_size(LogicalSize::new(
                             f64::from(prefs::WINDOW_W),
-                            f64::from(height),
+                            f64::from(prefs::WINDOW_H),
                         ))
                         .with_resizable(false)
                         .with_window_level(WindowLevel::Normal)
@@ -91,6 +92,7 @@ impl PrefsWindow {
             dragging: None,
             capturing: None,
             open_select: None,
+            scroll: 0.0,
             size,
             scale,
             cursor: PhysicalPosition::new(0.0, 0.0),
@@ -105,14 +107,21 @@ impl PrefsWindow {
         Some(this)
     }
 
-    /// 切页签时把窗口高度贴到新页内容，别一直维持 760 的高个子。
+    /// 切页签：窗口尺寸不动，只把滚动位置归零。
     pub(crate) fn set_tab(&mut self, tab: PrefsTab) {
         self.tab = tab;
-        let height = prefs::desired_height(tab, &self.plugins);
-        let want = PhysicalSize::new(self.size.width, (height * self.scale as f32) as u32);
-        if want.height != self.size.height {
-            self.window
-                .request_inner_size(LogicalSize::new(f64::from(prefs::WINDOW_W), f64::from(height)));
+        self.scroll = 0.0;
+    }
+
+    /// 滚轮：正值（向上）回到顶部，负值（向下）看底部。
+    pub(crate) fn wheel(&mut self, steps: f32) -> bool {
+        let max = prefs::max_scroll(self.tab, &self.plugins, self.expanded_plugin);
+        let next = (self.scroll - steps * 40.0).clamp(0.0, max);
+        if (next - self.scroll).abs() > 0.01 {
+            self.scroll = next;
+            true
+        } else {
+            false
         }
     }
 
@@ -143,11 +152,12 @@ impl PrefsWindow {
         position: PhysicalPosition<f64>,
     ) -> Option<PrefsItem> {
         let (x, y) = self.logical(position);
-        prefs::hit(
+        prefs::hit_scrolled(
             &prefs::layout_with_plugins(self.tab, &self.plugins, self.expanded_plugin),
             settings,
             x,
             y,
+            self.scroll,
         )
     }
 
@@ -184,6 +194,7 @@ impl PrefsWindow {
             remove_confirm: self.remove_confirm,
             expanded_plugin: self.expanded_plugin,
             about: Some(&about),
+            scroll: self.scroll,
         };
         prefs::render(
             self.presenter.buffer_mut(),
