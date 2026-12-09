@@ -1061,7 +1061,10 @@ impl App {
         let proxy = self.proxy.clone();
         let warm = self.capture.clone();
         let display = self.display_index;
-        let shows_cursor = self.settings.capture_cursor;
+        // 框选/选窗口时不要指针：抓帧发生在按下快捷键那一刻，
+        // 此时指针还是十字，final 图里会永久留一个十字光标。
+        // 只有「整屏直出」才按偏好带指针，和系统截图的行为一致。
+        let shows_cursor = self.settings.capture_cursor && matches!(self.mode, CaptureMode::Full);
         std::thread::spawn(move || {
             let result = capture_once(warm, display, shows_cursor).map_err(|e| e.to_string());
             let _ = proxy.send_event(AppEvent::Frame(result));
