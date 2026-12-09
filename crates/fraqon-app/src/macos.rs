@@ -68,7 +68,6 @@ pub(crate) enum MenuAction {
     /// ⌥F：把贴图库（所有贴图）提到前面。
     PinLib,
     /// 截图成品库：保存目录里的历史成品。
-    ShotLib,
     Shelf,
     /// ⌥K：OCR 索引里搜字。
     Search,
@@ -3376,7 +3375,6 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
-            AppEvent::Menu(MenuAction::ShotLib) => self.shot_library(event_loop),
             AppEvent::Menu(MenuAction::Clipboard) => {
                 if self.panel.as_ref().is_some_and(|panel| panel.is_clipboard()) {
                     self.close_panel();
@@ -3902,7 +3900,6 @@ impl App {
         push("多窗口截图", PaletteRun::Builtin(M::CaptureMulti), "Fraqon");
         push("贴图剪贴板", PaletteRun::Builtin(M::PinClipboard), "Fraqon");
         push("贴图库", PaletteRun::Builtin(M::PinLib), "Fraqon");
-        push("截图成品库", PaletteRun::Builtin(M::ShotLib), "Fraqon");
         push("剪贴板历史", PaletteRun::Builtin(M::Clipboard), "Fraqon");
         push("晾衣绳", PaletteRun::Builtin(M::Shelf), "Fraqon");
         push("新建便签", PaletteRun::Builtin(M::NewNote), "Fraqon");
@@ -5662,7 +5659,6 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "recordarea" => MenuAction::RecordArea,
         "audio" => MenuAction::Audio,
         "pinlib" => MenuAction::PinLib,
-        "shotlib" => MenuAction::ShotLib,
         "clipboard" => MenuAction::Clipboard,
         "shelf" => MenuAction::Shelf,
         "search" => MenuAction::Search,
