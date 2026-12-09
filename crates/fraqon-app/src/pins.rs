@@ -104,11 +104,20 @@ impl PinWindow {
         Some(pin)
     }
 
-    /// 重画一次。缩放过就先让 `Presenter` 换缓冲尺寸，再整张重采样。
+    /// 重画一次。按窗口此刻的真实物理尺寸重采样，并把图层 frame 同步到根图层。
+    ///
+    /// 不能用 `state.buffer_size`：窗口缩放是异步落地的，算出来的目标尺寸和
+    /// 这一帧的真实 bounds 可能差一帧，图层就会先跟着窗口缩、内容晚一拍。
     pub(crate) fn render(&mut self) {
         let start = Instant::now();
-        let (w, h) = self.state.buffer_size(self.frame.size, self.frame.scale);
-        self.presenter.resize(w, h, self.frame.scale);
+        let actual = self.window.inner_size();
+        let scale = self.window.scale_factor();
+        let (w, h) = if actual.width > 0 && actual.height > 0 {
+            (actual.width, actual.height)
+        } else {
+            self.state.buffer_size(self.frame.size, self.frame.scale)
+        };
+        self.presenter.sync(w, h, scale);
         // 控件常画在缓冲里，窗口整体透明度交给 CALayer。
         self.presenter.set_opacity(self.state.opacity());
         fraqon_overlay::render_pin(
@@ -118,7 +127,7 @@ impl PinWindow {
             &self.frame,
             self.hover,
             self.state.opacity(),
-            self.options.corner * self.frame.scale as f32,
+            self.options.corner * scale as f32,
             self.options.buttons,
         );
         self.presenter.present();

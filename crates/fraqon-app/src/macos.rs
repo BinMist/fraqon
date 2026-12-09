@@ -2812,6 +2812,9 @@ impl App {
                 self.modifiers = modifiers.state();
             }
             WindowEvent::RedrawRequested => self.pins[index].render(),
+            // 缩放时窗口先换 frame、内容晚一帧跟上，会看到「框先缩、图后缩」。
+            // 在 Resized 当场按新尺寸重采样并提交，让窗口几何和新图落在同一轮合成里。
+            WindowEvent::Resized(_) => self.pins[index].render(),
             WindowEvent::CursorMoved { position, .. } => {
                 if self.pins[index].hover_at(position) {
                     self.pins[index].render();
