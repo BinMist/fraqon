@@ -274,14 +274,22 @@ pub fn render(
     let mut fill = Paint::default();
     fill.set_anti_alias(true);
     fill.set_style(PaintStyle::Fill);
-    // 开了材质时 theme.background 自带 alpha（200 左右），模糊才透得出来；
-    // 没开时它是不透明的，这里再压一点透明度保持原来的观感。
-    let alpha = theme.surface.a;
+    // 菜单栏面板要比侧边卡片更「实」：材质层本身偏灰，底色再透就会被压暗。
+    // 这里把底色收到接近不透明，仍保留一层极轻的材质感。
+    let alpha = theme.surface.a.max(248);
+    // 浅色下再向白色提一点，贴近系统菜单；深色保持原样，不要发灰。
+    let lift = |c: u8| {
+        if theme.surface.r > 180 {
+            u8::try_from((u16::from(c) * 3 + 255) / 4).unwrap_or(c)
+        } else {
+            c
+        }
+    };
     fill.set_color(skia_safe::Color::from_argb(
         alpha,
-        theme.surface.r,
-        theme.surface.g,
-        theme.surface.b,
+        lift(theme.surface.r),
+        lift(theme.surface.g),
+        lift(theme.surface.b),
     ));
     canvas.draw_rrect(rrect, &fill);
 
