@@ -176,7 +176,7 @@ pub enum PrefsItem {
     /// 只存在于界面上：`pin_alpha` 是不透明度，界面给的是「透明度」= 100 − alpha。
     PinAlpha,
     ResetPin,
-    /// 检查更新（比官网清单的版本号，不自动下载）。
+    /// 检查更新（比发布清单的版本号，不自动下载）。
     CheckUpdate,
     /// 记录复制的文字。
     ClipText,
@@ -696,7 +696,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::CheckUpdate,
                 label: fraqon_i18n::tr("检查更新"),
-                hint: Some(fraqon_i18n::tr("比官网清单的版本号，有新版会提示下载页")),
+                hint: Some(fraqon_i18n::tr("比发布清单的版本号，有新版会提示下载")),
                 kind: Button,
             },
             RowSpec {

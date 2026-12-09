@@ -4118,6 +4118,11 @@ impl App {
         }
         let log = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
             .join("Library/Logs/Fraqon/update.log");
+        // 首次在干净机器上更新时日志目录还不存在；脚本里的 `exec >>` 会直接失败，
+        // 后面的等待 / 替换根本没机会执行。先把目录建好。
+        if let Some(parent) = log.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let script = std::env::temp_dir().join(format!("fraqon-update-{}.sh", std::process::id()));
         let body = format!(
             "#!/bin/sh\nexec >>\"{log}\" 2>&1\nAPP=\"$1\"; NEW=\"$2\"; PID=\"$3\"\necho waiting $PID\nwhile kill -0 \"$PID\" 2>/dev/null; do sleep 0.2; done\nrm -rf \"$APP.old\"\nif mv \"$APP\" \"$APP.old\"; then\n  if ditto \"$NEW\" \"$APP\"; then\n    rm -rf \"$APP.old\"\n    xattr -dr com.apple.quarantine \"$APP\" 2>/dev/null\n    echo updated to {version}\n    open \"$APP\"\n  else\n    echo ditto failed, rolling back\n    rm -rf \"$APP\"\n    mv \"$APP.old\" \"$APP\"\n    open \"$APP\"\n  fi\nelse\n  echo move old app failed\nfi\nrm -rf \"$(dirname \"$NEW\")\"\nrm -f \"$0\"\n",
