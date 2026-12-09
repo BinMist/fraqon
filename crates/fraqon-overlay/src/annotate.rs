@@ -145,6 +145,9 @@ const TOOLTIP_KEY_PAD_X: f32 = 5.0;
 const TOOLTIP_KEY_GAP: f32 = 8.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
+/// 工具栏整体缩到设计尺寸的三分之二。所有几何都按设计值排，
+/// 绘制与命中时统一乘这个系数，图标和提示卡一起等比缩小。
+pub const TOOLBAR_SCALE: f32 = 2.0 / 3.0;
 
 fn buttons() -> [ToolbarButton; 15] {
     [
@@ -183,19 +186,25 @@ pub const SAFE_TOP: f32 = 34.0;
 /// 屏幕下沿的安全区，给 Dock 留一点。
 pub const SAFE_BOTTOM: f32 = 16.0;
 
-/// 工具栏外框（物理像素）。
+fn toolbar_base_size() -> (f32, f32) {
+    let w = PAD * 2.0
+        + buttons().iter().map(|b| button_width(*b)).sum::<f32>()
+        + GAP * (buttons().len() as f32 - 1.0);
+    (w, BTN + PAD * 2.0)
+}
+
+/// 工具栏外框（显示坐标，已按 2/3 缩放）。
 ///
 /// 三条优先级：选区下方 → 选区上方（且不进刘海/菜单栏）→ 贴屏幕底部。
 /// 最后一条是为了「上方也不安全」的极端情况（选区几乎顶到刘海又不高），
 /// 这时候宁可把工具栏放到屏幕最下面，也不能压在刘海下。
 pub fn toolbar_bar(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
-    let width: f32 = PAD * 2.0
-        + buttons().iter().map(|b| button_width(*b)).sum::<f32>()
-        + GAP * (buttons().len() as f32 - 1.0);
-    let height = BTN + PAD * 2.0;
+    let (base_w, base_h) = toolbar_base_size();
+    let width = base_w * TOOLBAR_SCALE;
+    let height = base_h * TOOLBAR_SCALE;
     let bottom_limit = viewport_h - SAFE_BOTTOM;
-    let below = selection.bottom() + 12.0;
-    let above = selection.top() - 12.0 - height;
+    let below = selection.bottom() + 12.0 * TOOLBAR_SCALE;
+    let above = selection.top() - 12.0 * TOOLBAR_SCALE - height;
     let y = if below + height <= bottom_limit {
         below
     } else if above >= SAFE_TOP {
@@ -220,15 +229,15 @@ pub fn hit_toolbar(
     (px, py): (f32, f32),
 ) -> Option<ToolbarButton> {
     let bar = toolbar_bar(viewport_w, viewport_h, selection);
-    let mut x = bar.left() + PAD;
-    let y = bar.top() + PAD;
+    let mut x = bar.left() + PAD * TOOLBAR_SCALE;
+    let y = bar.top() + PAD * TOOLBAR_SCALE;
     for button in buttons() {
-        let w = button_width(button);
-        let rect = Rect::from_xywh(x, y, w, BTN);
+        let w = button_width(button) * TOOLBAR_SCALE;
+        let rect = Rect::from_xywh(x, y, w, BTN * TOOLBAR_SCALE);
         if px >= rect.left() && px < rect.right() && py >= rect.top() && py < rect.bottom() {
             return Some(button);
         }
-        x += w + GAP;
+        x += w + GAP * TOOLBAR_SCALE;
     }
     None
 }
@@ -272,6 +281,12 @@ fn draw_toolbar_scaled(
     hover: Option<ToolbarButton>,
 ) {
     let bar = toolbar_bar(viewport_w, viewport_h, selection);
+    // 在显示位置铺开后按设计坐标绘制：之后的图标、圆角、提示卡都随 transform 等比缩小。
+    canvas.save();
+    canvas.translate((bar.left(), bar.top()));
+    canvas.scale((TOOLBAR_SCALE, TOOLBAR_SCALE));
+    let (base_w, base_h) = toolbar_base_size();
+    let bar = Rect::from_xywh(0.0, 0.0, base_w, base_h);
 
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
@@ -335,8 +350,17 @@ fn draw_toolbar_scaled(
     }
 
     if let Some((button, rect)) = hovered {
-        draw_tooltip(canvas, button, rect, viewport_w, viewport_h, theme, &view.tool_keys);
+        draw_tooltip(
+            canvas,
+            button,
+            rect,
+            viewport_w / TOOLBAR_SCALE,
+            viewport_h / TOOLBAR_SCALE,
+            theme,
+            &view.tool_keys,
+        );
     }
+    canvas.restore();
 }
 
 /// 悬停提示卡：白色卡片 + 工具名 + 「快捷键」+ 键帽。
