@@ -1519,3 +1519,10 @@ P1 的最后一项人日落在 i18n：表里原本只有中/英两列，日、�
 - 命中与下拉列表都按滚动偏移加回原坐标（`hit_scrolled`、`select_option_hit_scrolled`），滚到底最后一行仍可点。
 - `prefs_event` 接入 `MouseWheel`：行滚动 8 行、像素滚动 40 px 一格，滚到边界不回弹。
 - 离屏探针加 `FRAQON_PROBE_SCROLL`，可复现任意滚动位置；真机滚轮验证截图 `/tmp/fq/scroll-top.png`、`/tmp/fq/scroll-bottom.png`。
+
+## §72 快捷键录制被修饰键打断
+
+- 现象：在通用页给「截图」录 ⌥Q，键帽不更新、设置文件仍是 F1，日志为「这次按键记不下」。
+- 根因：按住 ⌥ 时，Option 键本身也会产生一条 `KeyboardInput`。录制逻辑把它当成一次失败的主键按键，立即结束录制并恢复热键；等 Q 真正按下时已经不是录制态。
+- 修复：录制中遇到单独的修饰键（Alt / Shift / Control / Super / Meta 等，`is_modifier_key`）直接忽略，保持「等主键」状态；Esc 和无效组合仍按原规则取消。
+- 回归测试 `modifier_key_keeps_recording_alive`；真机合成 ⌥ 与 Q 验证日志「快捷键已改：截图 Opt+Q」，截图 `/tmp/fq/hotkey-optq.png`。

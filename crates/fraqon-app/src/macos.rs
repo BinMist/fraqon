@@ -4776,6 +4776,13 @@ impl App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // 录制时先按下的修饰键本身也会进一条 KeyboardInput（Option / Shift 等）。
+                // 它不是组合键的主键，忽略即可；若当成一次失败按键处理，录制会被它取消，
+                // 紧接着按下的 Q 就永远记不上——「⌥Q 设置不上」就是这个原因。
+                if prefs.capturing.is_some() && is_modifier_key(&event.logical_key) {
+                    self.prefs = Some(prefs);
+                    return;
+                }
                 if prefs.open_select.is_some()
                     && matches!(event.logical_key, Key::Named(NamedKey::Escape))
                 {
@@ -5360,6 +5367,25 @@ fn action_for(id: &str) -> Option<MenuAction> {
 ///
 /// 规则：Esc 取消录制；字母键必须带修饰键（否则一按 A 就把全系统输入法吃掉）；
 /// F 键可以单独用。其余空格、回车、删除按名字记。
+/// 单独的修饰键：录制时忽略，避免它把「等待主键」的状态提前结束。
+fn is_modifier_key(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Control
+                | NamedKey::Shift
+                | NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::Hyper
+                | NamedKey::Symbol
+                | NamedKey::Fn
+                | NamedKey::CapsLock
+        )
+    )
+}
+
 fn recorded_combo(
     key: &Key,
     physical: Option<&winit::keyboard::PhysicalKey>,
@@ -5876,6 +5902,25 @@ mod tests {
             ModifiersState::empty(),
         );
         assert!(plain.is_none());
+    }
+
+    /// 录制时先按下的修饰键不能算「失败按键」，否则 ⌥ 一按录制就结束。
+    #[test]
+    fn modifier_key_keeps_recording_alive() {
+        use super::is_modifier_key;
+        use winit::keyboard::{Key, NamedKey};
+
+        for key in [
+            NamedKey::Alt,
+            NamedKey::Shift,
+            NamedKey::Control,
+            NamedKey::Super,
+        ] {
+            assert!(is_modifier_key(&Key::Named(key)));
+        }
+        assert!(!is_modifier_key(&Key::Character("q".into())));
+        assert!(!is_modifier_key(&Key::Character("œ".into())));
+    }
 
         // Esc 是退出录制。
         assert!(
