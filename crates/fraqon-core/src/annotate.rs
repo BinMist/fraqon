@@ -265,7 +265,9 @@ impl Annotator {
     /// 非选择工具下点到已有的框：自动切到选择工具并开始拖动。
     /// 只认矩形 / 椭圆 / 马赛克，避免画箭头、写字时误抓别的标注。
     pub fn grab_box_at(&mut self, at: Point<Logical>) -> bool {
-        if self.tool == Tool::Select {
+        // 只在画矩形/椭圆时让位给选择；画笔、荧光笔、箭头、文字、马赛克
+        // 仍然可以在已有框内继续落笔。
+        if !matches!(self.tool, Tool::Rect | Tool::Ellipse) {
             return false;
         }
         let hit = self.shapes.iter().enumerate().rev().find(|(_, shape)| {
@@ -1592,6 +1594,21 @@ mod tests {
             panic!("应是矩形");
         };
         assert_eq!(*stroke, before + 2.0);
+    }
+
+    #[test]
+    fn pen_still_draws_inside_an_existing_box() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(110.0, 60.0));
+        a.release();
+        a.set_tool(Tool::Pen);
+        assert!(!a.grab_box_at(p(60.0, 35.0)));
+        a.press(p(40.0, 30.0));
+        a.drag(p(80.0, 40.0));
+        a.release();
+        assert_eq!(a.tool(), Tool::Pen);
+        assert_eq!(a.shapes().len(), 2, "框内这一笔应该照常落下");
     }
 
     #[test]
