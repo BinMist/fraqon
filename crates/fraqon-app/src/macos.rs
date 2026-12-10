@@ -5078,6 +5078,9 @@ fn paste_clipboard(target: Option<i32>) {
                     prefs.hover = hover;
                     dirty = true;
                 }
+                // 说明提示卡的 ⓘ 不是可点击控件，不会改变 `hover`；
+                // 光标一移动就重画，才能让提示卡跟着悬停进出。
+                dirty = true;
                 if prefs.open_select.is_some() {
                     // 列表里的悬停高亮跟着光标走，每动一下都要重画。
                     dirty = true;

@@ -1359,24 +1359,24 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
     }
 
     // 3. 内容标题
+    let title = scene.tab.title();
     text(
         canvas,
-        scene.tab.title(),
+        title,
         CONTENT_X,
         78.0,
         20.0,
         true,
         scene.theme.text_primary,
     );
-    text(
-        canvas,
-        scene.tab.hint(),
-        CONTENT_X,
-        100.0,
-        11.5,
-        false,
-        scene.theme.text_secondary,
-    );
+    let title_font = ui_font(20.0, true);
+    let (title_w, _) = title_font.measure_str(title, None);
+    let page_info = Rect::from_xywh(CONTENT_X + title_w + 8.0, 65.0, 14.0, 14.0);
+    let page_info_hot = scene
+        .pointer
+        .map(|(px, py)| inside(page_info, px, py))
+        .unwrap_or(false);
+    draw_info_icon(canvas, page_info, page_info_hot, scene.theme);
 
     // 4. 卡片与行：固定窗高下只滚动卡片区，标题和侧栏保持不动。
     canvas.save();
@@ -1417,6 +1417,16 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
     }
     canvas.restore();
 
+    // 4.54 说明提示卡：页面标题与行内 ⓘ 都只在悬停时出现，画在裁切之外，
+    // 不会被卡片底边或滚动区切掉。
+    if scene.open.is_none() {
+        if page_info_hot {
+            draw_hint_tooltip(canvas, scene.tab.hint(), page_info, scene.theme, logical_w, logical_h);
+        } else if let Some((hint, icon)) = hovered_row_hint(&layout, scene, scroll) {
+            draw_hint_tooltip(canvas, hint, icon, scene.theme, logical_w, logical_h);
+        }
+    }
+
     // 4.55 页内提示条：冲突/失败不再只靠系统通知，当前这一页直接给一句话。
     if let Some(notice) = scene.notice {
         let font = ui_font(12.0, false);
@@ -1452,6 +1462,110 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         let knob_top = track_top + (track_h - knob_h) * (scroll / scroll_max);
         let knob = Rect::from_xywh(track.left(), knob_top, track.width(), knob_h);
         fill_rect(canvas, knob, scene.theme.text_secondary.with_alpha(150), 1.75);
+    }
+}
+
+/// 名称后面的 ⓘ 的几何：按标签实际宽度落在后面，且不压到右侧控件。
+fn hint_icon_rect(row: &Row, label_x: f32, cy: f32) -> Rect {
+    let limit = if row.control.width() > 0.0 {
+        row.control.left() - 8.0
+    } else {
+        row.value_right
+    };
+    let available = (limit - label_x - 6.0 - 20.0).max(24.0);
+    let font = ui_font(13.0, false);
+    let (label_w, _) = font.measure_str(&row.label, None);
+    let label_w = label_w.min(available);
+    Rect::from_xywh(label_x + label_w + 6.0, cy - 7.0, 14.0, 14.0)
+}
+
+fn hovered_row_hint<'a>(
+    layout: &'a Layout,
+    scene: &PrefsScene,
+    scroll: f32,
+) -> Option<(&'a str, Rect)> {
+    let (px, py) = scene.pointer?;
+    for row in &layout.rows {
+        let hint = row.hint?;
+        if hint.is_empty() {
+            continue;
+        }
+        let label_x = if matches!(row.kind, RowKind::KeyChip { .. }) {
+            row.row.left() + 46.0
+        } else {
+            row.row.left() + 18.0
+        };
+        let cy = row.row.top() + row.h / 2.0;
+        let icon = hint_icon_rect(row, label_x, cy);
+        let visible = Rect::from_xywh(icon.left(), icon.top() - scroll, icon.width(), icon.height());
+        if inside(visible, px, py) {
+            return Some((hint, visible));
+        }
+    }
+    None
+}
+
+fn draw_info_icon(canvas: &Canvas, rect: Rect, active: bool, theme: Theme) {
+    let c = (rect.left() + rect.width() / 2.0, rect.top() + rect.height() / 2.0);
+    let color = if active {
+        theme.accent
+    } else {
+        theme.text_secondary.with_alpha(165)
+    };
+    let mut ring = Paint::default();
+    ring.set_anti_alias(true);
+    ring.set_style(PaintStyle::Stroke);
+    ring.set_stroke_width(1.0);
+    ring.set_color(skia_color(color));
+    canvas.draw_circle(c, 6.0, &ring);
+    let font = ui_font(8.5, true);
+    let paint = text_paint(color);
+    let (w, _) = font.measure_str("i", Some(&paint));
+    canvas.draw_str("i", (c.0 - w / 2.0, c.1 + 3.2), &font, &paint);
+}
+
+fn draw_hint_tooltip(
+    canvas: &Canvas,
+    text_value: &str,
+    anchor: Rect,
+    theme: Theme,
+    logical_w: f32,
+    logical_h: f32,
+) {
+    let font = ui_font(11.5, false);
+    let paint = text_paint(theme.text_primary);
+    let max_text_w = 250.0;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for ch in text_value.chars() {
+        let candidate = format!("{line}{ch}");
+        if !line.is_empty() && font.measure_str(&candidate, Some(&paint)).0 > max_text_w {
+            lines.push(std::mem::take(&mut line));
+        }
+        line.push(ch);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    let text_w = lines
+        .iter()
+        .map(|l| font.measure_str(l, Some(&paint)).0)
+        .fold(0.0_f32, f32::max);
+    let w = (text_w + 20.0).min(max_text_w + 20.0);
+    let h = lines.len() as f32 * 16.0 + 12.0;
+    let mut x = anchor.left() + anchor.width() / 2.0 - w / 2.0;
+    x = x.clamp(8.0, (logical_w - w - 8.0).max(8.0));
+    let below_y = anchor.bottom() + 6.0;
+    let y = if below_y + h <= logical_h - 8.0 {
+        below_y
+    } else {
+        (anchor.top() - h - 6.0).max(8.0)
+    };
+    let rect = Rect::from_xywh(x, y, w, h);
+    fill_rect(canvas, rect, theme.surface_raised.with_alpha(248), Radius::SM as f32);
+    hairline_rect(canvas, rect, theme.border.with_alpha(190), Radius::SM as f32);
+    for (i, l) in lines.iter().enumerate() {
+        canvas.draw_str(l, (rect.left() + 10.0, rect.top() + 18.0 + i as f32 * 16.0), &font, &paint);
     }
 }
 
@@ -1498,7 +1612,26 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         );
     }
     match row.hint {
-        Some(hint) => {
+        Some(hint) if !hint.is_empty() => {
+            // 说明文字不再常驻占一行：名称后面跟一个 ⓘ，移入才展开提示卡。
+            let icon = hint_icon_rect(row, label_x, cy);
+            text_fit(
+                canvas,
+                &row.label,
+                label_x,
+                cy + 4.5,
+                13.0,
+                theme.text_primary,
+                (icon.left() - label_x - 6.0).max(24.0),
+            );
+            let active = scene
+                .pointer
+                .map(|(px, py)| inside(icon, px, py))
+                .unwrap_or(false);
+            draw_info_icon(canvas, icon, active, theme);
+        }
+        Some(_) => {
+            // 插件行：hint 留空，名称下面那行 note 仍在（描述 + 命令条数）。
             text_fit(
                 canvas,
                 &row.label,
@@ -1507,21 +1640,6 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
                 13.0,
                 theme.text_primary,
                 (row.value_right - label_x - 6.0).max(24.0),
-            );
-            // 英文说明更长，右侧有控件时按控件左边界收尾，别让文字钻到控件底下。
-            let hint_right = if row.control.width() > 0.0 {
-                row.control.left() - 8.0
-            } else {
-                row.value_right
-            };
-            text_fit(
-                canvas,
-                hint,
-                row.row.left() + 18.0,
-                cy + 17.0,
-                10.5,
-                theme.text_secondary,
-                (hint_right - row.row.left() - 18.0).max(40.0),
             );
         }
         None => {
