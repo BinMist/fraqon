@@ -148,10 +148,12 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
 pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
         let angle = -card.angle.to_radians();
-        let (dx, dy) = (x - card.center.0, y - card.center.1);
-        let lx = dx * angle.cos() - dy * angle.sin();
-        let ly = dx * angle.sin() + dy * angle.cos();
         let (w, h) = (card.rect.width(), card.rect.height());
+        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+        let pivot = (-side * w / 2.0, -h / 2.0);
+        let (dx, dy) = (x - card.center.0, y - card.center.1);
+        let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
+        let ly = dx * angle.sin() + dy * angle.cos() + pivot.1;
         if lx.abs() <= w / 2.0 + 2.0 && ly.abs() <= h / 2.0 + 6.0 {
             Some(card.index)
         } else {
@@ -164,10 +166,12 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
 pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
         let angle = -card.angle.to_radians();
-        let (dx, dy) = (x - card.center.0, y - card.center.1);
-        let lx = dx * angle.cos() - dy * angle.sin();
-        let ly = dx * angle.sin() + dy * angle.cos();
         let (w, h) = (card.rect.width(), card.rect.height());
+        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+        let pivot = (-side * w / 2.0, -h / 2.0);
+        let (dx, dy) = (x - card.center.0, y - card.center.1);
+        let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
+        let ly = dx * angle.sin() + dy * angle.cos() + pivot.1;
         let (cxx, cyy) = (-w / 2.0 + CLOSE_INSET, -h / 2.0 + CLOSE_INSET);
         if (lx - cxx).hypot(ly - cyy) <= CLOSE_R + 3.0 {
             Some(card.index)
@@ -184,6 +188,41 @@ fn text_at(canvas: &Canvas, text: &str, font: &skia_safe::Font, x: f32, y: f32, 
 
 fn skia_color(color: fraqon_ui::Color) -> Color {
     Color::from_argb(color.a, color.r, color.g, color.b)
+}
+
+/// 横向夹子：从卡片上沿横跨到绳上，中间露出一小段绳，像真的夹住了线。
+/// 纯色平涂，不加投影。
+fn draw_clip(canvas: &Canvas, pivot_x: f32, card_top: f32, dark: bool, rope: Color) {
+    let (w, h) = (30.0, 9.0);
+    let rect = Rect::from_xywh(pivot_x - w / 2.0, card_top - 4.0, w, h);
+    let mut body = Paint::default();
+    body.set_anti_alias(true);
+    body.set_color(if dark {
+        Color::from_argb(230, 92, 94, 102)
+    } else {
+        Color::from_argb(235, 124, 126, 134)
+    });
+    canvas.draw_rrect(RRect::new_rect_xy(rect, 4.0, 4.0), &body);
+    // 中轴弹簧：一块更深的窄片，绳从它中间穿过去。
+    let spring = Rect::from_xywh(pivot_x - 2.2, rect.top() - 1.0, 4.4, h + 2.0);
+    let mut pin = Paint::default();
+    pin.set_anti_alias(true);
+    pin.set_color(if dark {
+        Color::from_argb(235, 62, 64, 72)
+    } else {
+        Color::from_argb(235, 88, 90, 98)
+    });
+    canvas.draw_rrect(RRect::new_rect_xy(spring, 1.6, 1.6), &pin);
+    // 绳在夹子中线继续露出来，视觉上夹子贯穿了绳。
+    let mut thread = Paint::default();
+    thread.set_anti_alias(true);
+    thread.set_color(rope);
+    thread.set_stroke_width(2.2);
+    canvas.draw_line(
+        (pivot_x, rect.top() - 2.0),
+        (pivot_x, rect.bottom() + 2.0),
+        &thread,
+    );
 }
 
 pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene: &Scene) {
@@ -330,11 +369,12 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         if let Some(t) = drop {
             canvas.translate((0.0, t * t * 260.0));
         }
-        canvas.translate((card.center.0 + rope_dx + dx, card.center.1 + pivot_y));
-        // 绕夹子摆动：上端钉住，照片像钟摆一样在下面左右摇。
-        canvas.rotate(card.angle + dangle + drop.map_or(0.0, |t| t * 24.0), None);
-        canvas.translate((0.0, -pivot_y));
-        canvas.translate((-pivot_x, 0.0));
+        canvas.translate((card.center.0 + rope_dx + dx, card.center.1));
+        // 绕夹子摆动：夹子钉在绳上，照片像钟摆一样在下面左右摇。
+        canvas.rotate(
+            card.angle + dangle + drop.map_or(0.0, |t| t * 24.0),
+            Some(skia_safe::Point::new(pivot_x, pivot_y)),
+        );
         let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
 
         // 投影：悬停时更重、更散。
@@ -394,31 +434,8 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 canvas.restore();
             }
 
-            // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
-            let clip_w = 8.0;
-            let clip_h = 22.0;
-            // 夹子从相框上沿附近压下去，绳还是从中间穿过去。
-            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 7.0, clip_w, clip_h);
-            let mut clip_paint = Paint::default();
-            clip_paint.set_anti_alias(true);
-            clip_paint.set_color(if dark {
-                Color::from_argb(230, 92, 94, 102)
-            } else {
-                Color::from_argb(235, 124, 126, 134)
-            });
-            canvas.draw_rrect(RRect::new_rect_xy(clip, 3.0, 3.0), &clip_paint);
-            let mut shine = Paint::default();
-            shine.set_anti_alias(true);
-            shine.set_color(Color::from_argb(120, 255, 255, 255));
-            canvas.draw_rect(
-                Rect::from_xywh(
-                    clip.left() + 2.5,
-                    clip.top() + 3.0,
-                    1.6,
-                    clip.height() - 9.0,
-                ),
-                &shine,
-            );
+            // 夹子横过来，压住相框上沿并跨到绳上。
+            draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
         } else if item.add {
             // 「＋」卡：虚线感的浅纸，中间一个大加号，点它新建便签。
             let mut paper = Paint::default();
@@ -476,17 +493,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 );
             }
             // 夹子同款，只是不压相框。
-            let clip_w = 8.0;
-            let clip_h = 22.0;
-            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 7.0, clip_w, clip_h);
-            let mut clip_paint = Paint::default();
-            clip_paint.set_anti_alias(true);
-            clip_paint.set_color(if dark {
-                Color::from_argb(230, 92, 94, 102)
-            } else {
-                Color::from_argb(235, 124, 126, 134)
-            });
-            canvas.draw_rrect(RRect::new_rect_xy(clip, 3.0, 3.0), &clip_paint);
+            draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
 
             // 笔记卡：首行做标题，后面的内容才是正文；网址卡把域名当标题，
             // 路径 / 查询串放在下面。这样一叠卡里不用逐行读也能分清主题。
