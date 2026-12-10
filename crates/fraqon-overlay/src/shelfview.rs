@@ -103,23 +103,35 @@ pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
     }
     let mut cards = Vec::with_capacity(count);
     let mut y = TOP_GAP + 38.0;
-    for (index, &photo) in photos.iter().take(count).enumerate() {
-        let cw = if photo {
-            (card_w * 1.30).clamp(150.0, 210.0)
-        } else {
-            (card_w * 0.78).clamp(96.0, 132.0)
-        };
-        let ch = if photo { cw * 0.68 } else { cw * 0.66 };
-        let side = if index % 2 == 0 { -1.0 } else { 1.0 };
-        let center = (rope_x(lw) + side * (cw / 2.0 + 9.0), y + ch / 2.0);
-        let rect = Rect::from_xywh(center.0 - cw / 2.0, center.1 - ch / 2.0, cw, ch);
-        cards.push(Card {
-            rect,
-            center,
-            angle: tilt(index) * 0.8,
-            index,
-        });
-        y += ch + 22.0;
+    let mut index = 0;
+    while index < count {
+        let pair: Vec<usize> = (index..(index + 2).min(count)).collect();
+        let mut sizes = Vec::with_capacity(pair.len());
+        let mut row_h: f32 = 0.0;
+        for &i in &pair {
+            let cw = if photos[i] {
+                (card_w * 1.30).clamp(150.0, 210.0)
+            } else {
+                (card_w * 0.78).clamp(96.0, 132.0)
+            };
+            let ch = if photos[i] { cw * 0.68 } else { cw * 0.66 };
+            row_h = row_h.max(ch);
+            sizes.push((cw, ch));
+        }
+        for (slot, &i) in pair.iter().enumerate() {
+            let (cw, ch) = sizes[slot];
+            let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+            let center = (rope_x(lw) + side * (cw / 2.0 + 9.0), y + row_h / 2.0);
+            let rect = Rect::from_xywh(center.0 - cw / 2.0, center.1 - ch / 2.0, cw, ch);
+            cards.push(Card {
+                rect,
+                center,
+                angle: tilt(i) * 0.8,
+                index: i,
+            });
+        }
+        y += row_h + 22.0;
+        index += 2;
     }
     Layout {
         cards,
