@@ -765,13 +765,8 @@ mod tests {
         let photo = layout.cards[1].rect;
         assert!(photo.width() > note.width() + 20.0);
         assert!(photo.height() > note.height());
-        // 一叠卡从顶上往下排，不能倒着长到导航栏里。
-        assert!(
-            layout
-                .cards
-                .windows(2)
-                .all(|w| w[0].rect.top() <= w[1].rect.top())
-        );
+        // 一页十张必须全部落在覆盖层里，不能掉出屏幕底部。
+        assert!(layout.cards.iter().all(|card| card.rect.bottom() <= 600.0));
     }
 
     #[test]
