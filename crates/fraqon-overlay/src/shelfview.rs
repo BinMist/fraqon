@@ -8,20 +8,22 @@ use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, RRec
 
 use crate::annotate::ui_font;
 
-/// 第一张卡片离导航栏的距离，留出绳头。
-const TOP_GAP: f32 = 58.0;
-/// 绳尾留白。
-const BOTTOM_GAP: f32 = 24.0;
-/// 卡片之间至少留出的空隙。
-const CARD_GAP: f32 = 12.0;
+/// 绳子两端挂在菜单栏下沿（窗内 y=0）。
+const ROPE_TOP: f32 = 0.0;
+/// 两个挂钩离屏幕左右边的比例：绳从导航栏垂下，不横穿整块屏幕。
+const ANCHOR: f32 = 0.16;
+/// 绳子中段下垂量，越大越像晾衣绳。
+const SAG: f32 = 96.0;
 /// 相框外径（含白边）。
 const CARD_W: f32 = 150.0;
 const CARD_H: f32 = 108.0;
 /// 白边宽度。
 const FRAME: f32 = 6.0;
+/// 左右留白。
 /// 悬停时左上角那个叉号按钮的半径与内缩。
 const CLOSE_R: f32 = 9.5;
 const CLOSE_INSET: f32 = 13.0;
+const MARGIN: f32 = 26.0;
 
 /// 绳上的一张卡：有图就是照片，没图就是便签（剪贴板文字或网址）。
 #[allow(missing_debug_implementations)]
@@ -43,18 +45,15 @@ pub struct Scene<'a> {
     pub theme: Theme,
     pub scale: f32,
     pub hint: &'a str,
-    /// 悬停时为 `Some(秒数)`：绳子和卡片按这个相位持续轻摆，像有风。
+    /// 悬停时为 `Some(秒数)`：绳子按这个相位轻轻摆动，像有风。
     pub wind: Option<f32>,
     /// 第一张被挤掉时的下落进度 0.0→1.0；`None` 表示正在稳定挂着的状态。
     pub drop: Option<f32>,
     /// 卡片宽度（逻辑点），跟着偏好里的「小 / 中 / 大」走。
     pub card: f32,
-    /// 当前页与总页数，第一版绳上没有页码，但保留给 app 侧的翻页状态。
     pub page: usize,
     pub pages: usize,
-    /// 翻页拖动时整页的纵向偏移。
     pub page_shift: f32,
-    /// 捕获落下动画进度。
     pub capture: Option<f32>,
 }
 
@@ -72,13 +71,20 @@ pub struct Layout {
     pub cards: Vec<Card>,
     /// 空态时文字落点。
     pub empty: (f32, f32),
-    /// 绳尾纵坐标，绳子从这里垂到屏幕下方。
-    pub rope_len: f32,
 }
 
-/// 绳子在纵向的锚点横坐标：窗口正中，正对菜单栏图标。
-pub fn rope_x(lw: f32) -> f32 {
-    lw / 2.0
+/// 绳子两个挂钩的横坐标：从菜单栏下沿垂下来的两个点。
+pub fn anchors(lw: f32) -> (f32, f32) {
+    let inset = (lw * ANCHOR).max(56.0);
+    (inset, (lw - inset).max(inset + 40.0))
+}
+
+/// 绳子的纵坐标：两端挂在菜单栏下沿（y=0），中间下垂 SAG。
+pub fn rope_y(lw: f32, x: f32) -> f32 {
+    let (left, right) = anchors(lw);
+    let t = ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
+    // 抛物线 y = 4·SAG·t·(1-t)：两端贴导航栏，正中最深。
+    ROPE_TOP + 4.0 * SAG * t * (1.0 - t)
 }
 
 /// 每张卡片的倾角：固定节奏、不随机，重排后也稳定。
@@ -87,64 +93,46 @@ fn tilt(index: usize) -> f32 {
     ANGLES[index % ANGLES.len()]
 }
 
-/// 一张竖着挂的晾衣绳：卡片一张接一张夹在绳上，从导航栏往下垂。
 pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
-    let rope_len = (lh - BOTTOM_GAP).max(1.0);
     if count == 0 {
         return Layout {
             cards: Vec::new(),
-            empty: (lw / 2.0, TOP_GAP + 42.0),
-            rope_len,
+            empty: (lw / 2.0, ROPE_TOP + SAG + 24.0),
         };
     }
-    let avail = (lh - TOP_GAP - BOTTOM_GAP).max(1.0);
-    // 左右两边各挂一列：绳从中间垂下来，卡片夹在绳的左右两侧。
-    // 竖着挂时缩到七成，像夹在绳上的小照片，不挡住整块桌面。
-    let max_cw = ((lw - 24.0) / 2.0)
-        .min(card_w * 0.7)
-        .clamp(84.0, card_w.max(84.0));
-    let mut cw = max_cw;
-    let mut ch = cw * (CARD_H / CARD_W);
-    let step = if count > 1 {
-        ((avail - ch) / (count as f32 - 1.0)).max(30.0)
+    // 卡片挂在两个挂钩之间，靠近两端时不会被裁到屏幕外。
+    let (left_anchor, right_anchor) = anchors(lw);
+    let usable = (right_anchor - left_anchor - MARGIN * 2.0).max(1.0);
+    let gap = if count > 1 {
+        ((usable - 84.0 * count as f32) / (count as f32 - 1.0)).clamp(26.0, 44.0)
     } else {
-        0.0
+        44.0
     };
-    // 张数多时先收窄卡片，保证每张之间还有一道缝，不会被下一张完全盖住。
-    if count > 1 {
-        let target_ch = (step - CARD_GAP).clamp(60.0, ch);
-        if target_ch < ch {
-            cw = (target_ch / (CARD_H / CARD_W)).clamp(84.0, max_cw);
-            ch = cw * (CARD_H / CARD_W);
-        }
-    }
-    let total = ch + step * (count as f32 - 1.0);
-    let top = TOP_GAP + ((avail - total) / 2.0).max(0.0);
-    let cx = rope_x(lw);
+    let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32).clamp(84.0, card_w.max(84.0));
+    let total = cw * count as f32 + gap * (count as f32 - 1.0);
+    let left = (lw - total) / 2.0;
+    let ch = cw * (CARD_H / CARD_W);
     let mut cards = Vec::with_capacity(count);
     for index in 0..count {
-        let cy = top + ch / 2.0 + step * index as f32;
-        // 偶数挂左边、奇数挂右边：绳一直露在中间，不会被整叠照片盖住。
-        let x = if index % 2 == 0 {
-            cx - cw / 2.0
-        } else {
-            cx + cw / 2.0
-        };
+        let cx = left + (cw + gap) * index as f32 + cw / 2.0;
+        let angle = tilt(index);
+        // 卡片挂在绳下：夹子高度 14，卡片中心再往下半个卡高。
+        let cy = rope_y(lw, cx) + 10.0 + ch / 2.0;
         cards.push(Card {
-            rect: Rect::from_xywh(x - cw / 2.0, cy - ch / 2.0, cw, ch),
-            center: (x, cy),
-            angle: tilt(index),
+            rect: Rect::from_xywh(cx - cw / 2.0, cy - ch / 2.0, cw, ch),
+            center: (cx, cy),
+            angle,
             index,
         });
     }
+    let _ = lh;
     Layout {
         cards,
-        empty: (lw / 2.0, TOP_GAP + 42.0),
-        rope_len,
+        empty: (lw / 2.0, ROPE_TOP + SAG * 0.5 + 40.0),
     }
 }
 
-/// 兼容新的入口：第一版绳上所有卡同尺寸，图片/便签不区分大小。
+/// 兼容新入口：横向绳上所有卡同尺寸。
 pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
     layout(lw, lh, photos.len(), card_w)
 }
@@ -214,8 +202,8 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     canvas.save();
     canvas.translate((0.0, scene.page_shift));
 
-    let layout = layout(lw, lh, scene.items.len(), scene.card);
-    // 风：绳头钉在菜单栏下沿，越往下摆幅越大；前 0.8 秒渐入，避免一出现就跳。
+    // 风：鼠标在面板里时绳子左右缓慢漂，像被一阵风推着走。
+    // 0.9 rad/s ≈ 7 秒一个来回；前 0.8 秒把幅度渐入，避免一到就跳。
     let wind = scene.wind.unwrap_or(0.0);
     let ramp = if scene.wind.is_some() {
         (wind / 0.8).min(1.0)
@@ -223,52 +211,63 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         1.0
     };
     let drift = if scene.wind.is_some() {
-        (wind * 0.9).sin() * 13.0 * ramp
+        (wind * 0.9).sin() * 20.0 * ramp
     } else {
         0.0
     };
-    // 阵风：低频起伏（0.27 / 0.11 两个周期叠加），让绳尾一会儿甩出去、一会儿荡回来。
+    // 阵风：低频起伏（0.27 / 0.11 两个周期叠加），让整条绳一会儿起一会儿落。
     let gust = ((wind * 0.27).sin() * 0.6 + (wind * 0.11 + 1.7).sin() * 0.4).clamp(-1.0, 1.0);
     let gusty = 1.0 + gust * 0.5;
-    let rope_len = layout.rope_len;
-    // 同一条绳上的点共用一套位移：t=0 固定在导航栏，t=1 是绳尾。
-    let sway_at = |y: f32| -> f32 {
-        if scene.wind.is_none() {
-            return 0.0;
-        }
-        let t = (y / rope_len.max(1.0)).clamp(0.0, 1.0);
-        let lever = t.powf(1.55);
-        let travel = (wind * 1.25 - t * 4.2).sin() * 6.0 * lever;
-        (drift + travel) * lever
-    };
-    // 每张卡各有自己的周期、相位和幅度：纸片不会被同一阵风吹成一个整体。
-    let card_swing = |index: usize| -> (f32, f32) {
+    // 每张卡各有自己的周期、相位和幅度：同一条绳上的纸片不会被同一阵风吹成一个整体。
+    let sway = |index: usize| -> (f32, f32) {
         if scene.wind.is_none() {
             return (0.0, 0.0);
         }
         let seed = index as f32;
+        // 周期 0.45~0.85 rad/s，越往右越不肯同步。
         let freq = 0.45 + ((seed * 12.9898).sin().abs()) * 0.4;
         let phase = (seed * 78.233).sin() * 2.4 + 1.9;
+        // 幅度 0.55~1.3，夹得松的纸片晃得大，夹得紧的几乎不动。
         let amp = 0.55 + ((seed * 37.719).sin().abs()) * 0.75;
+        // 主摆 + 一个二倍频小摆动，轨迹才不像标准正弦。
         let base =
             (wind * freq + phase).sin() * 0.8 + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
+        // 阵风对每张的推法轻重不同，整片草地式的错落感。
         let extra = gust * 0.3 * (seed * 5.13 + 0.7).sin();
         let swing = (base + extra) * amp * gusty;
-        (swing * 1.8, swing * 0.85)
+        (drift * 0.3 + swing * 2.0, swing * 1.05)
     };
-    // 绳子是一条从菜单栏垂下来的细线，带一点投影。
-    let rope: Vec<(f32, f32)> = (0..=80)
+    // 绳子两端钉在菜单栏下沿：挂钩处不动，中段随风漂，越靠中间摆得越开。
+    let (anchor_l, anchor_r) = anchors(lw);
+    let span = (anchor_r - anchor_l).max(1.0);
+    let wind_at = |x: f32| -> f32 {
+        let u = ((x - anchor_l) / span).clamp(0.0, 1.0);
+        let envelope = (std::f32::consts::PI * u).sin();
+        let travel = if scene.wind.is_some() {
+            (wind * 1.35 - u * 6.0).sin() * 5.0 * envelope * ramp
+        } else {
+            0.0
+        };
+        (drift + travel) * envelope
+    };
+    // 绳子：一条从导航栏垂下来、中段下坠的线，带一点投影。
+    let rope: Vec<(f32, f32)> = (0..=64)
         .map(|i| {
-            let t = i as f32 / 80.0;
-            let y = rope_len * t;
-            (rope_x(lw) + sway_at(y), y)
+            let u = i as f32 / 64.0;
+            let x = anchor_l + span * u;
+            let lift = if scene.wind.is_some() {
+                gust * 3.0 * (std::f32::consts::PI * u).sin() * ramp
+            } else {
+                0.0
+            };
+            (x + wind_at(x), rope_y(lw, x) - lift)
         })
         .collect();
     let mut shadow = Paint::default();
     shadow.set_anti_alias(true);
-    shadow.set_color(Color::from_argb(35, 0, 0, 0));
-    shadow.set_stroke_width(4.0);
-    shadow.set_mask_filter(MaskFilter::blur(skia_safe::BlurStyle::Normal, 3.0, None));
+    shadow.set_color(Color::from_argb(45, 0, 0, 0));
+    shadow.set_stroke_width(3.0);
+    shadow.set_mask_filter(MaskFilter::blur(skia_safe::BlurStyle::Normal, 2.5, None));
     let draw = |canvas: &Canvas, paint: &Paint| {
         for pair in rope.windows(2) {
             canvas.draw_line(pair[0], pair[1], paint);
@@ -278,28 +277,31 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
 
     let mut line = Paint::default();
     line.set_anti_alias(true);
-    // 参考图里的绳是一根明亮的蓝线，和 Fraqon 的品牌色一致；深色主题下略提亮。
-    let accent = skia_color(scene.theme.accent);
     line.set_color(if dark {
-        Color::from_argb(
-            235,
-            accent.r().max(90),
-            accent.g().max(140),
-            accent.b().max(220),
-        )
+        Color::from_argb(210, 235, 235, 240)
     } else {
-        Color::from_argb(230, accent.r(), accent.g(), accent.b())
+        Color::from_argb(200, 40, 40, 46)
     });
-    line.set_stroke_width(2.4);
+    line.set_stroke_width(1.6);
     draw(canvas, &line);
 
-    // 绳头：导航栏下沿一个小圆环，说明这根线是从图标下面垂下来的。
-    let mut pin = Paint::default();
-    pin.set_anti_alias(true);
-    pin.set_color(line.color());
-    pin.set_style(skia_safe::PaintStyle::Stroke);
-    pin.set_stroke_width(2.0);
-    canvas.draw_circle((rope_x(lw), 3.0), 2.6, &pin);
+    // 两个挂钩：小圆头 + 一小段竖杆，说明绳是从导航栏下沿垂下来的。
+    let (hook_l, hook_r) = (rope[0], *rope.last().unwrap_or(&rope[0]));
+    let mut hook = Paint::default();
+    hook.set_anti_alias(true);
+    hook.set_color(if dark {
+        Color::from_argb(220, 225, 226, 232)
+    } else {
+        Color::from_argb(210, 70, 72, 80)
+    });
+    hook.set_style(skia_safe::PaintStyle::Stroke);
+    hook.set_stroke_width(3.0);
+    for x in [hook_l.0, hook_r.0] {
+        canvas.draw_line((x, -2.0), (x, 6.0), &hook);
+        canvas.draw_circle((x, 8.0), 3.0, &hook);
+    }
+
+    let layout = layout(lw, lh, scene.items.len(), scene.card);
 
     if scene.items.is_empty() {
         let mut paint = Paint::default();
@@ -318,7 +320,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         let ch = card.rect.height();
         canvas.save();
         // 悬停只改投影和叉号，不动位置：照片永远沿着绳左右慢慢摇，不会上下跳。
-        let (dx, dangle) = card_swing(card.index);
+        let (dx, dangle) = sway(card.index);
         // 被挤掉的第一张：绕夹子往下翻，边掉边淡出。
         let drop = if card.index == 0 {
             scene.drop.map(|t| t.clamp(0.0, 1.0))
@@ -329,19 +331,17 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             // 整张卡一起淡出：后面的绘制全落在这一层里。
             canvas.save_layer_alpha(None, ((1.0 - t) * 255.0) as u32);
         }
-        // 卡片夹在绳的一侧：绕靠绳那个上角摆动，绳头才不会被甩脱。
-        let rope_dx = sway_at(card.rect.top());
-        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
-        let pivot_x = -side * cw / 2.0;
-        let pivot_y = -ch / 2.0;
+        // 卡片跟着绳的横漂一起上下微调，夹子才不会脱绳。
+        let rope_dx = wind_at(card.center.0);
+        let dy = rope_y(lw, card.center.0 + rope_dx) - rope_y(lw, card.center.0);
+        let pivot_y = -ch / 2.0 - 10.0;
         if let Some(t) = drop {
             canvas.translate((0.0, t * t * 260.0));
         }
-        canvas.translate((card.center.0 + rope_dx + dx, card.center.1 + pivot_y));
+        canvas.translate((card.center.0 + rope_dx + dx, card.center.1 + dy + pivot_y));
         // 绕夹子摆动：上端钉住，照片像钟摆一样在下面左右摇。
         canvas.rotate(card.angle + dangle + drop.map_or(0.0, |t| t * 24.0), None);
         canvas.translate((0.0, -pivot_y));
-        canvas.translate((-pivot_x, 0.0));
         let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
 
         // 投影：悬停时更重、更散。
@@ -405,7 +405,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             let clip_w = 9.0;
             let clip_h = 26.0;
             // 照片离绳 10px，夹子 26 高、从相框上方 14px 起，绳还是从中间穿过去。
-            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 8.0, clip_w, clip_h);
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 14.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
@@ -485,7 +485,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             // 夹子同款，只是不压相框。
             let clip_w = 9.0;
             let clip_h = 26.0;
-            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 8.0, clip_w, clip_h);
+            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 14.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
@@ -634,8 +634,6 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     }
 
     // 提示只占左上一小块，不铺满整条。
-    canvas.restore();
-
     if !scene.hint.is_empty() {
         let font = ui_font(11.0, false);
         let mut paint = Paint::default();
@@ -648,6 +646,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         ));
         text_at(canvas, scene.hint, &font, 14.0, lh - 10.0, &paint);
     }
+    canvas.restore();
 }
 
 /// 首行当标题，其余行当正文；首行前的空行跳过。

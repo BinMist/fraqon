@@ -2544,12 +2544,12 @@ impl App {
     /// 按当前历史 / 手写便签拼出绳上的全部卡片（按容量截断，绳尾永远是「＋」）。
     fn build_shelf_cards(&self) -> Vec<crate::panels::ShelfCard> {
         // 网面按 10 张一页翻：这里先多备几页，翻页时不用重新解码。
-        let shown = 30usize;
-        // 绳上最多挂几张：按「每张至少 150px 宽 + 44px 间距」算，宁可少挂几张，
-        // 也别把一整排压成细条——那样图会小到看不清。
         let width = crate::panels::screen_width();
-        let _width = width;
-        let capacity = 30usize;
+        // 一屏最多挂七张 150pt 的卡：绳不能被压成一条细线，图也要看得清。
+        let capacity = (((width - 52.0) + 44.0) / (150.0_f64 + 44.0))
+            .floor()
+            .max(2.0) as usize;
+        let shown = capacity;
         // 最近截图优先，手写便签排在照片后面；网面首先是「最近截图」，不能被便签占满。
         let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
         // 最近截图优先取成品目录里的文件：剪贴板历史只留在本次开机后，
@@ -2670,14 +2670,18 @@ impl App {
                 anchor = cx as f32;
             }
         }
-        // 只占图标下面一列，却一直垂到屏幕底部：卡片挂在绳上，不铺满整屏。
-        // 四圈十挂点的网面需要横向展开；卡片尺寸已按圈缩放，不再靠窗口挤压。
-        let width = 700.0;
-        let height = (crate::panels::screen_height() - crate::panels::top_inset() - 6.0).max(320.0);
+        // 横向晾衣绳：绳从菜单栏两端垂下，铺满屏宽，照片沿绳从左到右挂。
+        let width = crate::panels::screen_width();
+        let height = self.settings.shelf_size.height().max(300.0);
         tracing::info!("晾衣绳：{} 张卡，锚点 {anchor:.0}", cards.len());
-        let Some(panel) =
-            crate::panels::Panel::new_shelf(event_loop, cards, width, height, card, anchor)
-        else {
+        let Some(panel) = crate::panels::Panel::new_shelf(
+            event_loop,
+            cards,
+            width,
+            height,
+            card,
+            width as f32 / 2.0,
+        ) else {
             tracing::error!("晾衣绳建不出来");
             return;
         };

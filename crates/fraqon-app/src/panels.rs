@@ -754,10 +754,10 @@ impl Panel {
         // 横向正对图标，纵向从菜单栏下沿一直垂到屏幕底部。
         let h = self.lh() as f64;
         let w = self.lw() as f64;
-        let left = (f64::from(self.shelf_anchor) - w / 2.0).clamp(
-            frame.origin.x + 4.0,
-            frame.origin.x + frame.size.width - w - 4.0,
-        );
+        // 横向晾衣绳铺满屏宽时，窗口正好和屏幕一样宽，不再留 4pt 内缩。
+        let min_left = frame.origin.x;
+        let max_left = (frame.origin.x + frame.size.width - w).max(min_left);
+        let left = (f64::from(self.shelf_anchor) - w / 2.0).clamp(min_left, max_left);
         self.shelf_left = left;
         let target = NSRect::new(
             NSPoint::new(left, frame.origin.y + frame.size.height - inset - h),
