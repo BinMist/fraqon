@@ -257,6 +257,32 @@ impl Annotator {
         self.selected
     }
 
+    /// 非选择工具下点到已有的框：自动切到选择工具并开始拖动。
+    /// 只认矩形 / 椭圆 / 马赛克，避免画箭头、写字时误抓别的标注。
+    pub fn grab_box_at(&mut self, at: Point<Logical>) -> bool {
+        if self.tool == Tool::Select {
+            return false;
+        }
+        let hit = self.shapes.iter().enumerate().rev().find(|(_, shape)| {
+            matches!(
+                shape,
+                Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Mosaic { .. }
+            ) && {
+                let bounds = shape_bounds(shape);
+                at.x >= bounds.left() - 3.0
+                    && at.x <= bounds.right() + 3.0
+                    && at.y >= bounds.top() - 3.0
+                    && at.y <= bounds.bottom() + 3.0
+            }
+        });
+        let Some((_, _)) = hit else {
+            return false;
+        };
+        self.set_tool(Tool::Select);
+        self.begin_move(at);
+        true
+    }
+
     /// 开始拖动已选中的标注。返回是否真的抓住了东西。
     pub fn begin_move(&mut self, at: Point<Logical>) -> bool {
         let Some(index) = hit_shape(&self.shapes, at) else {
@@ -1528,6 +1554,25 @@ mod tests {
             panic!("应是矩形");
         };
         assert_eq!(*stroke, before + 2.0);
+    }
+
+    #[test]
+    fn clicking_a_box_with_draw_tool_switches_to_select_and_drags_it() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(110.0, 60.0));
+        a.release();
+        a.set_tool(Tool::Rect);
+        assert!(a.grab_box_at(p(60.0, 35.0)));
+        assert_eq!(a.tool(), Tool::Select);
+        a.drag(p(70.0, 45.0));
+        a.release();
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert!((rect.origin.x - 20.0).abs() < 0.01);
+        assert!((rect.origin.y - 20.0).abs() < 0.01);
+        assert!(a.can_undo());
     }
 
     #[test]

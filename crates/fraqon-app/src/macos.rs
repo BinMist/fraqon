@@ -1421,6 +1421,14 @@ impl App {
                 return;
             }
         }
+        // 画框时点到已有框：自动切到选择工具，接着就能拖。
+        if self.annotator.grab_box_at(local) {
+            self.style_open = false;
+            self.drawing = true;
+            self.sync_annotate_view();
+            self.redraw();
+            return;
+        }
         self.annotator.press(local);
         self.drawing = true;
         if self.annotator.is_typing() {
