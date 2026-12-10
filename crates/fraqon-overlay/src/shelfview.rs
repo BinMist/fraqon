@@ -391,24 +391,6 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         );
         let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
 
-        // 投影：悬停时更重、更散。
-        let mut blur = Paint::default();
-        blur.set_anti_alias(true);
-        blur.set_color(Color::from_argb(if hovered { 70 } else { 45 }, 0, 0, 0));
-        blur.set_mask_filter(MaskFilter::blur(
-            skia_safe::BlurStyle::Normal,
-            if hovered { 9.0 } else { 5.0 },
-            None,
-        ));
-        canvas.draw_rrect(
-            RRect::new_rect_xy(
-                Rect::from_xywh(rect.left() + 1.0, rect.top() + 4.0, cw, ch),
-                3.0,
-                3.0,
-            ),
-            &blur,
-        );
-
         if let Some(image) = item.image {
             // 白相框
             let mut frame = Paint::default();
