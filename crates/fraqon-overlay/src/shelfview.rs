@@ -1,17 +1,19 @@
-//! 晾衣绳：屏幕顶端一条「绳」，最近截图像照片一样夹在绳上垂下来。
+//! 晾衣绳：从菜单栏下沿垂下来的一条「绳」，最近截图像照片一样夹在绳上。
 //!
-//! 视觉参考 Tendero：透明底、没有面板矩形，只有一根微微下垂的绳、几个
-//! 白色相框和夹子；每张照片按固定节奏歪一点，看起来像真的挂上去的。
+//! 视觉参考 Tendero：透明底、没有面板矩形，只有一根从导航栏两端挂钩垂下的
+//! 绳、几个白色相框和夹子；绳和照片会随风持续轻摆，看起来像真的挂上去的。
 
 use fraqon_ui::Theme;
 use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, RRect, Rect};
 
 use crate::annotate::ui_font;
 
-/// 绳子的最高点（逻辑像素）。
-const ROPE_TOP: f32 = 8.0;
+/// 绳子两端挂在菜单栏下沿（窗内 y=0）。
+const ROPE_TOP: f32 = 0.0;
+/// 两个挂钩离屏幕左右边的比例：绳从导航栏垂下，不横穿整块屏幕。
+const ANCHOR: f32 = 0.16;
 /// 绳子中段下垂量，越大越像晾衣绳。
-const SAG: f32 = 60.0;
+const SAG: f32 = 96.0;
 /// 相框外径（含白边）。
 const CARD_W: f32 = 150.0;
 const CARD_H: f32 = 108.0;
@@ -67,10 +69,17 @@ pub struct Layout {
     pub empty: (f32, f32),
 }
 
-/// 绳子的纵坐标：一条二次曲线的近似采样。
+/// 绳子两个挂钩的横坐标：从菜单栏下沿垂下来的两个点。
+pub fn anchors(lw: f32) -> (f32, f32) {
+    let inset = (lw * ANCHOR).max(56.0);
+    (inset, (lw - inset).max(inset + 40.0))
+}
+
+/// 绳子的纵坐标：两端挂在菜单栏下沿（y=0），中间下垂 SAG。
 pub fn rope_y(lw: f32, x: f32) -> f32 {
-    let t = (x / lw.max(1.0)).clamp(0.0, 1.0);
-    // 抛物线 y = 4·SAG·t·(1-t)：两端贴屏幕右上 / 左上，正中下垂 SAG。
+    let (left, right) = anchors(lw);
+    let t = ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
+    // 抛物线 y = 4·SAG·t·(1-t)：两端贴导航栏，正中最深。
     ROPE_TOP + 4.0 * SAG * t * (1.0 - t)
 }
 
@@ -87,15 +96,15 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
             empty: (lw / 2.0, ROPE_TOP + SAG + 24.0),
         };
     }
-    // 卡片聚在中间，间距默认 44；张数多到快出屏时先收间距，再考虑收窄卡片。
-    let usable = (lw - MARGIN * 2.0).max(1.0);
+    // 卡片挂在两个挂钩之间，靠近两端时不会被裁到屏幕外。
+    let (left_anchor, right_anchor) = anchors(lw);
+    let usable = (right_anchor - left_anchor - MARGIN * 2.0).max(1.0);
     let gap = if count > 1 {
         ((usable - 84.0 * count as f32) / (count as f32 - 1.0)).clamp(26.0, 44.0)
     } else {
         44.0
     };
-    let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32)
-        .clamp(84.0, card_w.max(84.0));
+    let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32).clamp(84.0, card_w.max(84.0));
     let total = cw * count as f32 + gap * (count as f32 - 1.0);
     let left = (lw - total) / 2.0;
     let ch = cw * (CARD_H / CARD_W);
@@ -191,7 +200,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         1.0
     };
     let drift = if scene.wind.is_some() {
-        (wind * 0.9).sin() * 22.0 * ramp
+        (wind * 0.9).sin() * 20.0 * ramp
     } else {
         0.0
     };
@@ -210,18 +219,37 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         // 幅度 0.55~1.3，夹得松的纸片晃得大，夹得紧的几乎不动。
         let amp = 0.55 + ((seed * 37.719).sin().abs()) * 0.75;
         // 主摆 + 一个二倍频小摆动，轨迹才不像标准正弦。
-        let base = (wind * freq + phase).sin() * 0.8
-            + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
+        let base =
+            (wind * freq + phase).sin() * 0.8 + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
         // 阵风对每张的推法轻重不同，整片草地式的错落感。
         let extra = gust * 0.3 * (seed * 5.13 + 0.7).sin();
         let swing = (base + extra) * amp * gusty;
         (drift * 0.3 + swing * 2.0, swing * 1.05)
     };
-    // 绳子：一条轻微下坠的线，带一点投影，像挂在天上。
-    let rope: Vec<(f32, f32)> = (0..=48)
+    // 绳子两端钉在菜单栏下沿：挂钩处不动，中段随风漂，越靠中间摆得越开。
+    let (anchor_l, anchor_r) = anchors(lw);
+    let span = (anchor_r - anchor_l).max(1.0);
+    let wind_at = |x: f32| -> f32 {
+        let u = ((x - anchor_l) / span).clamp(0.0, 1.0);
+        let envelope = (std::f32::consts::PI * u).sin();
+        let travel = if scene.wind.is_some() {
+            (wind * 1.35 - u * 6.0).sin() * 5.0 * envelope * ramp
+        } else {
+            0.0
+        };
+        (drift + travel) * envelope
+    };
+    // 绳子：一条从导航栏垂下来、中段下坠的线，带一点投影。
+    let rope: Vec<(f32, f32)> = (0..=64)
         .map(|i| {
-            let x = lw * i as f32 / 48.0;
-            (x, rope_y(lw, x + drift))
+            let u = i as f32 / 64.0;
+            let x = anchor_l + span * u;
+            let lift = if scene.wind.is_some() {
+                gust * 3.0 * (std::f32::consts::PI * u).sin() * ramp
+            } else {
+                0.0
+            };
+            (x + wind_at(x), rope_y(lw, x) - lift)
         })
         .collect();
     let mut shadow = Paint::default();
@@ -245,6 +273,22 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     });
     line.set_stroke_width(1.6);
     draw(canvas, &line);
+
+    // 两个挂钩：小圆头 + 一小段竖杆，说明绳是从导航栏下沿垂下来的。
+    let (hook_l, hook_r) = (rope[0], *rope.last().unwrap_or(&rope[0]));
+    let mut hook = Paint::default();
+    hook.set_anti_alias(true);
+    hook.set_color(if dark {
+        Color::from_argb(220, 225, 226, 232)
+    } else {
+        Color::from_argb(210, 70, 72, 80)
+    });
+    hook.set_style(skia_safe::PaintStyle::Stroke);
+    hook.set_stroke_width(3.0);
+    for x in [hook_l.0, hook_r.0] {
+        canvas.draw_line((x, -2.0), (x, 6.0), &hook);
+        canvas.draw_circle((x, 8.0), 3.0, &hook);
+    }
 
     let layout = layout(lw, lh, scene.items.len(), scene.card);
 
@@ -277,12 +321,13 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             canvas.save_layer_alpha(None, ((1.0 - t) * 255.0) as u32);
         }
         // 卡片跟着绳的横漂一起上下微调，夹子才不会脱绳。
-        let dy = rope_y(lw, card.center.0 + drift) - rope_y(lw, card.center.0);
+        let rope_dx = wind_at(card.center.0);
+        let dy = rope_y(lw, card.center.0 + rope_dx) - rope_y(lw, card.center.0);
         let pivot_y = -ch / 2.0 - 10.0;
         if let Some(t) = drop {
             canvas.translate((0.0, t * t * 260.0));
         }
-        canvas.translate((card.center.0 + dx, card.center.1 + dy + pivot_y));
+        canvas.translate((card.center.0 + rope_dx + dx, card.center.1 + dy + pivot_y));
         // 绕夹子摆动：上端钉住，照片像钟摆一样在下面左右摇。
         canvas.rotate(card.angle + dangle + drop.map_or(0.0, |t| t * 24.0), None);
         canvas.translate((0.0, -pivot_y));
@@ -340,9 +385,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                     &Paint::default(),
                 );
                 if drop.is_some() {
-            canvas.restore();
-        }
-        canvas.restore();
+                    canvas.restore();
+                }
+                canvas.restore();
             }
 
             // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
@@ -362,7 +407,12 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             shine.set_anti_alias(true);
             shine.set_color(Color::from_argb(120, 255, 255, 255));
             canvas.draw_rect(
-                Rect::from_xywh(clip.left() + 2.5, clip.top() + 3.0, 1.6, clip.height() - 9.0),
+                Rect::from_xywh(
+                    clip.left() + 2.5,
+                    clip.top() + 3.0,
+                    1.6,
+                    clip.height() - 9.0,
+                ),
                 &shine,
             );
         } else if item.add {
@@ -379,7 +429,12 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &paper);
             let mut edge = Paint::default();
             edge.set_anti_alias(true);
-            edge.set_color(Color::from_argb(if hovered { 160 } else { 110 }, accent.r(), accent.g(), accent.b()));
+            edge.set_color(Color::from_argb(
+                if hovered { 160 } else { 110 },
+                accent.r(),
+                accent.g(),
+                accent.b(),
+            ));
             edge.set_stroke_width(1.2);
             canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &edge);
             let plus = ui_font(24.0, false);
@@ -582,7 +637,6 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     }
 }
 
-
 /// 首行当标题，其余行当正文；首行前的空行跳过。
 fn split_title_body(text: &str) -> (String, String) {
     let mut lines = text.lines();
@@ -680,7 +734,10 @@ mod tests {
             split_title_body("\n  设计评审  \n第一行正文\n第二行"),
             ("设计评审".into(), "第一行正文\n第二行".into())
         );
-        assert_eq!(split_title_body("只有一行"), ("只有一行".into(), String::new()));
+        assert_eq!(
+            split_title_body("只有一行"),
+            ("只有一行".into(), String::new())
+        );
     }
 
     #[test]

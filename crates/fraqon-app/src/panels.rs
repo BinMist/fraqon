@@ -219,7 +219,10 @@ impl Panel {
     ) -> Option<Self> {
         let mut panel = Self::new(
             event_loop,
-            &format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::ShotLibTitle)),
+            &format!(
+                "Fraqon · {}",
+                fraqon_i18n::t(fraqon_i18n::Key::ShotLibTitle)
+            ),
             LIBRARY_W,
             LIBRARY_H,
             Kind::Shots,
@@ -942,7 +945,8 @@ impl Panel {
                     // 目标样式没有说明文字：操作提示留在贴图库面板里，绳上只挂照片。
                     hint: "",
                     // 鼠标进来才开始晃，鼠标走了立刻停住，避免后台一直重绘。
-                    wind: self.shelf_in.then(|| self.opened.elapsed().as_secs_f32()),
+                    // 晾衣绳挂出来就一直在风里轻轻摇，不只是鼠标悬停时。
+                    wind: Some(self.opened.elapsed().as_secs_f32()),
                     card: self.shelf_card,
                     drop,
                 };
@@ -1137,11 +1141,11 @@ impl Panel {
                 self.presenter
                     .resize(size.width.max(1), size.height.max(1), self.scale);
                 Action::None
-            },
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = *position;
                 Action::None
-            },
+            }
             WindowEvent::CursorLeft { .. } => Action::None,
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -1154,13 +1158,16 @@ impl Panel {
                 } else {
                     Action::OpenRecord
                 }
-            },
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && matches!(
                         event.logical_key,
                         Key::Named(winit::keyboard::NamedKey::Escape)
-                    ) => Action::DiscardRecord,
+                    ) =>
+            {
+                Action::DiscardRecord
+            }
             _ => Action::None,
         }
     }
@@ -1300,8 +1307,9 @@ impl Panel {
         if self.shelf_in != inside || self.hover != hover {
             self.shelf_in = inside;
             self.hover = hover;
-            self.window.request_redraw();
         }
+        // 风一直在吹：每轮热边轮询都重画一帧，绳子才会持续漂。
+        self.window.request_redraw();
         false
     }
 
@@ -1373,7 +1381,6 @@ impl Panel {
     pub(crate) fn record_path(&self) -> Option<&std::path::Path> {
         self.record.as_ref().map(|r| r.path.as_path())
     }
-
 
     fn refresh_hover(&mut self) {
         let (x, y) = self.logical(self.cursor);
@@ -1691,8 +1698,11 @@ impl Panel {
             }
         }
         // 贴图库 / 剪贴板图片行：空格用 Quick Look 看一眼，不看就走。
-        if let (Key::Named(winit::keyboard::NamedKey::Space), Kind::Library | Kind::Shots, Some(index)) =
-            (key, &self.kind, self.selected.or(self.hover))
+        if let (
+            Key::Named(winit::keyboard::NamedKey::Space),
+            Kind::Library | Kind::Shots,
+            Some(index),
+        ) = (key, &self.kind, self.selected.or(self.hover))
         {
             self.quick_look(index);
             return Action::None;
@@ -1730,7 +1740,11 @@ impl Panel {
                             .map_or(Action::None, Action::Copy),
                         Kind::Shots => Action::None,
                         Kind::Record | Kind::Exclude | Kind::Shelf | Kind::NoteEdit => Action::None,
-                        Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Confirm => self
+                        Kind::Search
+                        | Kind::Palette
+                        | Kind::Market
+                        | Kind::Guide
+                        | Kind::Confirm => self
                             .clip_rows
                             .first()
                             .map_or(Action::None, |row| Action::CopySearch(row.index as u64)),

@@ -3873,7 +3873,10 @@ impl ApplicationHandler<AppEvent> for App {
         }
         // 晾衣绳热边：光标顶到屏幕上沿 2pt 内就把绳放下来（120 ms 一次判断）。
         if now >= self.shelf_edge_next {
-            self.shelf_edge_next = now + std::time::Duration::from_millis(120);
+            // 晾衣绳挂着时按 25 fps 重画，绳子的飘动才顺；平时 120 ms 轮询热边就够。
+            let shelf_fps = self.panel.as_ref().is_some_and(|panel| panel.is_shelf());
+            self.shelf_edge_next =
+                now + std::time::Duration::from_millis(if shelf_fps { 40 } else { 120 });
             // 已经挂着的晾衣绳：光标移出面板就收，留在里面就一直吹风。
             if let Some(panel) = self.panel.as_mut().filter(|panel| panel.is_shelf()) {
                 match global_cursor_points() {
