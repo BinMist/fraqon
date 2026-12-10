@@ -18,10 +18,10 @@ const CARD_GAP: f32 = 12.0;
 const CARD_W: f32 = 150.0;
 const CARD_H: f32 = 108.0;
 /// 白边宽度。
-const FRAME: f32 = 6.0;
+const FRAME: f32 = 5.0;
 /// 悬停时左上角那个叉号按钮的半径与内缩。
-const CLOSE_R: f32 = 9.5;
-const CLOSE_INSET: f32 = 13.0;
+const CLOSE_R: f32 = 8.0;
+const CLOSE_INSET: f32 = 11.0;
 
 /// 绳上的一张卡：有图就是照片，没图就是便签（剪贴板文字或网址）。
 #[allow(missing_debug_implementations)]
@@ -92,27 +92,34 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
     }
     let avail = (lh - TOP_GAP - BOTTOM_GAP).max(1.0);
     // 左右两边各挂一列：绳从中间垂下来，卡片夹在绳的左右两侧。
-    // 竖着挂时缩到七成，像夹在绳上的小照片，不挡住整块桌面。
+    // 缩到一半多一点，像夹在绳上的小便签，不挡住整块桌面。
     let max_cw = ((lw - 24.0) / 2.0)
-        .min(card_w * 0.7)
-        .clamp(84.0, card_w.max(84.0));
+        .min(card_w * 0.55)
+        .clamp(82.0, card_w.max(82.0));
     let mut cw = max_cw;
     let mut ch = cw * (CARD_H / CARD_W);
-    let step = if count > 1 {
+    // 便签一张挨一张往上夹：默认只留 18pt 缝，而不是把最后一张拽到屏幕底。
+    let max_step = if count > 1 {
         ((avail - ch) / (count as f32 - 1.0)).max(30.0)
     } else {
         0.0
     };
-    // 张数多时先收窄卡片，保证每张之间还有一道缝，不会被下一张完全盖住。
-    if count > 1 {
-        let target_ch = (step - CARD_GAP).clamp(60.0, ch);
+    let mut step = if count > 1 {
+        (ch + 18.0).min(max_step).max(30.0)
+    } else {
+        0.0
+    };
+    // 张数多到放不下时再收窄，保证每张之间还有一道缝。
+    if count > 1 && step < ch + CARD_GAP {
+        let target_ch = (step - CARD_GAP).clamp(48.0, ch);
         if target_ch < ch {
-            cw = (target_ch / (CARD_H / CARD_W)).clamp(84.0, max_cw);
+            cw = (target_ch / (CARD_H / CARD_W)).clamp(72.0, max_cw);
             ch = cw * (CARD_H / CARD_W);
+            step = ((avail - ch) / (count as f32 - 1.0)).max(30.0);
         }
     }
     let total = ch + step * (count as f32 - 1.0);
-    let top = TOP_GAP + ((avail - total) / 2.0).max(0.0);
+    let top = TOP_GAP.min((lh - BOTTOM_GAP - total).max(TOP_GAP * 0.5));
     let cx = rope_x(lw);
     let mut cards = Vec::with_capacity(count);
     for index in 0..count {
@@ -388,10 +395,10 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             }
 
             // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
-            let clip_w = 9.0;
-            let clip_h = 26.0;
-            // 照片离绳 10px，夹子 26 高、从相框上方 14px 起，绳还是从中间穿过去。
-            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 8.0, clip_w, clip_h);
+            let clip_w = 8.0;
+            let clip_h = 22.0;
+            // 夹子从相框上沿附近压下去，绳还是从中间穿过去。
+            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 7.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
@@ -469,9 +476,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 );
             }
             // 夹子同款，只是不压相框。
-            let clip_w = 9.0;
-            let clip_h = 26.0;
-            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 8.0, clip_w, clip_h);
+            let clip_w = 8.0;
+            let clip_h = 22.0;
+            let clip = Rect::from_xywh(pivot_x - clip_w / 2.0, -ch / 2.0 - 7.0, clip_w, clip_h);
             let mut clip_paint = Paint::default();
             clip_paint.set_anti_alias(true);
             clip_paint.set_color(if dark {
