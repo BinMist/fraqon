@@ -14,11 +14,11 @@ use crate::annotate::ui_font;
 /// 第一张卡片离导航栏的距离，留出绳头。
 const TOP_GAP: f32 = 58.0;
 /// 小票纸顶端离屏幕顶部的距离。
-const RECEIPT_TOP: f32 = 30.0;
+const RECEIPT_TOP: f32 = 26.0;
 /// 小票表头高度、每行高度、页脚高度。
-const HEADER_H: f32 = 92.0;
-const ROW_H: f32 = 68.0;
-const FOOTER_H: f32 = 44.0;
+const HEADER_H: f32 = 58.0;
+const ROW_H: f32 = 80.0;
+const FOOTER_H: f32 = 38.0;
 /// 一页小票最多打印 10 行。
 const SHELF_ROWS: usize = 10;
 /// 绳尾留白。
@@ -119,11 +119,16 @@ pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], _card_w: f32) -> Layout 
     }
     let mut cards = Vec::with_capacity(count);
     for index in 0..count {
+        // 胶片越往下越远：画幅逐格缩小，形成近大远小的过片纵深。
+        let scale = 1.0 - index as f32 * 0.032;
+        let fw = (paper_w - 78.0) * scale;
+        let fh = 62.0 * scale;
         let row_top = top + HEADER_H + index as f32 * ROW_H;
-        let rect = Rect::from_xywh(left + 10.0, row_top + 4.0, paper_w - 20.0, ROW_H - 8.0);
+        let center = (lw / 2.0, row_top + ROW_H / 2.0);
+        let rect = Rect::from_xywh(center.0 - fw / 2.0, center.1 - fh / 2.0, fw, fh);
         cards.push(Card {
             rect,
-            center: (lw / 2.0, row_top + ROW_H / 2.0),
+            center,
             angle: 0.0,
             index,
             side: 1.0,
@@ -138,7 +143,7 @@ pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], _card_w: f32) -> Layout 
 
 /// 小票的宽度：窗口窄时跟着缩，最宽 368pt，两侧始终留出空白。
 pub fn receipt_width(lw: f32) -> f32 {
-    (lw - 100.0).clamp(300.0, 388.0)
+    (lw - 120.0).clamp(290.0, 364.0)
 }
 
 /// 蛛网四圈的半径。窗口高度变化时等比缩放，保持圈与圈之间的节奏。
@@ -416,162 +421,111 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     };
     let canvas = surface.canvas();
     canvas.clear(Color::TRANSPARENT);
+    let dark = scene.theme.surface.relative_luminance() < 0.5;
     canvas.scale((scale, scale));
     let (lw, lh) = (width as f32 / scale, height as f32 / scale);
 
-    let dark = scene.theme.surface.relative_luminance() < 0.5;
     let photos: Vec<bool> = scene
         .items
         .iter()
         .map(|item| item.image.is_some())
         .collect();
     let layout = layout_photos(lw, lh, &photos, scene.card);
-    let paper_w = receipt_width(lw);
-    let left = (lw - paper_w) / 2.0;
-    let right = left + paper_w;
-    let paper_top = RECEIPT_TOP;
+    let film_w = receipt_width(lw);
+    let left = (lw - film_w) / 2.0;
+    let right = left + film_w;
+    let top = RECEIPT_TOP;
     let rows = layout.cards.len();
-    let paper_bottom = paper_top + HEADER_H + rows as f32 * ROW_H + FOOTER_H;
+    let bottom = top + HEADER_H + rows as f32 * ROW_H + FOOTER_H;
 
-    let ink = if dark {
-        Color::from_argb(235, 236, 238, 242)
-    } else {
-        Color::from_argb(240, 30, 31, 35)
-    };
-    let muted = if dark {
-        Color::from_argb(180, 160, 164, 172)
-    } else {
-        Color::from_argb(180, 104, 106, 112)
-    };
-    let rule = if dark {
-        Color::from_argb(54, 220, 222, 228)
-    } else {
-        Color::from_argb(54, 92, 94, 100)
-    };
-    let paper = if dark {
-        Color::from_argb(255, 50, 49, 47)
-    } else {
-        Color::from_argb(255, 252, 251, 247)
-    };
+    // 胶片基色：深炭黑，齿孔是奶白色，帧号和时间用暖橙色。
+    let film = Color::from_argb(250, 26, 25, 24);
+    let hole = Color::from_argb(235, 246, 241, 228);
+    let cream = Color::from_argb(232, 232, 228, 214);
+    let orange = Color::from_argb(235, 244, 167, 88);
+    let red = Color::from_argb(238, 255, 72, 62);
+    let mute = Color::from_argb(170, 176, 172, 160);
 
-    // 整张小票随翻页一起上下移动；纸本身没有投影，边缘就是纸边。
     canvas.save();
     canvas.translate((0.0, scene.page_shift));
 
-    // 纸形：上边贴住菜单栏，下边是撕纸的锯齿。
+    // 一条完整的胶片：直边，上下收口，没有投影。
     let mut pb = PathBuilder::new();
-    pb.move_to((left, paper_top));
-    pb.line_to((right, paper_top));
-    pb.line_to((right, paper_bottom - 8.0));
-    let teeth = ((paper_w / 7.0).round() as usize).max(6);
-    for i in (0..=teeth).rev() {
-        let x = left + paper_w * i as f32 / teeth as f32;
-        let y = paper_bottom - if i % 2 == 0 { 9.0 } else { 2.0 };
-        pb.line_to((x, y));
-    }
-    pb.line_to((left, paper_top));
+    pb.move_to((left, top));
+    pb.line_to((right, top));
+    pb.line_to((right, bottom));
+    pb.line_to((left, bottom));
     pb.close();
-    let paper_path = pb.detach();
+    let film_path = pb.detach();
     let mut fill = Paint::default();
     fill.set_anti_alias(true);
-    fill.set_color(paper);
-    canvas.draw_path(&paper_path, &fill);
+    fill.set_color(film);
+    canvas.draw_path(&film_path, &fill);
 
-    // 纸边：极细的一圈暖灰，不靠阴影区分。
     let mut edge = Paint::default();
     edge.set_anti_alias(true);
     edge.set_style(PaintStyle::Stroke);
-    edge.set_stroke_width(0.7);
-    edge.set_color(Color::from_argb(if dark { 80 } else { 46 }, 96, 92, 84));
-    canvas.draw_path(&paper_path, &edge);
+    edge.set_stroke_width(0.8);
+    edge.set_color(Color::from_argb(120, 90, 86, 78));
+    canvas.draw_path(&film_path, &edge);
 
-    // 打印纸顶端的压痕，像刚从打印机里吐出来。
-    let mut bite = Paint::default();
-    bite.set_anti_alias(true);
-    bite.set_color(Color::from_argb(if dark { 60 } else { 32 }, 90, 86, 78));
-    canvas.draw_rect(
-        Rect::from_xywh(left + 7.0, paper_top + 3.0, paper_w - 14.0, 1.0),
-        &bite,
-    );
-
-    let center_text = |text: &str, font: &Font, y: f32, color: Color| {
-        let w = font.measure_str(text, None).0;
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(color);
-        text_at(canvas, text, font, (lw - w) / 2.0, y, &paint);
-    };
-    let dash = |y: f32, alpha: u8| {
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(Color::from_argb(alpha, rule.r(), rule.g(), rule.b()));
-        paint.set_stroke_width(1.0);
-        let mut x = left + 10.0;
-        while x < right - 10.0 {
-            canvas.draw_line((x, y), (x + 3.5, y), &paint);
-            x += 7.0;
+    // 齿孔：整条胶片两侧连续打孔，孔距固定。
+    let mut hole_paint = Paint::default();
+    hole_paint.set_anti_alias(true);
+    hole_paint.set_color(hole);
+    let mut y = top + 9.0;
+    while y < bottom - 10.0 {
+        for x in [left + 9.0, right - 18.0] {
+            canvas.draw_rrect(
+                RRect::new_rect_xy(Rect::from_xywh(x, y, 9.0, 5.0), 2.0, 2.0),
+                &hole_paint,
+            );
         }
-    };
+        y += 15.0;
+    }
 
-    // 表头：店名、标题、日期和条数，全是单色热敏打印。
-    center_text("F R A Q O N", &ui_font(10.0, true), paper_top + 24.0, ink);
-    center_text(
-        "最近截图 / RECENT SHOTS",
-        &ui_font(15.0, true),
-        paper_top + 49.0,
-        ink,
-    );
-    let small = ui_font(8.5, false);
-    let stamp = scene
-        .items
-        .first()
-        .map(|item| {
-            item.label
-                .split('・')
-                .next()
-                .unwrap_or(&item.label)
-                .split("·")
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string()
-        })
-        .unwrap_or_default();
-    let meta = if stamp.is_empty() {
-        format!("PRINT  ·  PAGE {:02}", scene.page + 1)
-    } else {
-        format!("PRINT {stamp}")
-    };
-    let mut p = Paint::default();
-    p.set_anti_alias(true);
-    p.set_color(muted);
-    text_at(canvas, &meta, &small, left + 12.0, paper_top + 70.0, &p);
-    let count = format!("{:02} ITEMS", rows);
-    let cw = small.measure_str(&count, None).0;
+    // 片头：乳剂编号和“最近截图”，像刚装进相机的一卷胶片。
+    let mut ink = Paint::default();
+    ink.set_anti_alias(true);
+    ink.set_color(cream);
+    let brand = ui_font(11.0, true);
+    text_at(canvas, "FRAQON 400", &brand, left + 30.0, top + 20.0, &ink);
+    let mut accent = Paint::default();
+    accent.set_anti_alias(true);
+    accent.set_color(orange);
+    let sub = ui_font(8.5, true);
     text_at(
         canvas,
-        &count,
-        &small,
-        right - 12.0 - cw,
-        paper_top + 70.0,
-        &p,
+        "RECENT SHOTS  ·  最近截图",
+        &sub,
+        left + 30.0,
+        top + 37.0,
+        &accent,
     );
-    dash(paper_top + 80.0, if dark { 50 } else { 46 });
+    let exp = format!("{:02} EXP", rows);
+    let ew = sub.measure_str(&exp, None).0;
+    text_at(canvas, &exp, &sub, right - 28.0 - ew, top + 37.0, &accent);
 
     if scene.items.is_empty() {
-        center_text(
-            fraqon_i18n::t(fraqon_i18n::Key::ShelfEmpty),
-            &ui_font(12.0, false),
-            paper_top + HEADER_H + 22.0,
-            muted,
+        let font = ui_font(12.0, false);
+        let text = fraqon_i18n::t(fraqon_i18n::Key::ShelfEmpty);
+        let w = font.measure_str(text, None).0;
+        let mut p = Paint::default();
+        p.set_anti_alias(true);
+        p.set_color(mute);
+        text_at(
+            canvas,
+            text,
+            &font,
+            (lw - w) / 2.0,
+            top + HEADER_H + 18.0,
+            &p,
         );
     }
 
-    let index_font = ui_font(7.5, false);
     for (item, card) in scene.items.iter().zip(layout.cards.iter()) {
         let hovered = scene.hover == Some(card.index);
-        let row_top = card.rect.top() - 4.0;
-        let row_h = ROW_H;
+        let frame = card.rect;
         let save_before = canvas.save_count();
         canvas.save();
         if card.index == 0 {
@@ -579,36 +533,31 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 canvas.translate((0.0, t.clamp(0.0, 1.0).powi(2) * 60.0));
             }
         }
-        if hovered {
-            let mut hi = Paint::default();
-            hi.set_anti_alias(true);
-            hi.set_color(Color::from_argb(if dark { 26 } else { 18 }, 80, 80, 86));
-            canvas.draw_rrect(
-                RRect::new_rect_xy(
-                    Rect::from_xywh(left + 6.0, row_top + 1.0, paper_w - 12.0, row_h - 2.0),
-                    3.0,
-                    3.0,
-                ),
-                &hi,
-            );
-        }
 
-        // 行号：像小票上的流水号。
-        let n = format!("{:02}", card.index + 1);
-        p.set_color(muted);
-        text_at(canvas, &n, &index_font, left + 12.0, row_top + 17.0, &p);
+        // 片门：一格画面压在黑色片基上，边缘留一圈奶白描边。
+        let mut gate = Paint::default();
+        gate.set_anti_alias(true);
+        gate.set_style(PaintStyle::Stroke);
+        gate.set_stroke_width(if hovered { 1.6 } else { 0.7 });
+        gate.set_color(if hovered {
+            Color::from_argb(220, 255, 210, 150)
+        } else if dark {
+            Color::from_argb(70, 240, 236, 220)
+        } else {
+            Color::from_argb(66, 240, 236, 220)
+        });
+        canvas.draw_rect(frame, &gate);
 
-        let mut text_x = left + 30.0;
         if let Some(image) = item.image {
-            let thumb = Rect::from_xywh(left + 30.0, row_top + 9.0, 92.0, 52.0);
             let (iw, ih) = (image.width() as f32, image.height() as f32);
             if iw > 0.0 && ih > 0.0 {
-                let fit = (thumb.width() / iw).max(thumb.height() / ih);
+                // 以宽度铺满、从顶部裁切：截图上方通常是标题/代码，最先被认出来。
+                let fit = frame.width() / iw;
                 let (tw, th) = (iw * fit, ih * fit);
-                let tx = thumb.left() + (thumb.width() - tw) / 2.0;
-                let ty = thumb.top() + (thumb.height() - th) / 2.0;
+                let tx = frame.left();
+                let ty = frame.top();
                 canvas.save();
-                canvas.clip_rrect(RRect::new_rect_xy(thumb, 2.0, 2.0), ClipOp::Intersect, true);
+                canvas.clip_rect(frame, ClipOp::Intersect, true);
                 let mut img = Paint::default();
                 img.set_anti_alias(true);
                 img.set_alpha(255);
@@ -621,94 +570,162 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 );
                 canvas.restore();
             }
-            let mut rim = Paint::default();
-            rim.set_anti_alias(true);
-            rim.set_style(PaintStyle::Stroke);
-            rim.set_stroke_width(0.6);
-            rim.set_color(Color::from_argb(if dark { 90 } else { 56 }, 70, 68, 62));
-            canvas.draw_rrect(RRect::new_rect_xy(thumb, 2.0, 2.0), &rim);
-            text_x = thumb.right() + 11.0;
-        }
-
-        let right_limit = right - 34.0;
-        let title_font = ui_font(11.5, true);
-        let body_font = ui_font(9.0, false);
-        let mut title_color = ink;
-        let mut body_color = muted;
-        if item.link {
-            let accent = skia_color(scene.theme.accent);
-            title_color = Color::from_argb(240, accent.r(), accent.g(), accent.b());
-            let mut bar = Paint::default();
-            bar.set_anti_alias(true);
-            bar.set_color(Color::from_argb(210, accent.r(), accent.g(), accent.b()));
-            canvas.draw_rect(
-                Rect::from_xywh(left + 8.0, row_top + 10.0, 2.0, row_h - 20.0),
-                &bar,
+            // 日期压在画面左下，像胶片边缘的曝光时间。
+            let date = item
+                .label
+                .split(['・', '·'])
+                .next()
+                .unwrap_or(&item.label)
+                .trim();
+            let font = ui_font(8.0, true);
+            let tw = font.measure_str(date, None).0;
+            let mut plate = Paint::default();
+            plate.set_anti_alias(true);
+            plate.set_color(Color::from_argb(150, 16, 15, 14));
+            canvas.draw_rrect(
+                RRect::new_rect_xy(
+                    Rect::from_xywh(frame.left() + 4.0, frame.bottom() - 16.0, tw + 8.0, 12.0),
+                    2.0,
+                    2.0,
+                ),
+                &plate,
+            );
+            let mut dt = Paint::default();
+            dt.set_anti_alias(true);
+            dt.set_color(orange);
+            text_at(
+                canvas,
+                date,
+                &font,
+                frame.left() + 8.0,
+                frame.bottom() - 5.0,
+                &dt,
+            );
+        } else if item.add {
+            let font = ui_font(15.0, true);
+            let mut p = Paint::default();
+            p.set_anti_alias(true);
+            p.set_color(orange);
+            let text = "＋ 新建便签";
+            let w = font.measure_str(text, None).0;
+            text_at(
+                canvas,
+                text,
+                &font,
+                frame.center().x - w / 2.0,
+                frame.center().y + 5.0,
+                &p,
+            );
+        } else {
+            let (title, body_text) = if item.link {
+                (
+                    link_host(item.text).unwrap_or_else(|| "链接".to_string()),
+                    link_path(item.text),
+                )
+            } else {
+                split_title_body(item.text)
+            };
+            let title_font = ui_font(11.0, true);
+            let body_font = ui_font(8.5, false);
+            let pad = 10.0;
+            let limit = frame.width() - pad * 2.0;
+            let mut tp = Paint::default();
+            tp.set_anti_alias(true);
+            tp.set_color(cream);
+            let shown = ellipsize(&title, &title_font, limit);
+            text_at(
+                canvas,
+                &shown,
+                &title_font,
+                frame.left() + pad,
+                frame.top() + 18.0,
+                &tp,
+            );
+            let mut bp = Paint::default();
+            bp.set_anti_alias(true);
+            bp.set_color(mute);
+            let body = ellipsize(&body_text.replace('\n', "  "), &body_font, limit);
+            text_at(
+                canvas,
+                &body,
+                &body_font,
+                frame.left() + pad,
+                frame.top() + 34.0,
+                &bp,
             );
         }
 
-        let (title, body_text) = if item.add {
-            ("＋ 新建便签".to_string(), String::new())
-        } else if item.image.is_some() {
-            let mut parts = item.label.split(['・', '·']);
-            let when = parts.next().unwrap_or("").trim().to_string();
-            (when, "PNG 截图 · 已保存到图库".to_string())
-        } else if item.link {
-            (item.label.clone(), item.text.to_string())
-        } else {
-            split_title_body(item.text)
-        };
-        let shown = ellipsize(&title, &title_font, right_limit - text_x);
-        let mut tp = Paint::default();
-        tp.set_anti_alias(true);
-        tp.set_color(title_color);
-        text_at(canvas, &shown, &title_font, text_x, row_top + 22.0, &tp);
-        let body = ellipsize(
-            &body_text.replace('\n', "  "),
-            &body_font,
-            right_limit - text_x,
+        // 帧号：右侧片边上的小字，跟着画面缩放。
+        let no = format!("{:02}A", card.index + 1);
+        let nf = ui_font(7.0, true);
+        let nw = nf.measure_str(&no, None).0;
+        let mut np = Paint::default();
+        np.set_anti_alias(true);
+        np.set_color(Color::from_argb(180, 224, 160, 96));
+        text_at(
+            canvas,
+            &no,
+            &nf,
+            right - 27.0 - nw,
+            frame.center().y + 3.0,
+            &np,
         );
-        if !body.is_empty() {
-            let mut bp = Paint::default();
-            bp.set_anti_alias(true);
-            bp.set_color(body_color);
-            text_at(canvas, &body, &body_font, text_x, row_top + 38.0, &bp);
+
+        // 最新一格：红笔框住，像暗房里刚挑出来的一张。
+        if card.index == 0 {
+            let mut redp = Paint::default();
+            redp.set_anti_alias(true);
+            redp.set_style(PaintStyle::Stroke);
+            redp.set_stroke_width(2.0);
+            redp.set_color(red);
+            let b = 8.0;
+            let r = frame;
+            for (x, y, dx, dy) in [
+                (r.left() - 3.0, r.top() - 3.0, 1.0, 1.0),
+                (r.right() + 3.0, r.top() - 3.0, -1.0, 1.0),
+                (r.left() - 3.0, r.bottom() + 3.0, 1.0, -1.0),
+                (r.right() + 3.0, r.bottom() + 3.0, -1.0, -1.0),
+            ] {
+                canvas.draw_line((x, y), (x + b * dx, y), &redp);
+                canvas.draw_line((x, y), (x, y + b * dy), &redp);
+            }
+            canvas.draw_circle((left + 8.0, r.top() + 12.0), 3.2, &redp);
         }
 
         if hovered {
-            let cxx = card.rect.right() + 5.0;
-            let cyy = row_top + 18.0;
+            let cxx = frame.right() - 2.0;
+            let cyy = frame.top() + 2.0;
             let mut disc = Paint::default();
             disc.set_anti_alias(true);
-            disc.set_color(Color::from_argb(if dark { 90 } else { 36 }, 40, 40, 44));
-            canvas.draw_circle((cxx, cyy), 7.0, &disc);
+            disc.set_color(Color::from_argb(120, 20, 18, 16));
+            canvas.draw_circle((cxx, cyy), 6.0, &disc);
             let mut cross = Paint::default();
             cross.set_anti_alias(true);
-            cross.set_color(Color::from_argb(if dark { 210 } else { 160 }, 30, 30, 34));
-            cross.set_stroke_width(1.4);
-            let d = 3.4;
+            cross.set_color(Color::from_argb(240, 255, 240, 220));
+            cross.set_stroke_width(1.3);
+            let d = 3.0;
             canvas.draw_line((cxx - d, cyy - d), (cxx + d, cyy + d), &cross);
             canvas.draw_line((cxx - d, cyy + d), (cxx + d, cyy - d), &cross);
         }
-
-        dash(row_top + row_h, if dark { 34 } else { 30 });
         canvas.restore_to_count(save_before);
     }
 
-    // 页脚：页码、拖动提示，像热敏小票底部的结算行。
-    let footer_y = paper_bottom - 22.0;
-    dash(footer_y, if dark { 40 } else { 34 });
-    let foot = ui_font(8.0, false);
-    p.set_color(muted);
-    let left_text = format!("PAGE {:02}/{:02}", scene.page + 1, scene.pages.max(1));
-    text_at(canvas, &left_text, &foot, left + 12.0, footer_y + 13.0, &p);
-    let hint = "← 上下拖动翻页 →";
+    // 片尾：页码和过片提示。
+    let foot = ui_font(7.5, true);
+    let mut fp = Paint::default();
+    fp.set_anti_alias(true);
+    fp.set_color(mute);
+    let page_text = format!("PAGE {:02}/{:02}", scene.page + 1, scene.pages.max(1));
+    text_at(canvas, &page_text, &foot, left + 30.0, bottom - 11.0, &fp);
+    let hint = "DRAG TO ADVANCE  →";
     let hw = foot.measure_str(hint, None).0;
-    text_at(canvas, hint, &foot, right - 12.0 - hw, footer_y + 13.0, &p);
+    let mut hp = Paint::default();
+    hp.set_anti_alias(true);
+    hp.set_color(orange);
+    text_at(canvas, hint, &foot, right - 28.0 - hw, bottom - 11.0, &hp);
 
     canvas.restore();
 
-    // 底部提示仍然只占左下一小块。
     if !scene.hint.is_empty() {
         let font = ui_font(10.5, false);
         let mut paint = Paint::default();
@@ -822,9 +839,8 @@ mod tests {
         let first = layout.cards[0].rect;
         let second = layout.cards[1].rect;
         // 小票只有一条纸：所有行同宽、同左缘，从上往下连续打印。
-        assert_eq!(first.left(), second.left());
-        assert_eq!(first.width(), second.width());
-        assert!(second.top() > first.bottom());
+        assert!((first.center().x - second.center().x).abs() < 0.5);
+        assert!(second.width() < first.width());
         assert!(
             layout
                 .cards
