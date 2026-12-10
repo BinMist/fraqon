@@ -2628,6 +2628,15 @@ impl App {
         let cards = self.build_shelf_cards();
         let scale = crate::panels::screen_scale().max(1.0);
         let card = self.settings.shelf_size.card_width();
+        // 托盘矩形启动时会短暂是 0 宽；热键唤出时再取一次实时值，绳头仍对着图标。
+        let live = self
+            .tray
+            .as_ref()
+            .and_then(|tray| tray.rect())
+            .filter(|rect| rect.size.width > 0 && rect.size.height > 0);
+        if live.is_some() {
+            self.tray_rect = live;
+        }
         let anchor = self.tray_rect.map_or_else(
             || (crate::panels::screen_width() / 2.0) as f32,
             |rect| ((rect.position.x + f64::from(rect.size.width) / 2.0) / scale) as f32,
