@@ -92,10 +92,10 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
     }
     let avail = (lh - TOP_GAP - BOTTOM_GAP).max(1.0);
     // 左右两边各挂一列：绳从中间垂下来，卡片夹在绳的左右两侧。
-    // 缩到一半多一点，像夹在绳上的小便签，不挡住整块桌面。
+    // 像夹在绳上的便签，但比之前放大一档，缩略图看得清。
     let max_cw = ((lw - 24.0) / 2.0)
-        .min(card_w * 0.55)
-        .clamp(82.0, card_w.max(82.0));
+        .min(card_w * 0.72)
+        .clamp(96.0, card_w.max(96.0));
     let mut cw = max_cw;
     let mut ch = cw * (CARD_H / CARD_W);
     // 便签一张挨一张往上夹：默认只留 18pt 缝，而不是把最后一张拽到屏幕底。
@@ -426,7 +426,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                     image,
                     None,
                     Rect::from_xywh(tx, ty, tw, th),
-                    skia_safe::SamplingOptions::from(skia_safe::CubicResampler::mitchell()),
+                    skia_safe::SamplingOptions::from(skia_safe::CubicResampler::catmull_rom()),
                     &Paint::default(),
                 );
                 if drop.is_some() {
