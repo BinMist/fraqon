@@ -99,7 +99,7 @@ pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
     let raw: Vec<(f32, f32)> = photos
         .iter()
         .map(|&photo| {
-            let cw = (card_w * if photo { 0.82 } else { 0.55 }).clamp(82.0, max_side);
+            let cw = (card_w * if photo { 1.15 } else { 0.55 }).clamp(82.0, max_side);
             (cw, cw * (CARD_H / CARD_W))
         })
         .collect();

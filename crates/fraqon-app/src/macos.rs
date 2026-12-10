@@ -2642,7 +2642,8 @@ impl App {
             |rect| ((rect.position.x + f64::from(rect.size.width) / 2.0) / scale) as f32,
         );
         // 只占图标下面一列，却一直垂到屏幕底部：卡片挂在绳上，不铺满整屏。
-        let width = f64::from(card) * 1.4 + 68.0;
+        // 图卡比卡宽再大一档，窗口留出左右两列和边距，别让 max_side 把缩略图压小。
+        let width = f64::from(card) * 2.3 + 80.0;
         let height = (crate::panels::screen_height() - crate::panels::top_inset() - 6.0).max(320.0);
         tracing::info!("晾衣绳：{} 张卡，锚点 {anchor:.0}", cards.len());
         let Some(panel) =
