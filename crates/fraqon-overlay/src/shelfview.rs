@@ -81,7 +81,9 @@ fn tilt(index: usize) -> f32 {
 }
 
 /// 一张竖着挂的晾衣绳：卡片一张接一张夹在绳上，从导航栏往下垂。
-pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
+/// `photos[i]` 为真时这张是图片，用大卡；便签和「＋」用小卡。
+pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
+    let count = photos.len();
     let rope_len = (lh - BOTTOM_GAP).max(1.0);
     if count == 0 {
         return Layout {
@@ -91,39 +93,39 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
         };
     }
     let avail = (lh - TOP_GAP - BOTTOM_GAP).max(1.0);
-    // 左右两边各挂一列：绳从中间垂下来，卡片夹在绳的左右两侧。
-    // 像夹在绳上的便签，但比之前放大一档，缩略图看得清。
-    let max_cw = ((lw - 24.0) / 2.0)
-        .min(card_w * 0.72)
-        .clamp(96.0, card_w.max(96.0));
-    let mut cw = max_cw;
-    let mut ch = cw * (CARD_H / CARD_W);
-    // 便签一张挨一张往上夹：默认只留 18pt 缝，而不是把最后一张拽到屏幕底。
-    let max_step = if count > 1 {
-        ((avail - ch) / (count as f32 - 1.0)).max(30.0)
-    } else {
-        0.0
-    };
-    let mut step = if count > 1 {
-        (ch + 18.0).min(max_step).max(30.0)
-    } else {
-        0.0
-    };
-    // 张数多到放不下时再收窄，保证每张之间还有一道缝。
-    if count > 1 && step < ch + CARD_GAP {
-        let target_ch = (step - CARD_GAP).clamp(48.0, ch);
-        if target_ch < ch {
-            cw = (target_ch / (CARD_H / CARD_W)).clamp(72.0, max_cw);
-            ch = cw * (CARD_H / CARD_W);
-            step = ((avail - ch) / (count as f32 - 1.0)).max(30.0);
+    // 绳两侧各有一列，单张卡最多占半幅再留 12pt 边距。
+    let max_side = ((lw - 24.0) / 2.0).max(60.0);
+    // 图片卡要看清内容，便签只需要放下几行字：两者用不同宽度。
+    let raw: Vec<(f32, f32)> = photos
+        .iter()
+        .map(|&photo| {
+            let cw = (card_w * if photo { 0.82 } else { 0.55 }).clamp(82.0, max_side);
+            (cw, cw * (CARD_H / CARD_W))
+        })
+        .collect();
+    let mut scale = 1.0f32;
+    if count > 1 {
+        let total_h: f32 = raw.iter().map(|(_, h)| *h).sum();
+        let room = (avail - 10.0 * (count as f32 - 1.0)).max(1.0);
+        if total_h > room {
+            scale = (room / total_h).clamp(0.45, 1.0);
         }
     }
-    let total = ch + step * (count as f32 - 1.0);
-    let top = TOP_GAP.min((lh - BOTTOM_GAP - total).max(TOP_GAP * 0.5));
+    let cards_h: Vec<f32> = raw.iter().map(|(_, h)| h * scale).collect();
+    let total_h: f32 = cards_h.iter().sum();
+    // 一叠便签之间只留一道缝；剩余空间不够时压到 8pt，仍放不下就靠上面的整体缩放。
+    let gap = if count > 1 {
+        ((avail - total_h) / (count as f32 - 1.0)).clamp(8.0, 18.0)
+    } else {
+        0.0
+    };
+    let mut top = TOP_GAP;
     let cx = rope_x(lw);
     let mut cards = Vec::with_capacity(count);
     for index in 0..count {
-        let cy = top + ch / 2.0 + step * index as f32;
+        let cw = raw[index].0 * scale;
+        let ch = cards_h[index];
+        let cy = top + ch / 2.0;
         // 偶数挂左边、奇数挂右边：绳一直露在中间，不会被整叠照片盖住。
         let x = if index % 2 == 0 {
             cx - cw / 2.0
@@ -136,12 +138,18 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
             angle: tilt(index),
             index,
         });
+        top += ch + gap;
     }
     Layout {
         cards,
         empty: (lw / 2.0, TOP_GAP + 42.0),
         rope_len,
     }
+}
+
+/// 统一大小的布局，保留给探针和测试用。
+pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
+    layout_photos(lw, lh, &vec![false; count], card_w)
 }
 
 /// 命中判定：先把点转回卡片本地坐标，再比矩形。
@@ -247,7 +255,12 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     let lw = width as f32 / scale;
     let lh = height as f32 / scale;
 
-    let layout = layout(lw, lh, scene.items.len(), scene.card);
+    let photos: Vec<bool> = scene
+        .items
+        .iter()
+        .map(|item| item.image.is_some())
+        .collect();
+    let layout = layout_photos(lw, lh, &photos, scene.card);
     // 风：绳头钉在菜单栏下沿，越往下摆幅越大；前 0.8 秒渐入，避免一出现就跳。
     let wind = scene.wind.unwrap_or(0.0);
     let ramp = if scene.wind.is_some() {
@@ -741,6 +754,22 @@ mod tests {
             let y = card.center.1 + pivot.1 + rx * angle.sin() + ry * angle.cos();
             assert_eq!(hit_close(&layout, x, y), Some(card.index));
         }
+    }
+
+    #[test]
+    fn photo_cards_are_larger_than_notes() {
+        let layout = layout_photos(980.0, 600.0, &[false, true, false, true], CARD_W);
+        let note = layout.cards[0].rect;
+        let photo = layout.cards[1].rect;
+        assert!(photo.width() > note.width() + 20.0);
+        assert!(photo.height() > note.height());
+        // 一叠卡从顶上往下排，不能倒着长到导航栏里。
+        assert!(
+            layout
+                .cards
+                .windows(2)
+                .all(|w| w[0].rect.top() <= w[1].rect.top())
+        );
     }
 
     #[test]

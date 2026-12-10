@@ -1303,12 +1303,7 @@ impl Panel {
             return was_armed;
         }
         self.shelf_armed = true;
-        let layout = fraqon_overlay::shelfview::layout(
-            self.lw(),
-            self.lh(),
-            self.shelf_cards.len(),
-            self.shelf_card,
-        );
+        let layout = self.shelf_layout();
         // 光标在菜单栏那一条（窗内 y<0）时不算悬停任何一张。
         let hover = if y >= 0.0 {
             // 叉号现在悬在卡片外侧：光标移上去时也要保持这张卡的悬停态，
@@ -1340,6 +1335,16 @@ impl Panel {
 
     pub(crate) fn is_shelf(&self) -> bool {
         matches!(self.kind, Kind::Shelf)
+    }
+
+    /// 图片卡大、便签卡小的绳上布局；命中和绘制必须用同一份。
+    fn shelf_layout(&self) -> fraqon_overlay::shelfview::Layout {
+        let photos: Vec<bool> = self
+            .shelf_cards
+            .iter()
+            .map(|card| matches!(card, ShelfCard::Photo { .. }))
+            .collect();
+        fraqon_overlay::shelfview::layout_photos(self.lw(), self.lh(), &photos, self.shelf_card)
     }
 
     /// 换掉剪贴板列表（新记一条 / 删一条 / 清空之后）。
@@ -1428,12 +1433,7 @@ impl Panel {
                 self.hover = fraqon_overlay::applist::hit(&layout, x, y);
             }
             Kind::Shelf => {
-                let layout = fraqon_overlay::shelfview::layout(
-                    self.lw(),
-                    self.lh(),
-                    self.shelf_cards.len(),
-                    self.shelf_card,
-                );
+                let layout = self.shelf_layout();
                 self.hover = fraqon_overlay::shelfview::hit(&layout, x, y)
                     .or_else(|| fraqon_overlay::shelfview::hit_close(&layout, x, y));
             }
@@ -1501,12 +1501,7 @@ impl Panel {
                 }
             }
             Kind::Shelf => {
-                let layout = fraqon_overlay::shelfview::layout(
-                    self.lw(),
-                    self.lh(),
-                    self.shelf_cards.len(),
-                    self.shelf_card,
-                );
+                let layout = self.shelf_layout();
                 if let Some(index) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
                     // 手写便签的叉号是真删除：绳上和 notes.json 里一起抹掉。
                     return match self.shelf_cards.get(index) {
