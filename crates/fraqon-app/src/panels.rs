@@ -113,6 +113,8 @@ pub(crate) enum Action {
     DiscardRecord,
     /// 把第 n 条剪贴板历史写回系统剪贴板。
     CopyClip(usize),
+    /// 剪贴板历史点选：写回剪贴板并直接向原应用发一次 ⌘V。
+    PasteClip(usize),
     DeleteClip(usize),
     ClearClips,
     /// 切换排除列表里的第 n 个应用。
@@ -1550,8 +1552,8 @@ impl Panel {
                             return Action::None;
                         };
                         self.selected = Some(index);
-                        // 点一条就是为了把它粘出去：写回剪贴板，然后收起面板。
-                        Action::CopyClip(original)
+                        // 点一条就是为了直接粘到刚才的应用里。
+                        Action::PasteClip(original)
                     }
                     None => {
                         self.selected = None;

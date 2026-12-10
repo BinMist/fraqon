@@ -451,6 +451,8 @@ struct App {
 
     /// 剪贴板历史（文字 / 图片，内存里留一份，落盘一份）。
     history: crate::history::History,
+    /// 打开剪贴板历史前的前台应用；点条目后 ⌘V 直接发给它。
+    clip_paste_target: Option<i32>,
     /// 自己手写的便签（长住在绳上）。
     notes: Vec<crate::notes::Note>,
     /// OCR 全文索引（搜索窗的数据源）。
@@ -545,6 +547,7 @@ impl App {
             pending_thumb: None,
             thumb_until: None,
             history: crate::history::History::load(),
+            clip_paste_target: None,
             notes: crate::notes::load(),
             search: crate::search::load(),
             palette: Vec::new(),
@@ -2451,6 +2454,8 @@ impl App {
             panel.redraw();
             return;
         }
+        // 面板会激活 Fraqon；先把用户刚才那个应用记下来，⌘V 要发给它。
+        self.clip_paste_target = Self::frontmost_app_pid();
         crate::prefs::set_activation_policy(true);
         let Some(panel) = crate::panels::Panel::new_clipboard(event_loop, self.clip_rows()) else {
             tracing::error!("剪贴板历史窗建不出来");
@@ -2696,6 +2701,15 @@ impl App {
                     Err(err) => tracing::warn!("写回剪贴板失败：{err}"),
                 }
                 self.close_panel();
+            }
+            crate::panels::Action::PasteClip(index) => {
+                match self.history.copy_back(index) {
+                    Ok(()) => tracing::info!("剪贴板第 {} 条已写回剪贴板，准备粘贴", index + 1),
+                    Err(err) => tracing::warn!("写回剪贴板失败：{err}"),
+                }
+                let target = self.clip_paste_target.take();
+                self.close_panel();
+                Self::paste_clipboard(target);
             }
             crate::panels::Action::DeleteClip(index) => {
                 self.history.remove(index);
@@ -4689,7 +4703,44 @@ impl App {
         }
     }
 
-    /// 托盘提示里的截图快捷键跟着设置走，改键后立即刷新。
+    /// 当前前台应用的进程号。剪贴板面板会把焦点抢过来，粘贴得回到它。
+fn frontmost_app_pid() -> Option<i32> {
+    use objc2_app_kit::NSWorkspace;
+
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let pid = app.processIdentifier();
+    (pid > 0).then_some(pid)
+}
+
+/// 写回剪贴板后发一次 ⌘V。延迟到面板收起、焦点交回去再发。
+fn paste_clipboard(target: Option<i32>) {
+    std::thread::spawn(move || {
+        use objc2_core_graphics::{
+            CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+        };
+
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+        let Some(down) = CGEvent::new_keyboard_event(source.as_deref(), 9, true) else {
+            return;
+        };
+        CGEvent::set_flags(Some(&down), CGEventFlags::MaskCommand);
+        match target {
+            Some(pid) if pid > 0 => CGEvent::post_to_pid(pid, Some(&down)),
+            _ => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down)),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        if let Some(up) = CGEvent::new_keyboard_event(source.as_deref(), 9, false) {
+            CGEvent::set_flags(Some(&up), CGEventFlags::MaskCommand);
+            match target {
+                Some(pid) if pid > 0 => CGEvent::post_to_pid(pid, Some(&up)),
+                _ => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up)),
+            }
+        }
+    });
+}
+
+/// 托盘提示里的截图快捷键跟着设置走，改键后立即刷新。
     fn sync_tray_tooltip(&self) {
         let Some(tray) = self.tray.as_ref() else {
             return;
