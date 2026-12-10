@@ -18,9 +18,9 @@ use skia_safe::{
 };
 
 /// 窗口内容区的逻辑尺寸。宽度够放「标签 + 三档分段 + 留白」。
-pub const WINDOW_W: f32 = 800.0;
+pub const WINDOW_W: f32 = 900.0;
 /// 固定窗高：内容更高的页签在卡片区上下滚动，窗口不再随内容伸缩。
-pub const WINDOW_H: f32 = 520.0;
+pub const WINDOW_H: f32 = 660.0;
 
 /// 侧栏宽度。
 const SIDEBAR_W: f32 = 196.0;
