@@ -2550,16 +2550,8 @@ impl App {
         let width = crate::panels::screen_width();
         let _width = width;
         let capacity = 30usize;
-        // 手写便签最靠前（用户自己钉的优先级最高），然后照片，再是最近复制的文字，最后是「＋」。
+        // 最近截图优先，手写便签排在照片后面；网面首先是「最近截图」，不能被便签占满。
         let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
-        let manual = 2.min(capacity.saturating_sub(2));
-        for note in self.notes.iter().rev().take(manual) {
-            cards.push(crate::panels::ShelfCard::Manual {
-                id: note.id,
-                text: note.text.clone(),
-                label: format!("{} · 便签", crate::history::when(note.at)),
-            });
-        }
         // 最近截图优先取成品目录里的文件：剪贴板历史只留在本次开机后，
         // 直接读文件才能把 3 页 / 30 条挂满，也不会随复制清空而消失。
         let mut shots: Vec<std::path::PathBuf> = std::fs::read_dir(fraqon_config::default_dir())
@@ -2602,6 +2594,15 @@ impl App {
                 index: 0,
                 bytes,
                 png: true,
+            });
+        }
+        // 手写便签放在截图之后：只有翻到后页才看到，保持首页是一整页截图。
+        let manual = 2.min(capacity.saturating_sub(cards.len()));
+        for note in self.notes.iter().rev().take(manual) {
+            cards.push(crate::panels::ShelfCard::Manual {
+                id: note.id,
+                text: note.text.clone(),
+                label: format!("{} · 便签", crate::history::when(note.at)),
             });
         }
         // 文字卡最多挂 3 张，别把照片挤没了。
@@ -2658,10 +2659,17 @@ impl App {
         if live.is_some() {
             self.tray_rect = live;
         }
-        let anchor = self.tray_rect.map_or_else(
+        let mut anchor = self.tray_rect.map_or_else(
             || (crate::panels::screen_width() / 2.0) as f32,
             |rect| ((rect.position.x + f64::from(rect.size.width) / 2.0) / scale) as f32,
         );
+        // status item 刚创建时 rect 可能贴在屏幕左缘；低于 100pt 必然是假值，
+        // 退回鼠标位置，否则网面会挂到左边屏幕外。
+        if anchor < 100.0 {
+            if let Some((cx, _)) = global_cursor_points() {
+                anchor = cx as f32;
+            }
+        }
         // 只占图标下面一列，却一直垂到屏幕底部：卡片挂在绳上，不铺满整屏。
         // 四圈十挂点的网面需要横向展开；卡片尺寸已按圈缩放，不再靠窗口挤压。
         let width = 700.0;
