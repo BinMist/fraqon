@@ -130,17 +130,22 @@ pub struct TextDraft {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResizeCorner {
     TopLeft,
+    Top,
     TopRight,
-    BottomLeft,
+    Right,
     BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
 }
 
-/// 一次缩放：固定的对角点 + 缩放前形状，松手时记一步撤销。
+/// 一次缩放：缩放前形状 + 原始矩形，松手时记一步撤销。
 #[derive(Debug)]
 struct Resizing {
     index: usize,
     before: Shape,
-    anchor: Point<Logical>,
+    before_rect: Rect<Logical>,
+    handle: ResizeCorner,
 }
 
 /// 标注状态机。
@@ -305,17 +310,12 @@ impl Annotator {
         let Some(corner) = resize_handle(shape, at) else {
             return false;
         };
-        let rect = shape_bounds(shape);
-        let anchor = match corner {
-            ResizeCorner::TopLeft => Point::new(rect.right(), rect.bottom()),
-            ResizeCorner::TopRight => Point::new(rect.left(), rect.bottom()),
-            ResizeCorner::BottomLeft => Point::new(rect.right(), rect.top()),
-            ResizeCorner::BottomRight => Point::new(rect.left(), rect.top()),
-        };
+        let before_rect = shape_bounds(shape);
         self.resizing = Some(Resizing {
             index,
             before: shape.clone(),
-            anchor,
+            before_rect,
+            handle: corner,
         });
         true
     }
@@ -325,21 +325,10 @@ impl Annotator {
         let Some(resizing) = self.resizing.as_ref() else {
             return;
         };
-        let anchor = resizing.anchor;
         let index = resizing.index;
-        let mut rect = Rect::from_points(anchor, at);
-        if rect.size.width < Shape::MIN_EXTENT {
-            rect.size.width = Shape::MIN_EXTENT;
-            if at.x < anchor.x {
-                rect.origin.x = anchor.x - Shape::MIN_EXTENT;
-            }
-        }
-        if rect.size.height < Shape::MIN_EXTENT {
-            rect.size.height = Shape::MIN_EXTENT;
-            if at.y < anchor.y {
-                rect.origin.y = anchor.y - Shape::MIN_EXTENT;
-            }
-        }
+        let b = resizing.before_rect;
+        let handle = resizing.handle;
+        let rect = resize_rect(b, handle, at);
         if let Some(shape) = self.shapes.get_mut(index) {
             set_shape_rect(shape, rect);
         }
@@ -1071,7 +1060,7 @@ fn distance_to_segment(p: Point<Logical>, a: Point<Logical>, b: Point<Logical>) 
     p.distance_to(Point::new(a.x + t * dx, a.y + t * dy))
 }
 
-/// 光标是否落在可缩放框的四个角附近。只对矩形 / 椭圆 / 马赛克生效。
+/// 光标是否落在可缩放框的八个控制点附近。只对矩形 / 椭圆 / 马赛克生效。
 fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
     let rect = match shape {
         Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
@@ -1080,15 +1069,64 @@ fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
         _ => return None,
     };
     let d = 8.0;
+    let center = rect.center();
+    let cx = center.x;
+    let cy = center.y;
     let candidates = [
         (ResizeCorner::TopLeft, rect.left(), rect.top()),
+        (ResizeCorner::Top, cx, rect.top()),
         (ResizeCorner::TopRight, rect.right(), rect.top()),
-        (ResizeCorner::BottomLeft, rect.left(), rect.bottom()),
+        (ResizeCorner::Right, rect.right(), cy),
         (ResizeCorner::BottomRight, rect.right(), rect.bottom()),
+        (ResizeCorner::Bottom, cx, rect.bottom()),
+        (ResizeCorner::BottomLeft, rect.left(), rect.bottom()),
+        (ResizeCorner::Left, rect.left(), cy),
     ];
     candidates.into_iter().find_map(|(corner, x, y)| {
         ((at.x - x).abs() <= d && (at.y - y).abs() <= d).then_some(corner)
     })
+}
+
+/// 按抓到的控制点重建矩形：角拖两个方向，边只改一个方向。
+fn resize_rect(before: Rect<Logical>, handle: ResizeCorner, at: Point<Logical>) -> Rect<Logical> {
+    let min = Shape::MIN_EXTENT;
+    let mut rect = match handle {
+        ResizeCorner::TopLeft => Rect::from_points(Point::new(before.right(), before.bottom()), at),
+        ResizeCorner::TopRight => Rect::from_points(Point::new(before.left(), before.bottom()), at),
+        ResizeCorner::BottomLeft => Rect::from_points(Point::new(before.right(), before.top()), at),
+        ResizeCorner::BottomRight => Rect::from_points(Point::new(before.left(), before.top()), at),
+        ResizeCorner::Top => Rect::new(
+            before.left(),
+            at.y.min(before.bottom() - min),
+            before.size.width,
+            before.bottom() - at.y.min(before.bottom() - min),
+        ),
+        ResizeCorner::Bottom => Rect::new(
+            before.left(),
+            before.top(),
+            before.size.width,
+            (at.y - before.top()).max(min),
+        ),
+        ResizeCorner::Left => Rect::new(
+            at.x.min(before.right() - min),
+            before.top(),
+            before.right() - at.x.min(before.right() - min),
+            before.size.height,
+        ),
+        ResizeCorner::Right => Rect::new(
+            before.left(),
+            before.top(),
+            (at.x - before.left()).max(min),
+            before.size.height,
+        ),
+    };
+    if rect.size.width < min {
+        rect.size.width = min;
+    }
+    if rect.size.height < min {
+        rect.size.height = min;
+    }
+    rect
 }
 
 fn set_shape_rect(shape: &mut Shape, rect: Rect<Logical>) {
@@ -1554,6 +1592,27 @@ mod tests {
             panic!("应是矩形");
         };
         assert_eq!(*stroke, before + 2.0);
+    }
+
+    #[test]
+    fn edge_handle_resizes_only_that_side() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(110.0, 60.0));
+        a.release();
+        a.set_tool(Tool::Select);
+        a.press(p(60.0, 35.0));
+        a.release();
+        // 抓右边中点，只把宽度拖大，高度不变。
+        a.press(p(110.0, 35.0));
+        a.drag(p(150.0, 35.0));
+        a.release();
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert!((rect.origin.x - 10.0).abs() < 0.01);
+        assert!((rect.size.width - 140.0).abs() < 0.01);
+        assert!((rect.size.height - 50.0).abs() < 0.01);
     }
 
     #[test]

@@ -1262,11 +1262,17 @@ fn draw_selection(canvas: &Canvas, shape: &Shape, theme: Theme) {
     let mut handle = Paint::default();
     handle.set_anti_alias(true);
     handle.set_color(skia_color(theme.accent));
+    let cx = rect.left() + rect.width() / 2.0;
+    let cy = rect.top() + rect.height() / 2.0;
     for (x, y) in [
         (rect.left(), rect.top()),
+        (cx, rect.top()),
         (rect.right(), rect.top()),
-        (rect.left(), rect.bottom()),
+        (rect.right(), cy),
         (rect.right(), rect.bottom()),
+        (cx, rect.bottom()),
+        (rect.left(), rect.bottom()),
+        (rect.left(), cy),
     ] {
         canvas.draw_circle((x, y), 3.0, &handle);
     }
