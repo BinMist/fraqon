@@ -13,13 +13,7 @@ use crate::annotate::ui_font;
 
 /// 第一张卡片离导航栏的距离，留出绳头。
 const TOP_GAP: f32 = 58.0;
-/// 小票纸顶端离屏幕顶部的距离。
-const RECEIPT_TOP: f32 = 26.0;
-/// 小票表头高度、每行高度、页脚高度。
-const HEADER_H: f32 = 58.0;
-const ROW_H: f32 = 80.0;
-const FOOTER_H: f32 = 38.0;
-/// 一页小票最多打印 10 行。
+/// 一页最多挂十张。
 const SHELF_ROWS: usize = 10;
 /// 绳尾留白。
 const BOTTOM_GAP: f32 = 24.0;
@@ -60,13 +54,9 @@ pub struct Scene<'a> {
     pub drop: Option<f32>,
     /// 卡片宽度（逻辑点），跟着偏好里的「小 / 中 / 大」走。
     pub card: f32,
-    /// 当前页（0 为最近一页）。
     pub page: usize,
-    /// 总页数。
     pub pages: usize,
-    /// 拖动 / 翻页时的纵向偏移（逻辑点）。
     pub page_shift: f32,
-    /// 新截图捕获进度 0..1；`None` 表示静止。
     pub capture: Option<f32>,
 }
 
@@ -77,8 +67,6 @@ pub struct Card {
     pub center: (f32, f32),
     pub angle: f32,
     pub index: usize,
-    /// -1 挂在网左侧，+1 挂在网右侧；决定旋转支点和外侧关闭按钮的方向。
-    pub side: f32,
 }
 
 #[allow(missing_debug_implementations)]
@@ -101,66 +89,46 @@ fn tilt(index: usize) -> f32 {
     ANGLES[index % ANGLES.len()]
 }
 
-/// 一条从菜单栏垂下来的热敏纸小票：最近截图按时间打印成一列，连续不断。
-/// `photos[i]` 为真时这一行是图片，左侧带缩略图；便签和「＋」用文字行。
-pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], _card_w: f32) -> Layout {
+/// 一张竖着挂的晾衣绳：卡片一张接一张夹在绳上，从导航栏往下垂。
+/// `photos[i]` 为真时这张是图片，用大卡；便签和「＋」用小卡。
+pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
     let count = photos.len().min(SHELF_ROWS);
-    let paper_w = receipt_width(lw);
-    let left = (lw - paper_w) / 2.0;
-    let top = RECEIPT_TOP;
-    let bottom = (top + HEADER_H + count as f32 * ROW_H + FOOTER_H).min(lh - 6.0);
-    let rope_len = bottom;
+    let rope_len = (lh - 12.0).max(1.0);
     if count == 0 {
         return Layout {
             cards: Vec::new(),
-            empty: (lw / 2.0, top + HEADER_H + 24.0),
+            empty: (rope_x(lw), TOP_GAP + 34.0),
             rope_len,
         };
     }
     let mut cards = Vec::with_capacity(count);
-    for index in 0..count {
-        // 胶片越往下越远：画幅逐格缩小，形成近大远小的过片纵深。
-        let scale = 1.0 - index as f32 * 0.032;
-        let fw = (paper_w - 78.0) * scale;
-        let fh = 62.0 * scale;
-        let row_top = top + HEADER_H + index as f32 * ROW_H;
-        let center = (lw / 2.0, row_top + ROW_H / 2.0);
-        let rect = Rect::from_xywh(center.0 - fw / 2.0, center.1 - fh / 2.0, fw, fh);
+    let mut y = TOP_GAP + 38.0;
+    for (index, &photo) in photos.iter().take(count).enumerate() {
+        let cw = if photo {
+            (card_w * 1.30).clamp(150.0, 210.0)
+        } else {
+            (card_w * 0.78).clamp(96.0, 132.0)
+        };
+        let ch = if photo { cw * 0.68 } else { cw * 0.66 };
+        let side = if index % 2 == 0 { -1.0 } else { 1.0 };
+        let center = (rope_x(lw) + side * (cw / 2.0 + 9.0), y + ch / 2.0);
+        let rect = Rect::from_xywh(center.0 - cw / 2.0, center.1 - ch / 2.0, cw, ch);
         cards.push(Card {
             rect,
             center,
-            angle: 0.0,
+            angle: tilt(index) * 0.8,
             index,
-            side: 1.0,
         });
+        y += ch + 22.0;
     }
     Layout {
         cards,
-        empty: (lw / 2.0, top + HEADER_H + 24.0),
+        empty: (rope_x(lw), TOP_GAP + 34.0),
         rope_len,
     }
 }
 
-/// 小票的宽度：窗口窄时跟着缩，最宽 368pt，两侧始终留出空白。
-pub fn receipt_width(lw: f32) -> f32 {
-    (lw - 120.0).clamp(290.0, 364.0)
-}
-
-/// 蛛网四圈的半径。窗口高度变化时等比缩放，保持圈与圈之间的节奏。
-pub fn ring_radius(ring: usize, lh: f32) -> f32 {
-    const BASE: [f32; 4] = [205.0, 385.0, 555.0, 700.0];
-    (BASE[ring.min(3)] * (lh / 942.0).clamp(0.55, 1.25)).max(70.0)
-}
-
-/// 装饰环：真实蛛网不会只有四条承重环，中间还夹着更密的丝圈。
-fn web_ring_radius(ring: usize, lh: f32) -> f32 {
-    const BASE: [f32; 9] = [64.0, 120.0, 185.0, 255.0, 330.0, 410.0, 490.0, 575.0, 660.0];
-    (BASE[ring.min(8)] * (lh / 942.0).clamp(0.55, 1.25)).max(36.0)
-}
-
-/// 九根主丝的张角（度），从最左到最右；比原来更密，接近真实圆网的丝距。
-pub const WEB_SPOKES: [f32; 0] = [];
-
+/// 统一大小的布局，保留给探针和测试用。
 pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
     layout_photos(lw, lh, &vec![false; count], card_w)
 }
@@ -170,7 +138,7 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
         let angle = -card.angle.to_radians();
         let (w, h) = (card.rect.width(), card.rect.height());
-        let side = card.side;
+        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
         let pivot = (-side * w / 2.0, -h / 2.0);
         let (dx, dy) = (x - card.center.0 - pivot.0, y - card.center.1 - pivot.1);
         let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
@@ -188,7 +156,7 @@ pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
         let angle = -card.angle.to_radians();
         let (w, h) = (card.rect.width(), card.rect.height());
-        let side = card.side;
+        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
         let pivot = (-side * w / 2.0, -h / 2.0);
         let (dx, dy) = (x - card.center.0 - pivot.0, y - card.center.1 - pivot.1);
         let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
@@ -373,38 +341,6 @@ fn draw_clip(canvas: &Canvas, pivot_x: f32, card_top: f32, dark: bool, rope: Col
     );
 }
 
-/// 蛛丝缠角：上方两根丝向网心收拢，下方两根丝轻轻拉住纸角。
-/// 只画在卡片外侧，不跨过截图内容。
-fn draw_wraps(canvas: &Canvas, cw: f32, ch: f32, pivot_x: f32, thread: Color, reveal: f32) {
-    if reveal <= 0.0 {
-        return;
-    }
-    let mut silk = Paint::default();
-    silk.set_anti_alias(true);
-    silk.set_color(Color::from_argb(150, thread.r(), thread.g(), thread.b()));
-    silk.set_stroke_width(0.7);
-    let anchor = (pivot_x * 0.4, -ch / 2.0 - 30.0);
-    for (x, y) in [(-cw / 2.0, -ch / 2.0), (cw / 2.0, -ch / 2.0)] {
-        canvas.draw_line((x, y), anchor, &silk);
-        canvas.draw_line(
-            (x, y),
-            (x + if x < 0.0 { -16.0 } else { 16.0 }, y - 12.0),
-            &silk,
-        );
-    }
-    for (x, y, dx, dy) in [
-        (-cw / 2.0, ch / 2.0, -14.0, 16.0),
-        (cw / 2.0, ch / 2.0, 14.0, 16.0),
-    ] {
-        canvas.draw_line((x, y), (x + dx, y + dy), &silk);
-        canvas.draw_line((x, y), (x + dx * 0.55, y + dy * 2.1), &silk);
-    }
-    let mut dew = Paint::default();
-    dew.set_anti_alias(true);
-    dew.set_color(Color::from_argb(180, 235, 242, 248));
-    canvas.draw_circle(anchor, 1.2, &dew);
-}
-
 pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene: &Scene) {
     let Some(mut surface) = skia_safe::surfaces::wrap_pixels(
         &ImageInfo::new(
@@ -431,80 +367,44 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         .map(|item| item.image.is_some())
         .collect();
     let layout = layout_photos(lw, lh, &photos, scene.card);
-    let film_w = receipt_width(lw);
-    let left = (lw - film_w) / 2.0;
-    let right = left + film_w;
-    let top = RECEIPT_TOP;
-    let rows = layout.cards.len();
-    let bottom = top + HEADER_H + rows as f32 * ROW_H + FOOTER_H;
-
-    // 胶片基色：深炭黑，齿孔是奶白色，帧号和时间用暖橙色。
-    let film = Color::from_argb(250, 26, 25, 24);
-    let hole = Color::from_argb(235, 246, 241, 228);
-    let cream = Color::from_argb(232, 232, 228, 214);
-    let orange = Color::from_argb(235, 244, 167, 88);
-    let red = Color::from_argb(238, 255, 72, 62);
-    let mute = Color::from_argb(170, 176, 172, 160);
+    let wind = scene.wind.unwrap_or(0.0);
+    let accent = skia_color(scene.theme.accent);
+    let ink = if dark {
+        Color::from_argb(235, 235, 238, 242)
+    } else {
+        Color::from_argb(238, 42, 44, 50)
+    };
+    let muted = if dark {
+        Color::from_argb(170, 170, 174, 182)
+    } else {
+        Color::from_argb(170, 108, 108, 114)
+    };
 
     canvas.save();
     canvas.translate((0.0, scene.page_shift));
 
-    // 一条完整的胶片：直边，上下收口，没有投影。
+    // 一条从菜单栏垂到屏幕底部的棉线：主股 + 细高光，风一吹会在纵向缓慢摆动。
+    let rope = |y: f32| rope_x(lw) + (y * 0.012 + wind * 0.8).sin() * 3.2;
     let mut pb = PathBuilder::new();
-    pb.move_to((left, top));
-    pb.line_to((right, top));
-    pb.line_to((right, bottom));
-    pb.line_to((left, bottom));
-    pb.close();
-    let film_path = pb.detach();
-    let mut fill = Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_color(film);
-    canvas.draw_path(&film_path, &fill);
-
-    let mut edge = Paint::default();
-    edge.set_anti_alias(true);
-    edge.set_style(PaintStyle::Stroke);
-    edge.set_stroke_width(0.8);
-    edge.set_color(Color::from_argb(120, 90, 86, 78));
-    canvas.draw_path(&film_path, &edge);
-
-    // 齿孔：整条胶片两侧连续打孔，孔距固定。
-    let mut hole_paint = Paint::default();
-    hole_paint.set_anti_alias(true);
-    hole_paint.set_color(hole);
-    let mut y = top + 9.0;
-    while y < bottom - 10.0 {
-        for x in [left + 9.0, right - 18.0] {
-            canvas.draw_rrect(
-                RRect::new_rect_xy(Rect::from_xywh(x, y, 9.0, 5.0), 2.0, 2.0),
-                &hole_paint,
-            );
-        }
-        y += 15.0;
+    pb.move_to((rope(0.0), 0.0));
+    let mut y = 8.0;
+    while y <= layout.rope_len {
+        pb.line_to((rope(y), y));
+        y += 12.0;
     }
-
-    // 片头：乳剂编号和“最近截图”，像刚装进相机的一卷胶片。
-    let mut ink = Paint::default();
-    ink.set_anti_alias(true);
-    ink.set_color(cream);
-    let brand = ui_font(11.0, true);
-    text_at(canvas, "FRAQON 400", &brand, left + 30.0, top + 20.0, &ink);
-    let mut accent = Paint::default();
-    accent.set_anti_alias(true);
-    accent.set_color(orange);
-    let sub = ui_font(8.5, true);
-    text_at(
-        canvas,
-        "RECENT SHOTS  ·  最近截图",
-        &sub,
-        left + 30.0,
-        top + 37.0,
-        &accent,
-    );
-    let exp = format!("{:02} EXP", rows);
-    let ew = sub.measure_str(&exp, None).0;
-    text_at(canvas, &exp, &sub, right - 28.0 - ew, top + 37.0, &accent);
+    let path = pb.detach();
+    let mut rope_paint = Paint::default();
+    rope_paint.set_anti_alias(true);
+    rope_paint.set_style(PaintStyle::Stroke);
+    rope_paint.set_stroke_width(2.6);
+    rope_paint.set_color(Color::from_argb(225, 42, 74, 186));
+    canvas.draw_path(&path, &rope_paint);
+    let mut rope_hi = Paint::default();
+    rope_hi.set_anti_alias(true);
+    rope_hi.set_style(PaintStyle::Stroke);
+    rope_hi.set_stroke_width(0.8);
+    rope_hi.set_color(Color::from_argb(110, 170, 196, 255));
+    canvas.draw_path(&path, &rope_hi);
 
     if scene.items.is_empty() {
         let font = ui_font(12.0, false);
@@ -512,52 +412,53 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         let w = font.measure_str(text, None).0;
         let mut p = Paint::default();
         p.set_anti_alias(true);
-        p.set_color(mute);
-        text_at(
-            canvas,
-            text,
-            &font,
-            (lw - w) / 2.0,
-            top + HEADER_H + 18.0,
-            &p,
-        );
+        p.set_color(muted);
+        text_at(canvas, text, &font, (lw - w) / 2.0, layout.empty.1, &p);
     }
 
     for (item, card) in scene.items.iter().zip(layout.cards.iter()) {
         let hovered = scene.hover == Some(card.index);
-        let frame = card.rect;
+        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+        let cw = card.rect.width();
+        let ch = card.rect.height();
         let save_before = canvas.save_count();
         canvas.save();
+        let dangle = (wind * 0.6 + card.index as f32 * 0.4).sin() * 0.8;
+        let mut drop = 0.0;
         if card.index == 0 {
             if let Some(t) = scene.drop {
-                canvas.translate((0.0, t.clamp(0.0, 1.0).powi(2) * 60.0));
+                drop = t.clamp(0.0, 1.0).powi(2) * 90.0;
             }
         }
-
-        // 片门：一格画面压在黑色片基上，边缘留一圈奶白描边。
-        let mut gate = Paint::default();
-        gate.set_anti_alias(true);
-        gate.set_style(PaintStyle::Stroke);
-        gate.set_stroke_width(if hovered { 1.6 } else { 0.7 });
-        gate.set_color(if hovered {
-            Color::from_argb(220, 255, 210, 150)
-        } else if dark {
-            Color::from_argb(70, 240, 236, 220)
-        } else {
-            Color::from_argb(66, 240, 236, 220)
-        });
-        canvas.draw_rect(frame, &gate);
+        canvas.translate((
+            card.center.0 + (wind * 0.8).sin() * 1.4,
+            card.center.1 + drop,
+        ));
+        canvas.rotate(
+            card.angle + dangle,
+            Some(skia_safe::Point::new(-side * cw / 2.0, -ch / 2.0)),
+        );
+        let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
 
         if let Some(image) = item.image {
+            // 干净白卡：照片铺满，只留 2pt 白边，没有投影。
+            let mut frame = Paint::default();
+            frame.set_anti_alias(true);
+            frame.set_color(if hovered {
+                Color::WHITE
+            } else {
+                Color::from_argb(255, 253, 253, 251)
+            });
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 4.0, 4.0), &frame);
+            let inner = rect.with_inset((2.0, 2.0));
             let (iw, ih) = (image.width() as f32, image.height() as f32);
             if iw > 0.0 && ih > 0.0 {
-                // 以宽度铺满、从顶部裁切：截图上方通常是标题/代码，最先被认出来。
-                let fit = frame.width() / iw;
+                let fit = (inner.width() / iw).max(inner.height() / ih);
                 let (tw, th) = (iw * fit, ih * fit);
-                let tx = frame.left();
-                let ty = frame.top();
+                let tx = inner.left() + (inner.width() - tw) / 2.0;
+                let ty = inner.top() + (inner.height() - th) / 2.0;
                 canvas.save();
-                canvas.clip_rect(frame, ClipOp::Intersect, true);
+                canvas.clip_rrect(RRect::new_rect_xy(inner, 3.0, 3.0), ClipOp::Intersect, true);
                 let mut img = Paint::default();
                 img.set_anti_alias(true);
                 img.set_alpha(255);
@@ -570,52 +471,29 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 );
                 canvas.restore();
             }
-            // 日期压在画面左下，像胶片边缘的曝光时间。
-            let date = item
-                .label
-                .split(['・', '·'])
-                .next()
-                .unwrap_or(&item.label)
-                .trim();
-            let font = ui_font(8.0, true);
-            let tw = font.measure_str(date, None).0;
-            let mut plate = Paint::default();
-            plate.set_anti_alias(true);
-            plate.set_color(Color::from_argb(150, 16, 15, 14));
-            canvas.draw_rrect(
-                RRect::new_rect_xy(
-                    Rect::from_xywh(frame.left() + 4.0, frame.bottom() - 16.0, tw + 8.0, 12.0),
-                    2.0,
-                    2.0,
-                ),
-                &plate,
-            );
-            let mut dt = Paint::default();
-            dt.set_anti_alias(true);
-            dt.set_color(orange);
-            text_at(
-                canvas,
-                date,
-                &font,
-                frame.left() + 8.0,
-                frame.bottom() - 5.0,
-                &dt,
-            );
+            let mut rim = Paint::default();
+            rim.set_anti_alias(true);
+            rim.set_style(PaintStyle::Stroke);
+            rim.set_stroke_width(0.7);
+            rim.set_color(Color::from_argb(50, 42, 46, 56));
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 4.0, 4.0), &rim);
         } else if item.add {
-            let font = ui_font(15.0, true);
+            let mut sheet = Paint::default();
+            sheet.set_anti_alias(true);
+            sheet.set_color(Color::from_argb(
+                if hovered { 232 } else { 206 },
+                250,
+                250,
+                248,
+            ));
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 4.0, 4.0), &sheet);
+            let font = ui_font(20.0, true);
+            let text = "＋";
+            let w = font.measure_str(text, None).0;
             let mut p = Paint::default();
             p.set_anti_alias(true);
-            p.set_color(orange);
-            let text = "＋ 新建便签";
-            let w = font.measure_str(text, None).0;
-            text_at(
-                canvas,
-                text,
-                &font,
-                frame.center().x - w / 2.0,
-                frame.center().y + 5.0,
-                &p,
-            );
+            p.set_color(accent);
+            text_at(canvas, text, &font, -w / 2.0, 7.0, &p);
         } else {
             let (title, body_text) = if item.link {
                 (
@@ -625,109 +503,124 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             } else {
                 split_title_body(item.text)
             };
-            let title_font = ui_font(11.0, true);
-            let body_font = ui_font(8.5, false);
-            let pad = 10.0;
-            let limit = frame.width() - pad * 2.0;
+            let mut sheet = Paint::default();
+            sheet.set_anti_alias(true);
+            sheet.set_color(if dark {
+                Color::from_argb(240, 58, 57, 54)
+            } else {
+                Color::from_argb(238, 252, 251, 247)
+            });
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 4.0, 4.0), &sheet);
+            let pad = 9.0;
+            let limit = cw - pad * 2.0;
+            let title_font = ui_font(10.5, true);
+            let body_font = ui_font(8.0, false);
             let mut tp = Paint::default();
             tp.set_anti_alias(true);
-            tp.set_color(cream);
+            tp.set_color(if item.link {
+                Color::from_argb(230, accent.r(), accent.g(), accent.b())
+            } else {
+                ink
+            });
             let shown = ellipsize(&title, &title_font, limit);
             text_at(
                 canvas,
                 &shown,
                 &title_font,
-                frame.left() + pad,
-                frame.top() + 18.0,
+                -cw / 2.0 + pad,
+                -ch / 2.0 + 16.0,
                 &tp,
             );
             let mut bp = Paint::default();
             bp.set_anti_alias(true);
-            bp.set_color(mute);
+            bp.set_color(muted);
             let body = ellipsize(&body_text.replace('\n', "  "), &body_font, limit);
             text_at(
                 canvas,
                 &body,
                 &body_font,
-                frame.left() + pad,
-                frame.top() + 34.0,
+                -cw / 2.0 + pad,
+                -ch / 2.0 + 31.0,
                 &bp,
             );
         }
 
-        // 帧号：右侧片边上的小字，跟着画面缩放。
-        let no = format!("{:02}A", card.index + 1);
-        let nf = ui_font(7.0, true);
-        let nw = nf.measure_str(&no, None).0;
-        let mut np = Paint::default();
-        np.set_anti_alias(true);
-        np.set_color(Color::from_argb(180, 224, 160, 96));
-        text_at(
-            canvas,
-            &no,
-            &nf,
-            right - 27.0 - nw,
-            frame.center().y + 3.0,
-            &np,
+        // 木夹：横跨绳和卡片内上角，夹住这张纸。
+        let clip_x = side * (cw / 2.0 - 10.0);
+        let mut clip = Paint::default();
+        clip.set_anti_alias(true);
+        clip.set_color(Color::from_argb(238, 176, 132, 84));
+        canvas.draw_rrect(
+            RRect::new_rect_xy(
+                Rect::from_xywh(clip_x - 11.0, -ch / 2.0 - 4.0, 22.0, 8.0),
+                2.0,
+                2.0,
+            ),
+            &clip,
+        );
+        let mut clip_line = Paint::default();
+        clip_line.set_anti_alias(true);
+        clip_line.set_color(Color::from_argb(120, 96, 62, 35));
+        clip_line.set_stroke_width(0.8);
+        canvas.draw_line(
+            (clip_x - 9.0, -ch / 2.0 - 2.5),
+            (clip_x + 9.0, -ch / 2.0 - 2.5),
+            &clip_line,
         );
 
-        // 最新一格：红笔框住，像暗房里刚挑出来的一张。
-        if card.index == 0 {
-            let mut redp = Paint::default();
-            redp.set_anti_alias(true);
-            redp.set_style(PaintStyle::Stroke);
-            redp.set_stroke_width(2.0);
-            redp.set_color(red);
-            let b = 8.0;
-            let r = frame;
-            for (x, y, dx, dy) in [
-                (r.left() - 3.0, r.top() - 3.0, 1.0, 1.0),
-                (r.right() + 3.0, r.top() - 3.0, -1.0, 1.0),
-                (r.left() - 3.0, r.bottom() + 3.0, 1.0, -1.0),
-                (r.right() + 3.0, r.bottom() + 3.0, -1.0, -1.0),
-            ] {
-                canvas.draw_line((x, y), (x + b * dx, y), &redp);
-                canvas.draw_line((x, y), (x, y + b * dy), &redp);
-            }
-            canvas.draw_circle((left + 8.0, r.top() + 12.0), 3.2, &redp);
-        }
+        // 日期放在卡片下方，小字，不抢图。
+        let date = item
+            .label
+            .split(['・', '·'])
+            .next()
+            .unwrap_or(&item.label)
+            .trim();
+        let date_font = ui_font(7.5, false);
+        let dw = date_font.measure_str(date, None).0;
+        let mut dp = Paint::default();
+        dp.set_anti_alias(true);
+        dp.set_color(muted);
+        text_at(canvas, date, &date_font, -dw / 2.0, ch / 2.0 + 12.0, &dp);
 
         if hovered {
-            let cxx = frame.right() - 2.0;
-            let cyy = frame.top() + 2.0;
+            let cxx = side * (cw / 2.0 + CLOSE_GAP);
+            let cyy = -ch / 2.0 + CLOSE_R + 2.0;
             let mut disc = Paint::default();
             disc.set_anti_alias(true);
-            disc.set_color(Color::from_argb(120, 20, 18, 16));
-            canvas.draw_circle((cxx, cyy), 6.0, &disc);
+            disc.set_color(Color::from_argb(200, 28, 28, 32));
+            canvas.draw_circle((cxx, cyy), CLOSE_R, &disc);
             let mut cross = Paint::default();
             cross.set_anti_alias(true);
-            cross.set_color(Color::from_argb(240, 255, 240, 220));
-            cross.set_stroke_width(1.3);
-            let d = 3.0;
+            cross.set_color(Color::from_argb(240, 255, 255, 255));
+            cross.set_stroke_width(1.6);
+            let d = 3.8;
             canvas.draw_line((cxx - d, cyy - d), (cxx + d, cyy + d), &cross);
             canvas.draw_line((cxx - d, cyy + d), (cxx + d, cyy - d), &cross);
         }
         canvas.restore_to_count(save_before);
     }
 
-    // 片尾：页码和过片提示。
-    let foot = ui_font(7.5, true);
-    let mut fp = Paint::default();
-    fp.set_anti_alias(true);
-    fp.set_color(mute);
-    let page_text = format!("PAGE {:02}/{:02}", scene.page + 1, scene.pages.max(1));
-    text_at(canvas, &page_text, &foot, left + 30.0, bottom - 11.0, &fp);
-    let hint = "DRAG TO ADVANCE  →";
-    let hw = foot.measure_str(hint, None).0;
-    let mut hp = Paint::default();
-    hp.set_anti_alias(true);
-    hp.set_color(orange);
-    text_at(canvas, hint, &foot, right - 28.0 - hw, bottom - 11.0, &hp);
+    // 页码三颗小点，放在绳子底端。
+    if scene.pages > 1 {
+        let y = lh - 24.0;
+        for index in 0..scene.pages {
+            let offset = (index as f32 - (scene.pages as f32 - 1.0) / 2.0) * 13.0;
+            let mut dot = Paint::default();
+            dot.set_anti_alias(true);
+            if index == scene.page {
+                dot.set_color(Color::from_argb(230, accent.r(), accent.g(), accent.b()));
+                canvas.draw_circle((rope_x(lw) + offset, y), 3.6, &dot);
+            } else {
+                dot.set_color(Color::from_argb(110, 210, 218, 230));
+                canvas.draw_circle((rope_x(lw) + offset, y), 2.2, &dot);
+            }
+        }
+    }
 
     canvas.restore();
 
     if !scene.hint.is_empty() {
-        let font = ui_font(10.5, false);
+        let font = ui_font(11.0, false);
         let mut paint = Paint::default();
         paint.set_anti_alias(true);
         paint.set_color(Color::from_argb(
@@ -821,7 +714,7 @@ mod tests {
     fn close_button_hits_outside_each_card() {
         let layout = layout(980.0, 300.0, 4, CARD_W);
         for card in &layout.cards {
-            let side = card.side;
+            let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
             let (w, h) = (card.rect.width(), card.rect.height());
             let pivot = (-side * w / 2.0, -h / 2.0);
             let local = (side * (w / 2.0 + CLOSE_GAP), -h / 2.0 + CLOSE_R + 2.0);
@@ -834,13 +727,13 @@ mod tests {
     }
 
     #[test]
-    fn receipt_rows_share_one_column() {
+    fn photo_cards_are_larger_than_notes() {
         let layout = layout_photos(980.0, 600.0, &[false, true, false, true], CARD_W);
-        let first = layout.cards[0].rect;
-        let second = layout.cards[1].rect;
-        // 小票只有一条纸：所有行同宽、同左缘，从上往下连续打印。
-        assert!((first.center().x - second.center().x).abs() < 0.5);
-        assert!(second.width() < first.width());
+        let note = layout.cards[0].rect;
+        let photo = layout.cards[1].rect;
+        assert!(photo.width() > note.width() + 20.0);
+        assert!(photo.height() > note.height());
+        // 一叠卡从顶上往下排，不能倒着长到导航栏里。
         assert!(
             layout
                 .cards
