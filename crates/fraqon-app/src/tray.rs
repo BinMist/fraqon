@@ -15,13 +15,22 @@ pub(crate) fn build(
 ) -> Result<TrayIcon, String> {
     // 点图标就开面板。左键右键都算：系统菜单已经拆掉，右键没有别的含义。
     tray_icon::TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
-        if let tray_icon::TrayIconEvent::Click {
-            rect,
-            button_state: tray_icon::MouseButtonState::Up,
-            ..
-        } = event
-        {
-            let _ = proxy.send_event(AppEvent::TrayClick(rect));
+        match event {
+            tray_icon::TrayIconEvent::Click {
+                rect,
+                button_state: tray_icon::MouseButtonState::Up,
+                ..
+            } => {
+                let _ = proxy.send_event(AppEvent::TrayClick(rect));
+            }
+            // 鼠标移进 / 移出图标：晾衣绳只在这段时间里垂下来。
+            tray_icon::TrayIconEvent::Enter { rect, .. } => {
+                let _ = proxy.send_event(AppEvent::TrayHover(true, rect));
+            }
+            tray_icon::TrayIconEvent::Leave { rect, .. } => {
+                let _ = proxy.send_event(AppEvent::TrayHover(false, rect));
+            }
+            _ => {}
         }
     }));
 

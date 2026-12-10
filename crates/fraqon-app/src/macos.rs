@@ -133,6 +133,8 @@ pub(crate) enum AppEvent {
     HotkeyMode(CaptureMode),
     /// 点了菜单栏图标：带着图标矩形来，面板贴着它开。
     TrayClick(tray_icon::Rect),
+    /// 鼠标移进（true）/ 移出（false）菜单栏图标；附带图标矩形。
+    TrayHover(bool, tray_icon::Rect),
     /// 新建便签（需要 ActiveEventLoop 建窗，先转一圈）。
     NewNote,
     /// 全局搜索：OCR 索引里找字。
@@ -388,6 +390,8 @@ struct App {
     frame: Option<Frame>,
     proxy: EventLoopProxy<AppEvent>,
     tray: Option<TrayIcon>,
+    /// 托盘图标最近一次报上来的物理矩形：绳头要从图标正下方垂下来。
+    tray_rect: Option<tray_icon::Rect>,
     /// 托盘下拉面板（自绘）。开着的时候点别处要收起来。
     menu: Option<crate::menu::MenuWindow>,
     /// 多窗口模式已选中的窗口（窗口坐标、逻辑点）。
@@ -530,6 +534,7 @@ impl App {
             frame: None,
             proxy,
             tray: None,
+            tray_rect: None,
             multi: Vec::new(),
             trigger_at: None,
             pending: None,
@@ -2621,16 +2626,19 @@ impl App {
             return;
         }
         let cards = self.build_shelf_cards();
-        let width = crate::panels::screen_width();
-        let size = self.settings.shelf_size;
-        tracing::info!("晾衣绳：{} 张卡", cards.len());
-        let Some(panel) = crate::panels::Panel::new_shelf(
-            event_loop,
-            cards,
-            width,
-            size.height(),
-            size.card_width(),
-        ) else {
+        let scale = crate::panels::screen_scale().max(1.0);
+        let card = self.settings.shelf_size.card_width();
+        let anchor = self.tray_rect.map_or_else(
+            || (crate::panels::screen_width() / 2.0) as f32,
+            |rect| ((rect.position.x + f64::from(rect.size.width) / 2.0) / scale) as f32,
+        );
+        // 只占图标下面一列，却一直垂到屏幕底部：卡片挂在绳上，不铺满整屏。
+        let width = f64::from(card) * 1.4 + 68.0;
+        let height = (crate::panels::screen_height() - crate::panels::top_inset() - 6.0).max(320.0);
+        tracing::info!("晾衣绳：{} 张卡，锚点 {anchor:.0}", cards.len());
+        let Some(panel) =
+            crate::panels::Panel::new_shelf(event_loop, cards, width, height, card, anchor)
+        else {
             tracing::error!("晾衣绳建不出来");
             return;
         };
@@ -3578,6 +3586,11 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::ProbeTray => {
                 let rect = self.tray.as_ref().and_then(|t| t.rect());
+                tracing::info!("托盘矩形：{rect:?}");
+                // 启动时 status item 还没布局，`rect()` 会是 0 宽；别把它当绳锚点。
+                if rect.is_some_and(|r| r.size.width > 0 && r.size.height > 0) {
+                    self.tray_rect = rect;
+                }
                 tracing::info!("托盘矩形（事件循环后）：物理 {rect:?}");
                 if let Some(rect) = rect
                     && std::env::var_os("FRAQON_SHOWMENU").is_some()
@@ -3585,7 +3598,26 @@ impl ApplicationHandler<AppEvent> for App {
                     self.toggle_menu(event_loop, rect);
                 }
             }
-            AppEvent::TrayClick(rect) => self.toggle_menu(event_loop, rect),
+            AppEvent::TrayClick(rect) => {
+                self.tray_rect = Some(rect);
+                // 点图标是要看下拉菜单：晾衣绳先收，别两根叠在一起。
+                if self.panel.as_ref().is_some_and(|panel| panel.is_shelf()) {
+                    self.close_panel();
+                }
+                self.toggle_menu(event_loop, rect);
+            }
+            AppEvent::TrayHover(true, rect) => {
+                self.tray_rect = Some(rect);
+                // 只认「鼠标停在图标上」：其它面板 / 菜单开着时不再垂绳。
+                if self.panel.is_none() && self.menu.is_none() && self.prefs.is_none() {
+                    self.shelf(event_loop);
+                }
+            }
+            AppEvent::TrayHover(false, rect) => {
+                self.tray_rect = Some(rect);
+                // 不要在这里立刻收：光标可能正从图标往绳上走。
+                // 40ms 一次的热边轮询会判断它到底进没进窗口。
+            }
             AppEvent::Menu(MenuAction::CaptureLong) => {
                 self.schedule_capture(event_loop, CaptureMode::Long)
             }
@@ -3884,18 +3916,6 @@ impl ApplicationHandler<AppEvent> for App {
                     Some(_) => {}
                     None => {}
                 }
-            } else if self.settings.shelf_edge
-                && self.panel.is_none()
-                && self.window.is_none()
-                && self.menu.is_none()
-                && self.prefs.is_none()
-                && global_cursor_points().is_some_and(|(_, y)| {
-                    // 只认菜单栏下沿这一小条：既不会在点菜单时误唤出，也不用把光标顶到屏幕最顶端。
-                    let inset = crate::panels::top_inset();
-                    y >= inset - 6.0 && y <= inset + 5.0
-                })
-            {
-                self.shelf(event_loop);
             }
         }
         // 延时截图到点了就开工；没到点就让事件循环睡到那一刻。

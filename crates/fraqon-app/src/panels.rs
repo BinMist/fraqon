@@ -194,6 +194,10 @@ pub(crate) struct Panel {
     opened: std::time::Instant,
     /// 晾衣绳卡片宽度（偏好「小 / 中 / 大」）。
     shelf_card: f32,
+    /// 绳头要正对的菜单栏图标中心（屏幕逻辑点）。
+    shelf_anchor: f32,
+    /// 绳子窗口实际的左边缘（逻辑点），光标命中要换算回窗内坐标。
+    shelf_left: f64,
     /// 光标是否还停在晾衣绳这块区域里（非 key 窗口收不到移动事件，靠主线程轮询喂）。
     shelf_in: bool,
     /// 光标蹭进过绳的窗口没有：没进过就不认「移出」，否则自动放下后会瞬间收起。
@@ -263,6 +267,7 @@ impl Panel {
         width: f64,
         height: f64,
         card: f32,
+        anchor_x: f32,
     ) -> Option<Self> {
         let mut panel = Self::new_bare(
             event_loop,
@@ -272,6 +277,7 @@ impl Panel {
             Kind::Shelf,
         )?;
         panel.shelf_card = card;
+        panel.shelf_anchor = anchor_x;
         set_nonactivating(&panel.window);
         panel.shelf_meta = cards
             .iter()
@@ -663,6 +669,8 @@ impl Panel {
             shelf_in: false,
             shelf_armed: false,
             shelf_card: 150.0,
+            shelf_anchor: 0.0,
+            shelf_left: 0.0,
             modifiers: ModifiersState::empty(),
         })
     }
@@ -719,31 +727,33 @@ impl Panel {
         let frame = screen.frame();
         let visible = screen.visibleFrame();
         let inset = (frame.size.height - (visible.origin.y + visible.size.height)).max(0.0);
-        // 晾衣绳铺满整个屏幕宽度，绳从最左挂到最右，但落在菜单栏下面。
+        // 晾衣绳是一根从菜单栏图标下面垂下来的细线：窗口只占一列，
+        // 横向正对图标，纵向从菜单栏下沿一直垂到屏幕底部。
         let h = self.lh() as f64;
+        let w = self.lw() as f64;
+        let left = (f64::from(self.shelf_anchor) - w / 2.0).clamp(
+            frame.origin.x + 4.0,
+            frame.origin.x + frame.size.width - w - 4.0,
+        );
+        self.shelf_left = left;
         let target = NSRect::new(
-            NSPoint::new(
-                frame.origin.x,
-                frame.origin.y + frame.size.height - inset - h,
-            ),
-            NSSize::new(frame.size.width, h),
+            NSPoint::new(left, frame.origin.y + frame.size.height - inset - h),
+            NSSize::new(w, h),
         );
-        // 从屏幕上方整块滑出来：起点完全在屏幕外，落点贴顶。
-        let start = NSRect::new(
-            NSPoint::new(target.origin.x, target.origin.y + h),
-            NSSize::new(frame.size.width, h),
-        );
-        ns_window.setFrame_display(start, false);
-        // 0.62 s 的缓动，比 NSWindow 默认的 0.2 s 慢一倍多，看得出「滑出来」。
+        // 不整窗滑入：绳是贴在菜单栏下面出现的，窗口必须一开始就落在最终位置，
+        // 否则滑入过程中这块透明窗会盖住菜单栏，鼠标点图标会被它截走。
+        ns_window.setFrame_display(target, false);
+        ns_window.setAlphaValue(0.0);
+        // 0.18 s 淡入，比滑入更轻，也不会影响点击。
         let window = ns_window.clone();
         let block = block2::RcBlock::new(
             move |ctx: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
                 let ctx = unsafe { ctx.as_ref() };
-                ctx.setDuration(SLIDE_SECONDS);
+                ctx.setDuration(0.18);
                 let animator: *mut objc2::runtime::AnyObject =
                     unsafe { objc2::msg_send![&*window, animator] };
                 unsafe {
-                    let _: () = objc2::msg_send![animator, setFrame: target, display: true];
+                    let _: () = objc2::msg_send![animator, setAlphaValue: 1.0f64];
                 }
             },
         );
@@ -1283,7 +1293,9 @@ impl Panel {
         }
         // 传进来的是主屏坐标（y 从屏幕顶端往下），窗口从菜单栏下面开始，先换成窗内坐标。
         let y = y - top_inset() as f32;
-        if y > self.lh() + 8.0 {
+        let x = x - self.shelf_left as f32;
+        // 这根绳只占图标下面一列：横向离开窗口也就该收了，不能等光标掉到屏幕底部。
+        if y > self.lh() + 8.0 || x < -8.0 || x > self.lw() + 8.0 {
             let was_armed = self.shelf_armed;
             self.shelf_armed = false;
             self.shelf_in = false;
@@ -1901,6 +1913,25 @@ fn image_of(frame: &Frame) -> Option<Image> {
 /// 把窗口摆到光标所在显示器的正中间（winit 默认位置不可控）。
 /// 无边框条只摆到「屏幕顶端居中」；滑下动画由 `slide_from_top` 接着做。
 /// 主屏宽度（逻辑点）：晾衣绳要铺满整屏。
+pub(crate) fn screen_height() -> f64 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 0.0;
+    };
+    NSScreen::mainScreen(mtm).map_or(0.0, |screen| screen.frame().size.height)
+}
+
+/// 主屏的 Retina 缩放：托盘图标给的是物理像素，绳头要换成逻辑点。
+pub(crate) fn screen_scale() -> f64 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 2.0;
+    };
+    NSScreen::mainScreen(mtm).map_or(2.0, |screen| screen.backingScaleFactor())
+}
+
 pub(crate) fn screen_width() -> f64 {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
