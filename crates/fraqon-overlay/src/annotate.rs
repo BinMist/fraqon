@@ -150,24 +150,23 @@ pub enum StyleHit {
     TextSize(f32),
     Opacity(u8),
     Color(fraqon_core::annotate::Rgba),
+    /// 打开系统取色器。
+    ColorPicker,
     ToggleFill,
     ToggleRound,
 }
 
 /// 二级菜单里的颜色盘，沿用系统强调色的高饱和版本。
-pub const STYLE_COLORS: [fraqon_core::annotate::Rgba; 8] = [
+pub const STYLE_COLORS: [fraqon_core::annotate::Rgba; 5] = [
     [255, 59, 48, 255],
     [255, 45, 85, 255],
     [0, 122, 255, 255],
     [255, 204, 0, 255],
     [52, 199, 89, 255],
-    [175, 82, 222, 255],
-    [255, 255, 255, 255],
-    [28, 28, 30, 255],
 ];
 
-const STYLE_W: f32 = 286.0;
-const STYLE_H: f32 = 80.0;
+const STYLE_W: f32 = 308.0;
+const STYLE_H: f32 = 78.0;
 const STYLE_GAP: f32 = 5.0;
 /// 二级菜单整体缩到设计尺寸的 88%，贴着工具条但不抢画面。
 const STYLE_SCALE: f32 = 0.88;
@@ -189,21 +188,21 @@ pub fn style_menu_rect(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rec
 
 fn slider_track(menu: Rect, row: usize) -> Rect {
     Rect::from_xywh(
-        menu.left() + 52.0,
+        menu.left() + 50.0,
         menu.top() + 14.0 + row as f32 * 24.0,
-        90.0,
+        84.0,
         3.0,
     )
 }
 
 fn style_color_rect(menu: Rect, index: usize) -> Rect {
-    let sw = 16.0;
+    let sw = 20.0;
     let gap = 8.0;
-    let col = index % 4;
-    let row = index / 4;
+    let col = index % 3;
+    let row = index / 3;
     Rect::from_xywh(
-        menu.left() + 184.0 + col as f32 * (sw + gap),
-        menu.top() + 12.0 + row as f32 * 24.0,
+        menu.left() + 168.0 + col as f32 * (sw + gap),
+        menu.top() + 12.0 + row as f32 * 26.0,
         sw,
         sw,
     )
@@ -211,8 +210,8 @@ fn style_color_rect(menu: Rect, index: usize) -> Rect {
 
 fn style_toggle_rect(menu: Rect, row: usize) -> Rect {
     Rect::from_xywh(
-        menu.left() + 184.0 + row as f32 * 48.0,
-        menu.top() + 56.0,
+        menu.left() + 256.0,
+        menu.top() + 12.0 + row as f32 * 28.0,
         40.0,
         16.0,
     )
@@ -311,6 +310,10 @@ pub fn hit_style_menu(
         if px >= r.left() && px <= r.right() && py >= r.top() && py <= r.bottom() {
             return Some(StyleHit::Color(*color));
         }
+    }
+    let r = style_color_rect(menu, STYLE_COLORS.len());
+    if px >= r.left() && px <= r.right() && py >= r.top() && py <= r.bottom() {
+        return Some(StyleHit::ColorPicker);
     }
     None
 }
@@ -553,7 +556,7 @@ fn draw_style_menu(
     };
     canvas.draw_str(
         &value,
-        (menu.left() + 146.0, menu.top() + 18.0),
+        (menu.left() + 140.0, menu.top() + 18.0),
         &font,
         &primary,
     );
@@ -590,47 +593,72 @@ fn draw_style_menu(
     );
     canvas.draw_str(
         &format!("{:.0}", f32::from(view.color[3]) / 255.0 * 100.0),
-        (menu.left() + 146.0, menu.top() + 42.0),
+        (menu.left() + 140.0, menu.top() + 42.0),
         &font,
         &primary,
     );
 
-    // 颜色盘缩小后放在滑杆右侧，两排四列。
+    // 颜色盘：五个默认色 + 一个取色器，三列两排圆点。
     for (i, color) in STYLE_COLORS.iter().enumerate() {
         let r = style_color_rect(menu, i);
         let mut fill = Paint::default();
         fill.set_anti_alias(true);
         fill.set_color(skia_color(rgba(*color)));
-        canvas.draw_round_rect(r, 5.0, 5.0, &fill);
-        if color[0] > 240 && color[1] > 240 && color[2] > 240 {
-            let mut edge = Paint::default();
-            edge.set_anti_alias(true);
-            edge.set_style(PaintStyle::Stroke);
-            edge.set_stroke_width(1.0);
-            edge.set_color(skia_color(theme.border));
-            canvas.draw_round_rect(r, 5.0, 5.0, &edge);
-        }
+        canvas.draw_circle((r.center_x(), r.center_y()), r.width() / 2.0, &fill);
         if color[..3] == view.color[..3] {
             let mut ring = Paint::default();
             ring.set_anti_alias(true);
             ring.set_style(PaintStyle::Stroke);
             ring.set_stroke_width(2.0);
             ring.set_color(skia_color(theme.text_primary));
-            canvas.draw_round_rect(
-                Rect::from_xywh(
-                    r.left() - 2.0,
-                    r.top() - 2.0,
-                    r.width() + 4.0,
-                    r.height() + 4.0,
-                ),
-                6.0,
-                6.0,
-                &ring,
-            );
+            canvas.draw_circle((r.center_x(), r.center_y()), r.width() / 2.0 + 2.0, &ring);
         }
     }
 
-    // 实心 / 圆角开关，放在颜色盘下方。
+    // 取色器：彩虹圆盘 + 右下角蓝色吸管角标。
+    let picker = style_color_rect(menu, STYLE_COLORS.len());
+    const WHEEL: [fraqon_core::annotate::Rgba; 6] = [
+        [255, 59, 48, 255],
+        [255, 149, 0, 255],
+        [255, 204, 0, 255],
+        [52, 199, 89, 255],
+        [0, 122, 255, 255],
+        [175, 82, 222, 255],
+    ];
+    for (k, color) in WHEEL.iter().enumerate() {
+        let mut p = Paint::default();
+        p.set_anti_alias(true);
+        p.set_color(skia_color(rgba(*color)));
+        canvas.draw_arc(picker, -90.0 + k as f32 * 60.0, 60.0, true, &p);
+    }
+    let mut rim = Paint::default();
+    rim.set_anti_alias(true);
+    rim.set_style(PaintStyle::Stroke);
+    rim.set_stroke_width(1.0);
+    rim.set_color(skia_color(theme.border));
+    canvas.draw_circle(
+        (picker.center_x(), picker.center_y()),
+        picker.width() / 2.0,
+        &rim,
+    );
+    let badge = Rect::from_xywh(picker.right() - 8.0, picker.bottom() - 8.0, 12.0, 12.0);
+    let mut badge_fill = Paint::default();
+    badge_fill.set_anti_alias(true);
+    badge_fill.set_color(skia_color(theme.accent));
+    canvas.draw_circle((badge.center_x(), badge.center_y()), 6.0, &badge_fill);
+    let mut drip = Paint::default();
+    drip.set_anti_alias(true);
+    drip.set_style(PaintStyle::Stroke);
+    drip.set_stroke_width(1.5);
+    drip.set_color(skia_color(rgba([255, 255, 255, 255])));
+    canvas.draw_line(
+        (badge.center_x() - 2.8, badge.center_y() + 2.8),
+        (badge.center_x() + 2.4, badge.center_y() - 2.4),
+        &drip,
+    );
+    canvas.draw_circle((badge.center_x() + 3.2, badge.center_y() - 3.2), 1.6, &drip);
+
+    // 实心 / 圆角开关，放在取色器右侧。
     if matches!(view.tool, Tool::Rect | Tool::Ellipse) {
         let r = style_toggle_rect(menu, 0);
         draw_checkbox(canvas, (r.left(), r.top()), "实心", view.fill, theme);
@@ -1918,18 +1946,29 @@ mod tests {
                 menu.top() + r.center_y() * STYLE_SCALE,
             )
         };
-        // 第二排的颜色（索引 6 落在第二排第三列）也要能点中。
-        let color = STYLE_COLORS[6];
+        // 第二排的颜色（索引 4 落在第二排第二列）也要能点中。
+        let color = STYLE_COLORS[4];
         assert_eq!(
             hit_style_menu(
                 1280.0,
                 900.0,
                 selection,
-                to_screen(style_color_rect(local, 6)),
+                to_screen(style_color_rect(local, 4)),
                 Tool::Rect,
                 3.0,
             ),
             Some(StyleHit::Color(color))
+        );
+        assert_eq!(
+            hit_style_menu(
+                1280.0,
+                900.0,
+                selection,
+                to_screen(style_color_rect(local, STYLE_COLORS.len())),
+                Tool::Rect,
+                3.0,
+            ),
+            Some(StyleHit::ColorPicker)
         );
         assert_eq!(
             hit_style_menu(

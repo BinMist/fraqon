@@ -418,6 +418,10 @@ struct App {
     style_open: bool,
     /// 正在拖动的样式滑杆：0 粗细 / 字号，1 不透明度。
     style_drag: Option<usize>,
+    /// 系统取色器是否由样式菜单打开。
+    color_picker_open: bool,
+    /// 上一轮从取色器读到的 RGB，避免每帧都重设颜色。
+    picker_rgb: Option<[u8; 3]>,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
     /// 贴图缩放节流：最近一次真正改尺寸的时刻，以及是否已经排了一个延迟刷新。
@@ -539,6 +543,8 @@ impl App {
             drawing: false,
             style_open: false,
             style_drag: None,
+            color_picker_open: false,
+            picker_rgb: None,
             pins: Vec::new(),
             pin_zoom_at: None,
             pin_zoom_scheduled: false,
@@ -1418,6 +1424,70 @@ impl App {
     }
 
     /// 把二级菜单里的一次操作落到标注器上。
+    /// 打开 macOS 系统取色器，并把它当前颜色设成标注色。
+    fn open_color_picker(&mut self) {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSColor, NSColorPanel, NSModalPanelWindowLevel};
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let panel = NSColorPanel::sharedColorPanel(mtm);
+        let c = self.annotator.color();
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(
+            f64::from(c[0]) / 255.0,
+            f64::from(c[1]) / 255.0,
+            f64::from(c[2]) / 255.0,
+            1.0,
+        );
+        panel.setColor(&color);
+        panel.setContinuous(true);
+        // 覆盖层是 AlwaysOnTop，面板必须再高一级才不会被盖住。
+        panel.setLevel(NSModalPanelWindowLevel);
+        panel.makeKeyAndOrderFront(None);
+        self.color_picker_open = true;
+        self.picker_rgb = Some([c[0], c[1], c[2]]);
+    }
+
+    /// 取色器开着时轮询它当前的颜色，拖动色轮或吸管取色都能实时落到标注上。
+    fn poll_color_picker(&mut self) {
+        if !self.color_picker_open {
+            return;
+        }
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSColorPanel, NSColorSpace};
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let panel = NSColorPanel::sharedColorPanel(mtm);
+        if !panel.isVisible() {
+            self.color_picker_open = false;
+            return;
+        }
+        let Some(color) = panel
+            .color()
+            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        else {
+            return;
+        };
+        let rgb = [
+            (color.redComponent() * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color.greenComponent() * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color.blueComponent() * 255.0).round().clamp(0.0, 255.0) as u8,
+        ];
+        if self.picker_rgb == Some(rgb) {
+            return;
+        }
+        self.picker_rgb = Some(rgb);
+        let alpha = self.annotator.color()[3];
+        let mut next = [rgb[0], rgb[1], rgb[2], alpha];
+        if self.annotator.tool() == fraqon_core::annotate::Tool::Highlight {
+            next[3] = 150;
+        }
+        self.annotator.set_color(next);
+        self.sync_annotate_view();
+        self.redraw();
+    }
+
     fn apply_style_hit(&mut self, style: fraqon_overlay::annotate::StyleHit) {
         use fraqon_overlay::annotate::StyleHit;
         match style {
@@ -1434,6 +1504,7 @@ impl App {
                 }
                 self.annotator.set_color(color);
             }
+            StyleHit::ColorPicker => self.open_color_picker(),
             StyleHit::ToggleFill => {
                 let fill = self.annotator.fill();
                 self.annotator.set_fill(!fill);
@@ -3702,6 +3773,7 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.poll_color_picker();
         // 刚录完的视频：先像系统一样浮一张缩略图，不抢前台。
         if let Some(path) = self.pending_thumb.take() {
             self.show_record_thumb(event_loop, &path);
@@ -3834,6 +3906,10 @@ impl ApplicationHandler<AppEvent> for App {
         }
         if let Some(at) = self.thumb_until {
             deadline = deadline.min(at);
+        }
+        // 取色器是独立面板，颜色变化没有事件送来，开着的这段时间短轮询。
+        if self.color_picker_open {
+            deadline = deadline.min(Instant::now() + std::time::Duration::from_millis(60));
         }
         // 缩略图没有鼠标事件，靠 100ms 轮询全局光标画出叉号、暂停收回。
         if self.panel.as_ref().is_some_and(|p| p.is_record_thumb()) {
