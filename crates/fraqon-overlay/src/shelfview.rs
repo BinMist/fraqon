@@ -4,7 +4,7 @@
 //! 绳、几个白色相框和夹子；绳和照片会随风持续轻摆，看起来像真的挂上去的。
 
 use fraqon_ui::Theme;
-use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, RRect, Rect};
+use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, Paint, RRect, Rect};
 
 use crate::annotate::ui_font;
 
@@ -310,17 +310,11 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             (rope_x(lw) + sway_at(y), y)
         })
         .collect();
-    let mut shadow = Paint::default();
-    shadow.set_anti_alias(true);
-    shadow.set_color(Color::from_argb(35, 0, 0, 0));
-    shadow.set_stroke_width(4.0);
-    shadow.set_mask_filter(MaskFilter::blur(skia_safe::BlurStyle::Normal, 3.0, None));
     let draw = |canvas: &Canvas, paint: &Paint| {
         for pair in rope.windows(2) {
             canvas.draw_line(pair[0], pair[1], paint);
         }
     };
-    draw(canvas, &shadow);
 
     let mut line = Paint::default();
     line.set_anti_alias(true);
