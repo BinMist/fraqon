@@ -1388,12 +1388,8 @@ impl App {
                 }
                 return;
             }
-            // 点到菜单外面：只收起菜单，不顺手画一笔。
-            self.style_open = false;
+            // 点到菜单外面：菜单继续展示，这一下直接当落笔，不用再点第二次。
             self.style_drag = None;
-            self.sync_annotate_view();
-            self.redraw();
-            return;
         }
         let inside =
             p.x >= sel.left() && p.x <= sel.right() && p.y >= sel.top() && p.y <= sel.bottom();
@@ -1535,10 +1531,9 @@ impl App {
         use fraqon_overlay::ToolbarButton as B;
         // 工具类按钮一律走 `tool()`，新增工具时不用再改这张表。
         if let Some(tool) = button.tool() {
-            let same = self.annotator.tool() == tool;
             self.annotator.set_tool(tool);
-            // 画笔类工具点第二次就收起/展开样式菜单；选择工具和马赛克没有样式。
-            self.style_open = if matches!(
+            // 有样式的工具始终展示样式菜单，改完的值立即沿用；选择/马赛克没有样式。
+            self.style_open = matches!(
                 tool,
                 fraqon_core::annotate::Tool::Rect
                     | fraqon_core::annotate::Tool::Ellipse
@@ -1546,11 +1541,7 @@ impl App {
                     | fraqon_core::annotate::Tool::Text
                     | fraqon_core::annotate::Tool::Pen
                     | fraqon_core::annotate::Tool::Highlight
-            ) {
-                !same || !self.style_open
-            } else {
-                false
-            };
+            );
         }
         match button {
             B::Undo => {
