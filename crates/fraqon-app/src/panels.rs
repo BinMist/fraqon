@@ -1311,7 +1311,10 @@ impl Panel {
         );
         // 光标在菜单栏那一条（窗内 y<0）时不算悬停任何一张。
         let hover = if y >= 0.0 {
+            // 叉号现在悬在卡片外侧：光标移上去时也要保持这张卡的悬停态，
+            // 否则按钮会先消失，根本点不到。
             fraqon_overlay::shelfview::hit(&layout, x, y)
+                .or_else(|| fraqon_overlay::shelfview::hit_close(&layout, x, y))
         } else {
             None
         };
@@ -1431,7 +1434,8 @@ impl Panel {
                     self.shelf_cards.len(),
                     self.shelf_card,
                 );
-                self.hover = fraqon_overlay::shelfview::hit(&layout, x, y);
+                self.hover = fraqon_overlay::shelfview::hit(&layout, x, y)
+                    .or_else(|| fraqon_overlay::shelfview::hit_close(&layout, x, y));
             }
             Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Clipboard => {
                 let layout =

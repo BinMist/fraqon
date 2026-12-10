@@ -19,9 +19,9 @@ const CARD_W: f32 = 150.0;
 const CARD_H: f32 = 108.0;
 /// 白边宽度。
 const FRAME: f32 = 5.0;
-/// 悬停时左上角那个叉号按钮的半径与内缩。
-const CLOSE_R: f32 = 8.0;
-const CLOSE_INSET: f32 = 11.0;
+/// 悬停时卡片外侧那个叉号按钮的半径，以及它离卡片边缘的间距。
+const CLOSE_R: f32 = 7.5;
+const CLOSE_GAP: f32 = 5.0;
 
 /// 绳上的一张卡：有图就是照片，没图就是便签（剪贴板文字或网址）。
 #[allow(missing_debug_implementations)]
@@ -151,7 +151,7 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
         let (w, h) = (card.rect.width(), card.rect.height());
         let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
         let pivot = (-side * w / 2.0, -h / 2.0);
-        let (dx, dy) = (x - card.center.0, y - card.center.1);
+        let (dx, dy) = (x - card.center.0 - pivot.0, y - card.center.1 - pivot.1);
         let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
         let ly = dx * angle.sin() + dy * angle.cos() + pivot.1;
         if lx.abs() <= w / 2.0 + 2.0 && ly.abs() <= h / 2.0 + 6.0 {
@@ -169,10 +169,11 @@ pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
         let (w, h) = (card.rect.width(), card.rect.height());
         let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
         let pivot = (-side * w / 2.0, -h / 2.0);
-        let (dx, dy) = (x - card.center.0, y - card.center.1);
+        let (dx, dy) = (x - card.center.0 - pivot.0, y - card.center.1 - pivot.1);
         let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
         let ly = dx * angle.sin() + dy * angle.cos() + pivot.1;
-        let (cxx, cyy) = (-w / 2.0 + CLOSE_INSET, -h / 2.0 + CLOSE_INSET);
+        let cxx = side * (w / 2.0 + CLOSE_GAP);
+        let cyy = -h / 2.0 + CLOSE_R + 2.0;
         if (lx - cxx).hypot(ly - cyy) <= CLOSE_R + 3.0 {
             Some(card.index)
         } else {
@@ -617,7 +618,8 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
 
         // 悬停时左上角冒出叉号：删掉这张、绳上重排。
         if hovered {
-            let (cxx, cyy) = (-cw / 2.0 + CLOSE_INSET, -ch / 2.0 + CLOSE_INSET);
+            let cxx = side * (cw / 2.0 + CLOSE_GAP);
+            let cyy = -ch / 2.0 + CLOSE_R + 2.0;
             let mut disc = Paint::default();
             disc.set_anti_alias(true);
             disc.set_color(Color::from_argb(200, 28, 28, 32));
@@ -726,6 +728,22 @@ mod tests {
     }
 
     #[test]
+    fn close_button_hits_outside_each_card() {
+        let layout = layout(980.0, 300.0, 4, CARD_W);
+        for card in &layout.cards {
+            let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+            let (w, h) = (card.rect.width(), card.rect.height());
+            let pivot = (-side * w / 2.0, -h / 2.0);
+            let local = (side * (w / 2.0 + CLOSE_GAP), -h / 2.0 + CLOSE_R + 2.0);
+            let angle = card.angle.to_radians();
+            let (rx, ry) = (local.0 - pivot.0, local.1 - pivot.1);
+            let x = card.center.0 + pivot.0 + rx * angle.cos() - ry * angle.sin();
+            let y = card.center.1 + pivot.1 + rx * angle.sin() + ry * angle.cos();
+            assert_eq!(hit_close(&layout, x, y), Some(card.index));
+        }
+    }
+
+    #[test]
     fn empty_strip_has_no_cards() {
         let layout = layout(980.0, 300.0, 0, CARD_W);
         assert!(layout.cards.is_empty());
@@ -734,8 +752,14 @@ mod tests {
     #[test]
     fn hit_finds_the_card_under_the_pointer() {
         let layout = layout(980.0, 300.0, 4, CARD_W);
-        let card = layout.cards[1];
-        assert_eq!(hit(&layout, card.center.0, card.center.1), Some(1));
+        for card in &layout.cards {
+            assert_eq!(hit(&layout, card.center.0, card.center.1), Some(card.index));
+            // 不能只在正中命中：卡片随风轻摆，光标稍微偏一点也得继续算悬停。
+            assert_eq!(
+                hit(&layout, card.center.0 + 2.0, card.center.1 - 2.0),
+                Some(card.index)
+            );
+        }
         assert_eq!(hit(&layout, 0.0, 0.0), None);
     }
 
