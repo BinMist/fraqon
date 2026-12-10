@@ -545,27 +545,47 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             );
         }
 
-        // 木夹：横跨绳和卡片内上角，夹住这张纸。
-        let clip_x = side * (cw / 2.0 - 10.0);
+        // 木夹：横跨绳和卡片内上角。两条夹腿咬着纸，绳从夹口穿过。
+        let clip_x = -side * (cw / 2.0 - 10.0);
+        let clip_top = -ch / 2.0 - 5.0;
         let mut clip = Paint::default();
         clip.set_anti_alias(true);
-        clip.set_color(Color::from_argb(238, 176, 132, 84));
+        clip.set_color(Color::from_argb(238, 184, 140, 92));
         canvas.draw_rrect(
             RRect::new_rect_xy(
-                Rect::from_xywh(clip_x - 11.0, -ch / 2.0 - 4.0, 22.0, 8.0),
+                Rect::from_xywh(clip_x - 11.0, clip_top, 22.0, 5.0),
                 2.0,
                 2.0,
             ),
             &clip,
         );
-        let mut clip_line = Paint::default();
-        clip_line.set_anti_alias(true);
-        clip_line.set_color(Color::from_argb(120, 96, 62, 35));
-        clip_line.set_stroke_width(0.8);
+        let mut leg = Paint::default();
+        leg.set_anti_alias(true);
+        leg.set_color(Color::from_argb(228, 164, 120, 74));
+        canvas.draw_rrect(
+            RRect::new_rect_xy(
+                Rect::from_xywh(clip_x - 8.5, clip_top + 4.0, 4.0, 9.0),
+                1.5,
+                1.5,
+            ),
+            &leg,
+        );
+        canvas.draw_rrect(
+            RRect::new_rect_xy(
+                Rect::from_xywh(clip_x + 4.5, clip_top + 4.0, 4.0, 9.0),
+                1.5,
+                1.5,
+            ),
+            &leg,
+        );
+        let mut spring = Paint::default();
+        spring.set_anti_alias(true);
+        spring.set_stroke_width(1.0);
+        spring.set_color(Color::from_argb(190, 92, 78, 66));
         canvas.draw_line(
-            (clip_x - 9.0, -ch / 2.0 - 2.5),
-            (clip_x + 9.0, -ch / 2.0 - 2.5),
-            &clip_line,
+            (clip_x - 5.0, clip_top + 5.5),
+            (clip_x + 5.0, clip_top + 5.5),
+            &spring,
         );
 
         // 日期放在卡片下方，小字，不抢图。
