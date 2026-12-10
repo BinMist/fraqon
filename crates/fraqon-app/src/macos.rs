@@ -368,6 +368,35 @@ pub(crate) enum CaptureMode {
     RecordArea,
 }
 
+/// 选区八个可拖拽的控制点：四角改两个方向，四边只改一个方向。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+/// 选区控制点在逻辑点空间的位置；绘制和命中用同一份。
+fn resize_handles(sel: Rect<Logical>) -> [(ResizeHandle, f64, f64); 8] {
+    let cx = (sel.left() + sel.right()) / 2.0;
+    let cy = (sel.top() + sel.bottom()) / 2.0;
+    [
+        (ResizeHandle::TopLeft, sel.left(), sel.top()),
+        (ResizeHandle::Top, cx, sel.top()),
+        (ResizeHandle::TopRight, sel.right(), sel.top()),
+        (ResizeHandle::Right, sel.right(), cy),
+        (ResizeHandle::BottomRight, sel.right(), sel.bottom()),
+        (ResizeHandle::Bottom, cx, sel.bottom()),
+        (ResizeHandle::BottomLeft, sel.left(), sel.bottom()),
+        (ResizeHandle::Left, sel.left(), cy),
+    ]
+}
+
 /// 一次进行中的录屏。helper 用哨兵文件停，`screencapture` 用 SIGINT 停。
 struct Recording {
     child: std::process::Child,
@@ -414,6 +443,9 @@ struct App {
     shelf_edge_next: Instant,
     /// 已确认的选区（逻辑点、窗口坐标）。标注坐标都相对它的左上角。
     selection_logical: Option<fraqon_core::Rect<Logical>>,
+    /// 正在拖哪个控制点，以及按下时的原始选区。
+    resize_handle: Option<ResizeHandle>,
+    resize_from: Option<fraqon_core::Rect<Logical>>,
     annotator: Annotator,
     modifiers: ModifiersState,
     /// 是否正在拖一条标注（鼠标按下且没松）。
@@ -545,6 +577,8 @@ impl App {
             capture: None,
             display_index: 0,
             selection_logical: None,
+            resize_handle: None,
+            resize_from: None,
             annotator: Annotator::new(),
             modifiers: ModifiersState::empty(),
             drawing: false,
@@ -951,6 +985,8 @@ impl App {
         self.selection.cancel();
         self.annotator.clear();
         self.selection_logical = None;
+        self.resize_handle = None;
+        self.resize_from = None;
         self.drawing = false;
         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
         self.scene.backdrop = None;
@@ -1056,6 +1092,8 @@ impl App {
         self.selection.cancel();
         self.annotator.clear();
         self.selection_logical = None;
+        self.resize_handle = None;
+        self.resize_from = None;
         self.drawing = false;
         self.scene.annotate = None;
         self.scene.hover = None;
@@ -1344,6 +1382,99 @@ impl App {
             ),
             ((at.x / self.scale) as f32, (at.y / self.scale) as f32),
         )
+    }
+
+    /// 命中选区边框上的八个控制点。
+    fn resize_hit(&self, at: PhysicalPosition<f64>) -> Option<ResizeHandle> {
+        let sel = self.selection_logical?;
+        let p = self.to_logical(at);
+        resize_handles(sel)
+            .into_iter()
+            .find_map(|(h, x, y)| ((p.x - x).abs() <= 9.0 && (p.y - y).abs() <= 9.0).then_some(h))
+    }
+
+    fn set_resize_cursor(&self, handle: ResizeHandle) {
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor(match handle {
+                ResizeHandle::TopLeft | ResizeHandle::BottomRight => CursorIcon::NwseResize,
+                ResizeHandle::TopRight | ResizeHandle::BottomLeft => CursorIcon::NeswResize,
+                ResizeHandle::Left | ResizeHandle::Right => CursorIcon::EwResize,
+                ResizeHandle::Top | ResizeHandle::Bottom => CursorIcon::NsResize,
+            });
+        }
+    }
+
+    /// 按下控制点：开始调整选区，不再落笔。
+    fn begin_resize(&mut self, at: PhysicalPosition<f64>) -> bool {
+        let Some(sel) = self.selection_logical else {
+            return false;
+        };
+        let Some(handle) = self.resize_hit(at) else {
+            return false;
+        };
+        self.finish_typing();
+        self.resize_handle = Some(handle);
+        self.resize_from = Some(sel);
+        self.set_resize_cursor(handle);
+        true
+    }
+
+    /// 按当前控制点把原始选区改成新矩形，保持对边 / 对角不动。
+    fn resize_rect(
+        &self,
+        start: Rect<Logical>,
+        handle: ResizeHandle,
+        p: Point<Logical>,
+    ) -> Rect<Logical> {
+        const MIN: f64 = 24.0;
+        let mut l = start.left();
+        let mut t = start.top();
+        let mut r = start.right();
+        let mut b = start.bottom();
+        match handle {
+            ResizeHandle::TopLeft => {
+                l = p.x.min(r - MIN);
+                t = p.y.min(b - MIN);
+            }
+            ResizeHandle::Top => t = p.y.min(b - MIN),
+            ResizeHandle::TopRight => {
+                r = p.x.max(l + MIN);
+                t = p.y.min(b - MIN);
+            }
+            ResizeHandle::Right => r = p.x.max(l + MIN),
+            ResizeHandle::BottomRight => {
+                r = p.x.max(l + MIN);
+                b = p.y.max(t + MIN);
+            }
+            ResizeHandle::Bottom => b = p.y.max(t + MIN),
+            ResizeHandle::BottomLeft => {
+                l = p.x.min(r - MIN);
+                b = p.y.max(t + MIN);
+            }
+            ResizeHandle::Left => l = p.x.min(r - MIN),
+        }
+        let lw = (self.size.width as f64 / self.scale) as f64;
+        let lh = (self.size.height as f64 / self.scale) as f64;
+        Rect::new(
+            l.clamp(0.0, lw - MIN),
+            t.clamp(0.0, lh - MIN),
+            (r - l).max(MIN).min(lw - l),
+            (b - t).max(MIN).min(lh - t),
+        )
+    }
+
+    /// 调整选区后刷新「重复上次区域」。
+    fn persist_region(&mut self) {
+        let Some(rect) = self.selection_logical else {
+            return;
+        };
+        self.settings.last_region = Some([
+            (rect.origin.x + self.display_origin.0).round().max(0.0) as u32,
+            (rect.origin.y + self.display_origin.1).round().max(0.0) as u32,
+            rect.size.width.round().max(1.0) as u32,
+            rect.size.height.round().max(1.0) as u32,
+        ]);
+        self.persist();
     }
 
     /// 标注态下的按下：先看是不是点了工具条，否则当作落笔。
@@ -1741,6 +1872,8 @@ impl App {
         self.frame = None;
         self.annotator.clear();
         self.selection_logical = None;
+        self.resize_handle = None;
+        self.resize_from = None;
         self.drawing = false;
         self.selection.cancel();
         self.scene.annotate = None;
@@ -3502,6 +3635,19 @@ impl ApplicationHandler<AppEvent> for App {
                 self.scene.cursor = (position.x as f32, position.y as f32);
                 if self.editing() {
                     let p = self.to_logical(position);
+                    if self.resize_handle.is_some()
+                        && let Some(start) = self.resize_from
+                        && let Some(handle) = self.resize_handle
+                    {
+                        self.selection_logical = Some(self.resize_rect(start, handle, p));
+                        self.scene.selection = self.to_skia(self.selection_logical.unwrap());
+                        self.sync_annotate_view();
+                        self.redraw();
+                        return;
+                    }
+                    if let Some(handle) = self.resize_hit(position) {
+                        self.set_resize_cursor(handle);
+                    }
                     if self.drawing
                         && let Some(sel) = self.selection_logical
                     {
@@ -3553,7 +3699,9 @@ impl ApplicationHandler<AppEvent> for App {
                         f64::from(self.scene.cursor.1),
                     );
                     if self.editing() {
-                        self.edit_press(event_loop, at);
+                        if !self.begin_resize(at) {
+                            self.edit_press(event_loop, at);
+                        }
                     } else if self.mode == CaptureMode::Multi {
                         // 多窗口是点选，不拖框：按下只留着，松手再算。
                     } else {
@@ -3565,6 +3713,15 @@ impl ApplicationHandler<AppEvent> for App {
                 ElementState::Released => {
                     if self.editing() {
                         self.style_drag = None;
+                        if self.resize_handle.take().is_some() {
+                            self.resize_from = None;
+                            if let Some(window) = self.window.as_ref() {
+                                window.set_cursor(CursorIcon::Default);
+                            }
+                            self.persist_region();
+                            self.redraw();
+                            return;
+                        }
                         if self.drawing {
                             self.drawing = false;
                             if self.annotator.release() {

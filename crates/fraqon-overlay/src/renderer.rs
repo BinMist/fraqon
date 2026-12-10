@@ -345,6 +345,31 @@ fn draw_selection_border(canvas: &Canvas, sel: Rect, theme: Theme) {
     paint.set_stroke_width(1.0);
     paint.set_color(skia_color(theme.accent));
     canvas.draw_rect(sel, &paint);
+
+    // 八个控制点：标注态也能拖它们改截图框大小。
+    let pts = [
+        (sel.left(), sel.top()),
+        (sel.center_x(), sel.top()),
+        (sel.right(), sel.top()),
+        (sel.right(), sel.center_y()),
+        (sel.right(), sel.bottom()),
+        (sel.center_x(), sel.bottom()),
+        (sel.left(), sel.bottom()),
+        (sel.left(), sel.center_y()),
+    ];
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_style(PaintStyle::Fill);
+    fill.set_color(skia_color(Color::rgb(255, 255, 255)));
+    let mut edge = Paint::default();
+    edge.set_anti_alias(true);
+    edge.set_style(PaintStyle::Stroke);
+    edge.set_stroke_width(1.2);
+    edge.set_color(skia_color(theme.accent));
+    for (x, y) in pts {
+        canvas.draw_circle((x, y), 4.2, &fill);
+        canvas.draw_circle((x, y), 4.2, &edge);
+    }
 }
 
 /// 吸附高亮：整窗描边 + 四角加粗刻线，和「自己拖出来的选区」区分开。
