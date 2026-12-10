@@ -72,7 +72,7 @@ pub(crate) struct RecordUi {
 }
 
 /// 面板要 app 层替它做的事。没动作就是 `None`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     None,
     /// 截图成品库：用系统默认应用打开第 n 个文件。
@@ -113,6 +113,8 @@ pub(crate) enum Action {
     DiscardRecord,
     /// 把第 n 条剪贴板历史写回系统剪贴板。
     CopyClip(usize),
+    /// 把网面上这张图的原始字节写回剪贴板（成品目录里的截图不一定在历史里）。
+    CopyImage(Vec<u8>, bool),
     /// 剪贴板历史点选：写回剪贴板并直接向原应用发一次 ⌘V。
     PasteClip(usize),
     DeleteClip(usize),
@@ -186,6 +188,18 @@ pub(crate) struct Panel {
     note_editing: Option<u64>,
     /// 绳上第一张被挤掉的那次下落动画的起点。
     shelf_drop: Option<std::time::Instant>,
+    /// 网面当前页，10 张一页。
+    shelf_page: usize,
+    /// 正在拖动网面时，按下位置的窗内 y。
+    shelf_drag: Option<f32>,
+    /// 拖动累计位移。
+    shelf_drag_dy: f32,
+    /// 松手后的回弹 / 翻页动画：(起始偏移, 开始时间)。
+    shelf_page_anim: Option<(f32, std::time::Instant)>,
+    /// 新截图落下 + 网震 + 丝线缠绕的起点。
+    shelf_capture: Option<std::time::Instant>,
+    /// 上一次滚轮翻页的时间，防止触控板惯性连翻三页。
+    shelf_wheel_at: Option<std::time::Instant>,
 
     /// 截图成品库每一项对应的文件路径。
     shot_paths: Vec<std::path::PathBuf>,
@@ -278,6 +292,7 @@ impl Panel {
         )?;
         panel.shelf_card = card;
         panel.shelf_anchor = anchor_x;
+        panel.shelf_page = 0;
         // 整窗透明，连图层阴影也不要：否则每张卡片的轮廓都会被系统补一圈灰影。
         crate::vibrancy::clear_shadow(&panel.window);
         set_nonactivating(&panel.window);
@@ -666,6 +681,12 @@ impl Panel {
             confirm_title: None,
             note_editing: None,
             shelf_drop: None,
+            shelf_page: 0,
+            shelf_drag: None,
+            shelf_drag_dy: 0.0,
+            shelf_page_anim: None,
+            shelf_capture: None,
+            shelf_wheel_at: None,
             shelf_meta: Vec::new(),
             opened: std::time::Instant::now(),
             shelf_in: false,
@@ -797,6 +818,121 @@ impl Panel {
         self.size.height as f32 / self.scale as f32
     }
 
+    /// 在网面空白处按下：开始拉网。压到卡片或叉号时不算拖拽。
+    fn shelf_begin_drag(&mut self) -> bool {
+        if !self.is_shelf() {
+            return false;
+        }
+        let (x, y) = self.logical(self.cursor);
+        let layout = self.shelf_layout();
+        if fraqon_overlay::shelfview::hit(&layout, x, y).is_some()
+            || fraqon_overlay::shelfview::hit_close(&layout, x, y).is_some()
+        {
+            return false;
+        }
+        if !(0.0..=self.lh()).contains(&y) {
+            return false;
+        }
+        self.shelf_drag = Some(y);
+        self.shelf_drag_dy = 0.0;
+        self.hover = None;
+        let _ = self.window.set_cursor(winit::window::CursorIcon::Grab);
+        true
+    }
+
+    fn shelf_drag_to(&mut self, y: f32) {
+        let Some(start) = self.shelf_drag else {
+            return;
+        };
+        self.shelf_drag_dy = (y - start).clamp(-120.0, 120.0);
+        self.hover = None;
+        self.window.request_redraw();
+    }
+
+    /// 松手：超过阈值翻一页，否则弹回原页。
+    fn shelf_end_drag(&mut self) {
+        if self.shelf_drag.is_none() {
+            return;
+        }
+        let dy = self.shelf_drag_dy;
+        self.shelf_drag = None;
+        self.shelf_drag_dy = 0.0;
+        let pages = self.shelf_page_count();
+        let mut start_shift = dy * 0.55;
+        if dy < -55.0 && self.shelf_page + 1 < pages {
+            self.shelf_page += 1;
+            self.selected = None;
+            self.hover = None;
+            start_shift = self.lh() * 0.62;
+        } else if dy > 55.0 && self.shelf_page > 0 {
+            self.shelf_page -= 1;
+            self.selected = None;
+            self.hover = None;
+            start_shift = -self.lh() * 0.62;
+        }
+        self.shelf_page_anim = Some((start_shift, std::time::Instant::now()));
+        self.window.request_redraw();
+    }
+
+    fn shelf_flip(&mut self, delta: i32) {
+        let pages = self.shelf_page_count();
+        let target = if delta > 0 {
+            (self.shelf_page + 1).min(pages.saturating_sub(1))
+        } else {
+            self.shelf_page.saturating_sub(1)
+        };
+        if target == self.shelf_page {
+            return;
+        }
+        let shift = if delta > 0 {
+            self.lh() * 0.62
+        } else {
+            -self.lh() * 0.62
+        };
+        self.shelf_page = target;
+        self.selected = None;
+        self.hover = None;
+        self.shelf_page_anim = Some((shift, std::time::Instant::now()));
+        self.window.request_redraw();
+    }
+
+    fn shelf_page_count(&self) -> usize {
+        self.shelf_cards.len().div_ceil(10).max(1)
+    }
+
+    fn shelf_page_start(&self) -> usize {
+        self.shelf_page
+            .min(self.shelf_page_count().saturating_sub(1))
+            * 10
+    }
+
+    fn shelf_visible(&self) -> &[ShelfCard] {
+        let start = self.shelf_page_start();
+        let end = (start + 10).min(self.shelf_cards.len());
+        &self.shelf_cards[start..end]
+    }
+
+    /// 当前帧的网面偏移：拖动时跟手，松手后回弹或翻页。
+    fn shelf_page_shift(&mut self) -> f32 {
+        if let Some((start, at)) = self.shelf_page_anim {
+            let t = (at.elapsed().as_secs_f32() / 0.28).min(1.0);
+            // 轻微过冲再回到 0，像丝网把纸片兜住。
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let shift = start * (1.0 - ease) + (t * std::f32::consts::PI).sin() * 2.4;
+            if t >= 1.0 {
+                self.shelf_page_anim = None;
+                self.window.request_redraw();
+                return 0.0;
+            }
+            self.window.request_redraw();
+            return shift;
+        }
+        if self.shelf_drag.is_some() {
+            return (self.shelf_drag_dy * 0.55).clamp(-90.0, 90.0);
+        }
+        0.0
+    }
+
     pub(crate) fn render(&mut self, theme: Theme) {
         // 窗口摆好之后图层才知道自己多大：每帧先对齐一次，否则无边框面板
         // 会一直显示零尺寸图层（窗口白底、内容空白）。
@@ -913,8 +1049,21 @@ impl Panel {
                 let drop = self
                     .shelf_drop
                     .map(|at| (at.elapsed().as_secs_f32() / 0.9).min(1.0));
-                let items: Vec<fraqon_overlay::shelfview::Item> = self
-                    .shelf_cards
+                let pages = self.shelf_page_count();
+                let page = self.shelf_page.min(pages.saturating_sub(1));
+                let page_shift = self.shelf_page_shift();
+                let capture = self.shelf_capture.map(|at| {
+                    let t = (at.elapsed().as_secs_f32() / 0.75).min(1.0);
+                    if t >= 1.0 {
+                        self.shelf_capture = None;
+                    } else {
+                        self.window.request_redraw();
+                    }
+                    t
+                });
+                let start = page.min(pages.saturating_sub(1)) * 10;
+                let end = (start + 10).min(self.shelf_cards.len());
+                let items: Vec<fraqon_overlay::shelfview::Item> = self.shelf_cards[start..end]
                     .iter()
                     .map(|card| match card {
                         ShelfCard::Photo { image, label, .. } => fraqon_overlay::shelfview::Item {
@@ -961,6 +1110,10 @@ impl Panel {
                     wind: Some(self.opened.elapsed().as_secs_f32()),
                     card: self.shelf_card,
                     drop,
+                    page,
+                    pages,
+                    page_shift,
+                    capture,
                 };
                 let buffer = self.presenter.buffer_mut();
                 // SAFETY: u32 缓冲区就是 BGRA 像素本尊，只在本帧内借出去画。
@@ -1079,6 +1232,11 @@ impl Panel {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = *position;
+                if self.is_shelf() && self.shelf_drag.is_some() {
+                    let (_, y) = self.logical(*position);
+                    self.shelf_drag_to(y);
+                    return Action::None;
+                }
                 // 晾衣绳是「顶部悬停条」：光标往下走出面板就收起来。
                 if self.is_shelf() {
                     let (_, y) = self.logical(*position);
@@ -1097,6 +1255,21 @@ impl Panel {
                     MouseScrollDelta::LineDelta(_, y) => -*y * 42.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y as f32,
                 };
+                if self.is_shelf() {
+                    // 触控板动量会连发几十个 wheel 事件，250ms 内只认一次。
+                    let now = std::time::Instant::now();
+                    if self
+                        .shelf_wheel_at
+                        .is_some_and(|at| now.duration_since(at).as_millis() < 250)
+                    {
+                        return Action::None;
+                    }
+                    self.shelf_wheel_at = Some(now);
+                    if dy.abs() > 3.0 {
+                        self.shelf_flip(if dy < 0.0 { 1 } else { -1 });
+                    }
+                    return Action::None;
+                }
                 self.scroll = (self.scroll + dy).max(0.0);
             }
             WindowEvent::MouseInput {
@@ -1104,10 +1277,21 @@ impl Panel {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.is_shelf() && self.shelf_begin_drag() {
+                    return Action::None;
+                }
                 let action = self.click();
                 if action != Action::None {
                     return action;
                 }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } if self.is_shelf() => {
+                self.shelf_end_drag();
+                return Action::None;
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
@@ -1245,14 +1429,16 @@ impl Panel {
         if !self.is_shelf() {
             return;
         }
-        let old = std::mem::take(&mut self.shelf_cards);
-        let mut next: Vec<ShelfCard> = Vec::with_capacity(cards.len() + 1);
-        if let Some(first) = old.into_iter().next() {
-            next.push(first);
-            self.shelf_drop = Some(std::time::Instant::now());
+        // 网面用整页重排；新内容永远落在第一页，用户停在旧页时不强行跳回。
+        self.shelf_cards = cards;
+        self.shelf_drop = None;
+        if self.shelf_page == 0 {
+            self.shelf_capture = Some(std::time::Instant::now());
         }
-        next.extend(cards);
-        self.shelf_cards = next;
+        self.shelf_page = self
+            .shelf_page
+            .min(self.shelf_page_count().saturating_sub(1));
+        self.shelf_page_anim = None;
         self.shelf_meta = self
             .shelf_cards
             .iter()
@@ -1266,6 +1452,9 @@ impl Panel {
             .collect();
         self.hover = None;
         self.selected = None;
+        self.shelf_page = self
+            .shelf_page
+            .min(self.shelf_page_count().saturating_sub(1));
         self.window.request_redraw();
     }
 
@@ -1305,6 +1494,12 @@ impl Panel {
             return was_armed;
         }
         self.shelf_armed = true;
+        // 拉网或翻页动画期间不认悬停，避免卡片从指针下面划过时闪叉号。
+        if self.shelf_drag.is_some() || self.shelf_page_anim.is_some() {
+            self.hover = None;
+            self.window.request_redraw();
+            return false;
+        }
         let layout = self.shelf_layout();
         // 光标在菜单栏那一条（窗内 y<0）时不算悬停任何一张。
         let hover = if y >= 0.0 {
@@ -1342,7 +1537,7 @@ impl Panel {
     /// 图片卡大、便签卡小的绳上布局；命中和绘制必须用同一份。
     fn shelf_layout(&self) -> fraqon_overlay::shelfview::Layout {
         let photos: Vec<bool> = self
-            .shelf_cards
+            .shelf_visible()
             .iter()
             .map(|card| matches!(card, ShelfCard::Photo { .. }))
             .collect();
@@ -1504,7 +1699,12 @@ impl Panel {
             }
             Kind::Shelf => {
                 let layout = self.shelf_layout();
-                if let Some(index) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
+                let base = self
+                    .shelf_page
+                    .min(self.shelf_page_count().saturating_sub(1))
+                    * 10;
+                if let Some(local) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
+                    let index = base + local;
                     // 手写便签的叉号是真删除：绳上和 notes.json 里一起抹掉。
                     return match self.shelf_cards.get(index) {
                         Some(ShelfCard::Manual { id, .. }) => Action::DeleteNote(*id),
@@ -1512,10 +1712,11 @@ impl Panel {
                         _ => Action::ShelfRemove(index),
                     };
                 }
-                let Some(index) = fraqon_overlay::shelfview::hit(&layout, x, y) else {
+                let Some(local) = fraqon_overlay::shelfview::hit(&layout, x, y) else {
                     self.selected = None;
                     return Action::None;
                 };
+                let index = base + local;
                 self.selected = Some(index);
                 if self.modifiers.alt_key() {
                     // 便签没有文件可拖，按住 ⌥ 就当普通点击。
@@ -1526,9 +1727,10 @@ impl Panel {
                 }
                 // 点一下就是「拿这张去用」：写回剪贴板并收起晾衣绳。
                 match self.shelf_cards.get(index) {
-                    Some(ShelfCard::Photo { index, .. }) | Some(ShelfCard::Note { index, .. }) => {
-                        Action::CopyClip(*index)
+                    Some(ShelfCard::Photo { bytes, png, .. }) => {
+                        Action::CopyImage(bytes.clone(), *png)
                     }
+                    Some(ShelfCard::Note { index, .. }) => Action::CopyClip(*index),
                     Some(ShelfCard::Manual { id, .. }) => Action::CopyNote(*id),
                     Some(ShelfCard::Add) => Action::NewNote,
                     None => Action::None,
@@ -1720,8 +1922,11 @@ impl Panel {
             self.quick_look(index);
             return Action::None;
         }
+        let shelf_index = self
+            .selected
+            .or_else(|| self.hover.map(|local| self.shelf_page_start() + local));
         if let (Key::Named(winit::keyboard::NamedKey::Space), Kind::Shelf, Some(index)) =
-            (key, &self.kind, self.selected.or(self.hover))
+            (key, &self.kind, shelf_index)
         {
             if matches!(self.shelf_cards.get(index), Some(ShelfCard::Photo { .. })) {
                 self.shelf_quick_look(index);

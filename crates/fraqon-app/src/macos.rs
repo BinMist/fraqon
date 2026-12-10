@@ -2543,13 +2543,13 @@ impl App {
 
     /// 按当前历史 / 手写便签拼出绳上的全部卡片（按容量截断，绳尾永远是「＋」）。
     fn build_shelf_cards(&self) -> Vec<crate::panels::ShelfCard> {
-        let shown = usize::from(self.settings.shelf_keep.max(1));
+        // 网面按 10 张一页翻：这里先多备几页，翻页时不用重新解码。
+        let shown = 30usize;
         // 绳上最多挂几张：按「每张至少 150px 宽 + 44px 间距」算，宁可少挂几张，
         // 也别把一整排压成细条——那样图会小到看不清。
         let width = crate::panels::screen_width();
-        let capacity = (((width - 52.0) + 44.0) / (150.0_f64 + 44.0))
-            .floor()
-            .max(2.0) as usize;
+        let _width = width;
+        let capacity = 30usize;
         // 手写便签最靠前（用户自己钉的优先级最高），然后照片，再是最近复制的文字，最后是「＋」。
         let mut cards: Vec<crate::panels::ShelfCard> = Vec::new();
         let manual = 2.min(capacity.saturating_sub(2));
@@ -2560,27 +2560,48 @@ impl App {
                 label: format!("{} · 便签", crate::history::when(note.at)),
             });
         }
-        for (index, entry) in self.history.entries.iter().enumerate() {
-            // 给「＋」和文字卡留位置，照片最多占满剩下的名额。
+        // 最近截图优先取成品目录里的文件：剪贴板历史只留在本次开机后，
+        // 直接读文件才能把 3 页 / 30 条挂满，也不会随复制清空而消失。
+        let mut shots: Vec<std::path::PathBuf> = std::fs::read_dir(fraqon_config::default_dir())
+            .map(|dir| {
+                dir.flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        path.extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        shots.sort_by_key(|path| {
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .map(std::cmp::Reverse)
+        });
+        for path in shots {
             if cards.len() >= shown.min(capacity.saturating_sub(2)) {
                 break;
             }
-            if entry.kind != crate::history::Kind::Image {
-                continue;
-            }
-            // 卡片按 2× 像素画，128px 的列表缩略图会糊；这里按需重解一张高清的。
-            let Some(thumb) =
-                crate::history::preview_image(&entry.bytes, 1024.0).or_else(|| entry.thumb.clone())
-            else {
+            let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
-            let label = format!("{} · {}", crate::history::when(entry.at), entry.preview());
+            let Some(thumb) = crate::history::preview_image(&bytes, 1024.0) else {
+                continue;
+            };
+            let when = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .map(chrono::DateTime::<chrono::Local>::from)
+                .map(|at| at.format("%m-%d %H:%M").to_string())
+                .unwrap_or_else(|| "截图".to_owned());
             cards.push(crate::panels::ShelfCard::Photo {
                 image: thumb,
-                label,
-                index,
-                bytes: entry.bytes.clone(),
-                png: entry.png,
+                label: format!("{when} · 截图"),
+                index: 0,
+                bytes,
+                png: true,
             });
         }
         // 文字卡最多挂 3 张，别把照片挤没了。
@@ -2642,8 +2663,8 @@ impl App {
             |rect| ((rect.position.x + f64::from(rect.size.width) / 2.0) / scale) as f32,
         );
         // 只占图标下面一列，却一直垂到屏幕底部：卡片挂在绳上，不铺满整屏。
-        // 图卡比卡宽再大一档，窗口留出左右两列和边距，别让 max_side 把缩略图压小。
-        let width = f64::from(card) * 2.3 + 80.0;
+        // 四圈十挂点的网面需要横向展开；卡片尺寸已按圈缩放，不再靠窗口挤压。
+        let width = 700.0;
         let height = (crate::panels::screen_height() - crate::panels::top_inset() - 6.0).max(320.0);
         tracing::info!("晾衣绳：{} 张卡，锚点 {anchor:.0}", cards.len());
         let Some(panel) =
@@ -2908,6 +2929,13 @@ impl App {
                     Ok(()) => tracing::info!("贴图 #{} 已复制", index + 1),
                     Err(err) => tracing::warn!("贴图复制失败：{err}"),
                 }
+            }
+            crate::panels::Action::CopyImage(bytes, png) => {
+                match crate::output::write_image(&bytes, png) {
+                    Ok(()) => tracing::info!("网面截图已写回剪贴板"),
+                    Err(err) => tracing::warn!("写回网面截图失败：{err}"),
+                }
+                self.close_panel();
             }
             crate::panels::Action::CopyClip(index) => {
                 match self.history.copy_back(index) {

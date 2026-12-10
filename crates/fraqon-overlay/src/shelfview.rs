@@ -52,6 +52,14 @@ pub struct Scene<'a> {
     pub drop: Option<f32>,
     /// 卡片宽度（逻辑点），跟着偏好里的「小 / 中 / 大」走。
     pub card: f32,
+    /// 当前页（0 为最近一页）。
+    pub page: usize,
+    /// 总页数。
+    pub pages: usize,
+    /// 拖动 / 翻页时的纵向偏移（逻辑点）。
+    pub page_shift: f32,
+    /// 新截图捕获进度 0..1；`None` 表示静止。
+    pub capture: Option<f32>,
 }
 
 /// 一张卡片落成的几何：中心、尺寸、倾角（度）和相框矩形。
@@ -61,6 +69,8 @@ pub struct Card {
     pub center: (f32, f32),
     pub angle: f32,
     pub index: usize,
+    /// -1 挂在网左侧，+1 挂在网右侧；决定旋转支点和外侧关闭按钮的方向。
+    pub side: f32,
 }
 
 #[allow(missing_debug_implementations)]
@@ -86,71 +96,73 @@ fn tilt(index: usize) -> f32 {
 /// 一张竖着挂的晾衣绳：卡片一张接一张夹在绳上，从导航栏往下垂。
 /// `photos[i]` 为真时这张是图片，用大卡；便签和「＋」用小卡。
 pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
-    let count = photos.len();
+    let count = photos.len().min(10);
     let rope_len = (lh - BOTTOM_GAP).max(1.0);
     if count == 0 {
         return Layout {
             cards: Vec::new(),
-            empty: (lw / 2.0, TOP_GAP + 42.0),
+            empty: (rope_x(lw), TOP_GAP + 42.0),
             rope_len,
         };
     }
-    let avail = (lh - TOP_GAP - BOTTOM_GAP).max(1.0);
-    // 绳两侧各有一列，单张卡最多占半幅再留 12pt 边距。
-    let max_side = ((lw - 24.0) / 2.0).max(60.0);
-    // 图片卡要看清内容，便签只需要放下几行字：两者用不同宽度。
-    let raw: Vec<(f32, f32)> = photos
-        .iter()
-        .map(|&photo| {
-            let cw = (card_w * if photo { 1.15 } else { 0.55 }).clamp(82.0, max_side);
-            (cw, cw * (CARD_H / CARD_W))
-        })
-        .collect();
-    let mut scale = 1.0f32;
-    if count > 1 {
-        let total_h: f32 = raw.iter().map(|(_, h)| *h).sum();
-        let room = (avail - 10.0 * (count as f32 - 1.0)).max(1.0);
-        if total_h > room {
-            scale = (room / total_h).clamp(0.45, 1.0);
-        }
-    }
-    let cards_h: Vec<f32> = raw.iter().map(|(_, h)| h * scale).collect();
-    let total_h: f32 = cards_h.iter().sum();
-    // 一叠便签之间只留一道缝；剩余空间不够时压到 8pt，仍放不下就靠上面的整体缩放。
-    let gap = if count > 1 {
-        ((avail - total_h) / (count as f32 - 1.0)).clamp(8.0, 18.0)
-    } else {
-        0.0
-    };
-    let mut top = TOP_GAP;
     let cx = rope_x(lw);
+    let max_side = ((lw - 36.0) / 2.0).max(70.0);
+    // 四圈从内到外：1 + 2 + 3 + 4 = 10 个挂点，越往外代表越旧。
+    const SLOTS: [(usize, f32); 10] = [
+        (0, 0.0),
+        (1, -15.0),
+        (1, 15.0),
+        (2, -20.0),
+        (2, 0.0),
+        (2, 20.0),
+        (3, -22.0),
+        (3, -7.5),
+        (3, 7.5),
+        (3, 22.0),
+    ];
+    const PHOTO_SCALE: [f32; 4] = [1.10, 0.88, 0.73, 0.60];
+    const NOTE_SCALE: [f32; 4] = [0.55, 0.50, 0.45, 0.40];
     let mut cards = Vec::with_capacity(count);
-    for index in 0..count {
-        let cw = raw[index].0 * scale;
-        let ch = cards_h[index];
-        let cy = top + ch / 2.0;
-        // 偶数挂左边、奇数挂右边：绳一直露在中间，不会被整叠照片盖住。
-        let x = if index % 2 == 0 {
-            cx - cw / 2.0
+    for (index, &photo) in photos.iter().take(count).enumerate() {
+        let (ring, degrees) = SLOTS[index];
+        let radius = ring_radius(ring, lh);
+        let angle = degrees.to_radians();
+        let scale = if photo {
+            PHOTO_SCALE[ring]
         } else {
-            cx + cw / 2.0
+            NOTE_SCALE[ring]
         };
+        let cw = (card_w * scale).clamp(72.0, max_side);
+        let ch = cw * (CARD_H / CARD_W);
+        let side = if degrees < 0.0 { -1.0 } else { 1.0 };
+        let center = (cx + angle.sin() * radius, angle.cos() * radius);
+        // 卡片只轻微倾斜，不跟着主丝大角度旋转，保证截图里的字还能读。
+        let tilt = degrees * 0.16 + if index % 2 == 0 { -1.2 } else { 1.2 };
+        let rect = Rect::from_xywh(center.0 - cw / 2.0, center.1 - ch / 2.0, cw, ch);
         cards.push(Card {
-            rect: Rect::from_xywh(x - cw / 2.0, cy - ch / 2.0, cw, ch),
-            center: (x, cy),
-            angle: tilt(index),
+            rect,
+            center,
+            angle: tilt,
             index,
+            side,
         });
-        top += ch + gap;
     }
     Layout {
         cards,
-        empty: (lw / 2.0, TOP_GAP + 42.0),
+        empty: (cx, TOP_GAP + 42.0),
         rope_len,
     }
 }
 
-/// 统一大小的布局，保留给探针和测试用。
+/// 蛛网四圈的半径。窗口高度变化时等比缩放，保持圈与圈之间的节奏。
+pub fn ring_radius(ring: usize, lh: f32) -> f32 {
+    const BASE: [f32; 4] = [205.0, 385.0, 555.0, 700.0];
+    (BASE[ring.min(3)] * (lh / 942.0).clamp(0.55, 1.25)).max(70.0)
+}
+
+/// 七根主丝的张角（度），从最左到最右。
+pub const WEB_SPOKES: [f32; 7] = [-22.0, -15.0, -7.5, 0.0, 7.5, 15.0, 22.0];
+
 pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
     layout_photos(lw, lh, &vec![false; count], card_w)
 }
@@ -160,7 +172,7 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
         let angle = -card.angle.to_radians();
         let (w, h) = (card.rect.width(), card.rect.height());
-        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+        let side = card.side;
         let pivot = (-side * w / 2.0, -h / 2.0);
         let (dx, dy) = (x - card.center.0 - pivot.0, y - card.center.1 - pivot.1);
         let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
@@ -178,7 +190,7 @@ pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
         let angle = -card.angle.to_radians();
         let (w, h) = (card.rect.width(), card.rect.height());
-        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+        let side = card.side;
         let pivot = (-side * w / 2.0, -h / 2.0);
         let (dx, dy) = (x - card.center.0 - pivot.0, y - card.center.1 - pivot.1);
         let lx = dx * angle.cos() - dy * angle.sin() + pivot.0;
@@ -363,6 +375,32 @@ fn draw_clip(canvas: &Canvas, pivot_x: f32, card_top: f32, dark: bool, rope: Col
     );
 }
 
+/// 蛛丝缠角：上方两根丝向网心收拢，下方两根丝轻轻拉住纸角。
+/// 只画在卡片外侧，不跨过截图内容。
+fn draw_wraps(canvas: &Canvas, cw: f32, ch: f32, pivot_x: f32, thread: Color, reveal: f32) {
+    if reveal <= 0.0 {
+        return;
+    }
+    let mut silk = Paint::default();
+    silk.set_anti_alias(true);
+    silk.set_color(Color::from_argb(150, thread.r(), thread.g(), thread.b()));
+    silk.set_stroke_width(0.9);
+    let anchor = (pivot_x * 0.4, -ch / 2.0 - 17.0);
+    for (x, y) in [(-cw / 2.0, -ch / 2.0), (cw / 2.0, -ch / 2.0)] {
+        canvas.draw_line((x, y), anchor, &silk);
+    }
+    for (x, y, dx, dy) in [
+        (-cw / 2.0, ch / 2.0, -6.0, 9.0),
+        (cw / 2.0, ch / 2.0, 6.0, 9.0),
+    ] {
+        canvas.draw_line((x, y), (x + dx, y + dy), &silk);
+    }
+    let mut dew = Paint::default();
+    dew.set_anti_alias(true);
+    dew.set_color(Color::from_argb(180, 235, 242, 248));
+    canvas.draw_circle(anchor, 1.2, &dew);
+}
+
 pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene: &Scene) {
     let Some(mut surface) = skia_safe::surfaces::wrap_pixels(
         &ImageInfo::new(
@@ -445,44 +483,97 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         }
     };
 
-    // 手账里的蓝棉线：深靛蓝做主色，再压一层斜向浅色纤维，远看是线、近看有绞纹。
-    let thread_color = if dark {
-        Color::from_argb(240, 126, 156, 216)
+    // 写实蛛丝：主线银白偏冷，深色主题下略提亮；所有线只用透明度，不加投影。
+    let silk = if dark {
+        Color::from_argb(150, 228, 236, 242)
     } else {
-        Color::from_argb(245, 48, 74, 132)
+        Color::from_argb(135, 92, 96, 104)
     };
+    let hub = (rope_x(lw), 1.5);
+    let web_len = (lh - 18.0).max(200.0);
     let mut line = Paint::default();
     line.set_anti_alias(true);
-    line.set_color(thread_color);
-    line.set_stroke_width(2.9);
-    draw(canvas, &line);
+    line.set_color(silk);
+    line.set_stroke_width(0.9);
 
-    // 绞纹：沿绳每隔一段画一针短线，像手工缝上去的棉线。
-    let mut fiber = Paint::default();
-    fiber.set_anti_alias(true);
-    fiber.set_color(if dark {
-        Color::from_argb(75, 220, 232, 255)
-    } else {
-        Color::from_argb(70, 150, 178, 226)
-    });
-    fiber.set_stroke_width(1.1);
-    for (i, pair) in rope.iter().enumerate().step_by(2) {
-        let (x, y) = *pair;
-        let tilt = if i % 4 == 0 { 1.9 } else { -1.9 };
-        canvas.draw_line((x - tilt, y + 2.0), (x + tilt, y - 2.0), &fiber);
+    // 七根主丝：从托盘图标下方放射出去，带一点风造成的横向偏移。
+    for degrees in WEB_SPOKES {
+        let angle = degrees.to_radians();
+        let mut prev = hub;
+        for step in 1..=14 {
+            let t = step as f32 / 14.0;
+            let y = web_len * t;
+            let x = hub.0 + angle.sin() * web_len * t + sway_at(y) * t.powf(1.2);
+            let point = (x, y);
+            canvas.draw_line(prev, point, &line);
+            prev = point;
+        }
     }
 
-    // 绳头：导航栏下沿一个手缝的线结。
+    // 四圈环丝：每圈是一段微微内凹的弧，节点挂露珠。
+    let mut dew = Paint::default();
+    dew.set_anti_alias(true);
+    dew.set_color(Color::from_argb(180, 235, 242, 248));
+    for ring in 0..4 {
+        let mut radius = ring_radius(ring, lh);
+        if let Some(t) = scene.capture.filter(|_| scene.page == 0) {
+            // 新图落下时整张网从中心弹一下，越外圈越晚、越轻。
+            radius +=
+                (t * 18.0 - ring as f32 * 2.2).sin() * 5.5 * (1.0 - t) * (ring as f32 * 0.25 + 1.0);
+        }
+        let mut points = Vec::with_capacity(25);
+        for step in 0..=24 {
+            let degrees = -22.0 + 44.0 * step as f32 / 24.0;
+            let angle = degrees.to_radians();
+            let y = radius * angle.cos();
+            // 环丝不是正圆：中间略向下坠，像真实蛛网受重力。
+            let sag = 6.0 * (1.0 - (degrees.abs() / 22.0)).max(0.0);
+            let x = hub.0 + angle.sin() * radius + sway_at(y);
+            points.push((x, y + sag));
+        }
+        for pair in points.windows(2) {
+            canvas.draw_line(pair[0], pair[1], &line);
+        }
+        // 主丝与环丝的交点各挂一颗小露珠。
+        for degrees in WEB_SPOKES {
+            let angle = degrees.to_radians();
+            let y = radius * angle.cos();
+            let sag = 6.0 * (1.0 - (degrees.abs() / 22.0)).max(0.0);
+            let x = hub.0 + angle.sin() * radius + sway_at(y);
+            canvas.draw_circle((x, y + sag), 1.25, &dew);
+        }
+    }
+
+    // 几根断丝：只做少量不对称，避免整张网像 CAD 画的。
+    let mut broken = Paint::default();
+    broken.set_anti_alias(true);
+    broken.set_color(Color::from_argb(70, silk.r(), silk.g(), silk.b()));
+    broken.set_stroke_width(0.7);
+    for (ring, a0, a1) in [
+        (1usize, 4.0f32, 10.0f32),
+        (2, -18.0, -12.0),
+        (3, 12.0, 19.0),
+    ] {
+        let r = ring_radius(ring, lh) * 0.98;
+        let p0 = (hub.0 + a0.to_radians().sin() * r, a0.to_radians().cos() * r);
+        let p1 = (
+            hub.0 + a1.to_radians().sin() * (r + 24.0),
+            a1.to_radians().cos() * (r + 24.0),
+        );
+        canvas.draw_line(p0, p1, &broken);
+    }
+
+    // 绳头：托盘图标下沿的一枚丝结。
     let mut knot = Paint::default();
     knot.set_anti_alias(true);
-    knot.set_color(thread_color);
-    canvas.draw_circle((rope_x(lw), 3.4), 3.4, &knot);
+    knot.set_color(silk);
+    canvas.draw_circle((hub.0, 3.0), 3.2, &knot);
     let mut knot_light = Paint::default();
     knot_light.set_anti_alias(true);
     knot_light.set_color(Color::from_argb(110, 255, 255, 255));
     knot_light.set_stroke_width(1.0);
     canvas.draw_arc(
-        Rect::from_xywh(rope_x(lw) - 3.4, -0.0, 6.8, 6.8),
+        Rect::from_xywh(hub.0 - 3.2, -0.2, 6.4, 6.4),
         200.0,
         140.0,
         false,
@@ -519,13 +610,26 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         }
         // 卡片夹在绳的一侧：绕靠绳那个上角摆动，绳头才不会被甩脱。
         let rope_dx = sway_at(card.rect.top());
-        let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+        let side = card.side;
         let pivot_x = -side * cw / 2.0;
         let pivot_y = -ch / 2.0;
         if let Some(t) = drop {
             canvas.translate((0.0, t * t * 260.0));
         }
-        canvas.translate((card.center.0 + rope_dx + dx, card.center.1));
+        let birth = if scene.page == 0 && card.index == 0 {
+            scene.capture
+        } else {
+            None
+        };
+        if let Some(t) = birth {
+            // 新图从图标下沿落到自己的挂点，带一点回弹。
+            let fall = (1.0 - t).powi(2) * 150.0;
+            canvas.translate((0.0, -fall));
+        }
+        canvas.translate((
+            card.center.0 + rope_dx + dx,
+            card.center.1 + scene.page_shift,
+        ));
         // 绕夹子摆动：夹子钉在绳上，照片像钟摆一样在下面左右摇。
         canvas.rotate(
             card.angle + dangle + drop.map_or(0.0, |t| t * 24.0),
@@ -616,7 +720,14 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             canvas.draw_line((stamp_x - 2.0, stamp_y), (stamp_x + 2.0, stamp_y), &cap_ink);
             canvas.draw_line((stamp_x, stamp_y - 2.0), (stamp_x, stamp_y + 2.0), &cap_ink);
 
-            draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
+            draw_wraps(
+                canvas,
+                cw,
+                ch,
+                pivot_x,
+                silk,
+                birth.map_or(1.0, |t| ((t - 0.25) / 0.35).clamp(0.0, 1.0)),
+            );
         } else if item.add {
             // 「＋」卡：一张半透明撕纸，中间手写一个大加号，点它新建便签。
             let paper = torn_paper(cw, ch, card.index as f32 + 7.0);
@@ -656,7 +767,14 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 -side * 12.0,
                 Color::from_argb(150, 255, 226, 140),
             );
-            draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
+            draw_wraps(
+                canvas,
+                cw,
+                ch,
+                pivot_x,
+                silk,
+                birth.map_or(1.0, |t| ((t - 0.25) / 0.35).clamp(0.0, 1.0)),
+            );
         } else {
             // 便签：撕边纸、横线、页边红线，再压一段和纸胶带，像从手账本上撕下来的一页。
             let paper = torn_paper(cw, ch, card.index as f32);
@@ -724,7 +842,14 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             );
 
             // 夹子同款，压住纸边和绳线。
-            draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
+            draw_wraps(
+                canvas,
+                cw,
+                ch,
+                pivot_x,
+                silk,
+                birth.map_or(1.0, |t| ((t - 0.25) / 0.35).clamp(0.0, 1.0)),
+            );
 
             // 笔记卡：首行做标题，后面的内容才是正文；网址卡把域名当标题，
             // 路径 / 查询串放在下面。这样一叠卡里不用逐行读也能分清主题。
@@ -867,6 +992,34 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         canvas.restore();
     }
 
+    // 页码：网底三颗露珠，当前页更亮；上方左侧标出这一页的时间层。
+    if scene.pages > 1 {
+        let accent = skia_color(scene.theme.accent);
+        let y = lh - 24.0;
+        for index in 0..scene.pages {
+            let offset = (index as f32 - (scene.pages as f32 - 1.0) / 2.0) * 13.0;
+            let mut dot = Paint::default();
+            dot.set_anti_alias(true);
+            if index == scene.page {
+                dot.set_color(Color::from_argb(230, accent.r(), accent.g(), accent.b()));
+                canvas.draw_circle((rope_x(lw) + offset, y), 3.6, &dot);
+            } else {
+                dot.set_color(Color::from_argb(110, 210, 218, 230));
+                canvas.draw_circle((rope_x(lw) + offset, y), 2.2, &dot);
+            }
+        }
+        // 左侧一条很淡的时间刻度：四圈分别对应今天 / 昨天 / 本周 / 更早。
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_color(Color::from_argb(76, 205, 214, 228));
+        let font = hand_font(10.0);
+        let labels = ["今天", "昨天", "本周", "更早"];
+        for (ring, label) in labels.iter().enumerate() {
+            let y = hub.1 + ring_radius(ring, lh) * 0.76;
+            text_at(canvas, label, &font, 12.0, y, &paint);
+        }
+    }
+
     // 提示只占左上一小块，不铺满整条。
     if !scene.hint.is_empty() {
         let font = ui_font(11.0, false);
@@ -963,7 +1116,7 @@ mod tests {
     fn close_button_hits_outside_each_card() {
         let layout = layout(980.0, 300.0, 4, CARD_W);
         for card in &layout.cards {
-            let side = if card.index % 2 == 0 { -1.0 } else { 1.0 };
+            let side = card.side;
             let (w, h) = (card.rect.width(), card.rect.height());
             let pivot = (-side * w / 2.0, -h / 2.0);
             let local = (side * (w / 2.0 + CLOSE_GAP), -h / 2.0 + CLOSE_R + 2.0);
