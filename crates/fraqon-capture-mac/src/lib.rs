@@ -479,6 +479,8 @@ mod tests {
             displays: Vec::new(),
             own: Mutex::new((None, Vec::new(), 0)),
             shows_cursor: false,
+            exclude_window: Mutex::new(None),
+            exclude_extra: Mutex::new(Vec::new()),
             cache: Mutex::new(HashMap::new()),
         };
         assert_eq!(capture.display_count(), 0);

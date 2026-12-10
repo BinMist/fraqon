@@ -16,16 +16,19 @@ fn main() {
             origin: Point::new(40.0, 70.0),
             text: "12pt 小字".into(),
             size: 12.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         },
         Shape::Text {
             origin: Point::new(40.0, 140.0),
             text: "Fraqon 默认 14pt".into(),
             size: 14.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         },
         Shape::Text {
             origin: Point::new(40.0, 240.0),
             text: "28pt 大字".into(),
             size: 28.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         },
     ];
     let view = AnnotateView {
@@ -39,12 +42,18 @@ fn main() {
             size: 18.0,
             edit: None,
             limit: 600.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         }),
         tool: Tool::Text,
         can_undo: true,
         can_redo: false,
         selected: None,
         tool_keys: fraqon_config::DEFAULT_TOOL_KEYS.to_owned(),
+        stroke: 14.0,
+        color: fraqon_core::annotate::DEFAULT_INK,
+        fill: false,
+        round: false,
+        style_open: false,
     };
     draw_annotations(
         canvas,

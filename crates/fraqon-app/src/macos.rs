@@ -414,6 +414,8 @@ struct App {
     modifiers: ModifiersState,
     /// 是否正在拖一条标注（鼠标按下且没松）。
     drawing: bool,
+    /// 标注工具的颜色 / 粗细二级菜单是否展开。
+    style_open: bool,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
     /// 贴图缩放节流：最近一次真正改尺寸的时刻，以及是否已经排了一个延迟刷新。
@@ -533,6 +535,7 @@ impl App {
             annotator: Annotator::new(),
             modifiers: ModifiersState::empty(),
             drawing: false,
+            style_open: false,
             pins: Vec::new(),
             pin_zoom_at: None,
             pin_zoom_scheduled: false,
@@ -649,8 +652,7 @@ impl App {
         });
         let _ = register_all_hotkeys(&system, &self.settings.hotkeys);
         self.rescan_plugins();
-        self.plugin_hotkey_map =
-            register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
+        self.plugin_hotkey_map = register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
 
         // 3. 预热抓帧后端：枚举显示器 + 建一次 filter/config 是 100 ms 级的固定成本，
         //    放在启动时摊掉，别让第一次按 F1 的人等它。
@@ -1256,6 +1258,16 @@ impl App {
         self.snap_rect = None;
         self.annotator
             .set_tool(tool_for(self.settings.default_tool));
+        // 带样式的工具一进标注态就把二级菜单摆出来，省得再点一次当前工具。
+        self.style_open = matches!(
+            self.annotator.tool(),
+            fraqon_core::annotate::Tool::Rect
+                | fraqon_core::annotate::Tool::Ellipse
+                | fraqon_core::annotate::Tool::Arrow
+                | fraqon_core::annotate::Tool::Text
+                | fraqon_core::annotate::Tool::Pen
+                | fraqon_core::annotate::Tool::Highlight
+        );
         if let Some(window) = self.window.as_ref() {
             window.set_cursor(CursorIcon::Default);
         }
@@ -1279,6 +1291,15 @@ impl App {
             can_redo: self.annotator.can_redo(),
             selected: self.annotator.selected(),
             tool_keys: self.settings.tool_keys.clone(),
+            stroke: if self.annotator.tool() == fraqon_core::annotate::Tool::Text {
+                self.annotator.text_size()
+            } else {
+                self.annotator.stroke()
+            },
+            color: self.annotator.color(),
+            fill: self.annotator.fill(),
+            round: self.annotator.round(),
+            style_open: self.style_open,
         });
     }
 
@@ -1311,6 +1332,64 @@ impl App {
             return;
         };
         let p = self.to_logical(at);
+        if self.style_open {
+            let vw = (self.size.width as f64 / self.scale) as f32;
+            let vh = (self.size.height as f64 / self.scale) as f32;
+            let selection = skia_safe::Rect::from_ltrb(
+                sel.left() as f32,
+                sel.top() as f32,
+                sel.right() as f32,
+                sel.bottom() as f32,
+            );
+            if fraqon_overlay::annotate::style_menu_contains(
+                vw,
+                vh,
+                selection,
+                (p.x as f32, p.y as f32),
+            ) {
+                if let Some(style) = fraqon_overlay::annotate::hit_style_menu(
+                    vw,
+                    vh,
+                    selection,
+                    (p.x as f32, p.y as f32),
+                    self.annotator.tool(),
+                    self.annotator.stroke(),
+                ) {
+                    use fraqon_overlay::annotate::StyleHit;
+                    match style {
+                        StyleHit::Stroke(width) => self.annotator.set_stroke(width),
+                        StyleHit::TextSize(size) => self.annotator.set_text_size(size),
+                        StyleHit::Opacity(percent) => {
+                            let mut color = self.annotator.color();
+                            color[3] = ((f32::from(percent) / 100.0) * 255.0).round() as u8;
+                            self.annotator.set_color(color);
+                        }
+                        StyleHit::Color(mut color) => {
+                            if self.annotator.tool() == fraqon_core::annotate::Tool::Highlight {
+                                color[3] = 150;
+                            }
+                            self.annotator.set_color(color);
+                        }
+                        StyleHit::ToggleFill => {
+                            let fill = self.annotator.fill();
+                            self.annotator.set_fill(!fill);
+                        }
+                        StyleHit::ToggleRound => {
+                            let round = self.annotator.round();
+                            self.annotator.set_round(!round);
+                        }
+                    }
+                    self.sync_annotate_view();
+                    self.redraw();
+                }
+                return;
+            }
+            // 点到菜单外面：只收起菜单，不顺手画一笔。
+            self.style_open = false;
+            self.sync_annotate_view();
+            self.redraw();
+            return;
+        }
         let inside =
             p.x >= sel.left() && p.x <= sel.right() && p.y >= sel.top() && p.y <= sel.bottom();
         if !inside {
@@ -1358,7 +1437,22 @@ impl App {
         use fraqon_overlay::ToolbarButton as B;
         // 工具类按钮一律走 `tool()`，新增工具时不用再改这张表。
         if let Some(tool) = button.tool() {
+            let same = self.annotator.tool() == tool;
             self.annotator.set_tool(tool);
+            // 画笔类工具点第二次就收起/展开样式菜单；选择工具和马赛克没有样式。
+            self.style_open = if matches!(
+                tool,
+                fraqon_core::annotate::Tool::Rect
+                    | fraqon_core::annotate::Tool::Ellipse
+                    | fraqon_core::annotate::Tool::Arrow
+                    | fraqon_core::annotate::Tool::Text
+                    | fraqon_core::annotate::Tool::Pen
+                    | fraqon_core::annotate::Tool::Highlight
+            ) {
+                !same || !self.style_open
+            } else {
+                false
+            };
         }
         match button {
             B::Undo => {
@@ -1447,9 +1541,7 @@ impl App {
                 self.redraw();
             }
             // 非输入态：退格/Delete 删掉选中的标注。
-            Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete)
-                if self.editing() =>
-            {
+            Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete) if self.editing() => {
                 if self.annotator.delete_selected() {
                     self.sync_annotate_view();
                     self.redraw();
@@ -2213,12 +2305,9 @@ impl App {
         };
         // 新录屏来了就换掉旧预览，不叠两张。
         self.panel = None;
-        let Some(panel) = crate::panels::Panel::new_record_thumb(
-            event_loop,
-            path.to_path_buf(),
-            video,
-            &png,
-        ) else {
+        let Some(panel) =
+            crate::panels::Panel::new_record_thumb(event_loop, path.to_path_buf(), video, &png)
+        else {
             tracing::warn!("录屏缩略图建不出来：{}", path.display());
             return;
         };
@@ -2289,28 +2378,30 @@ impl App {
             return;
         }
         let dir = self.settings.target_dir();
-        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> =
-            std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| {
-                    let path = entry.path();
-                    let ext = path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "tiff" | "heic" | "webp") {
-                        return None;
-                    }
-                    let modified = entry
-                        .metadata()
-                        .and_then(|meta| meta.modified())
-                        .unwrap_or(std::time::UNIX_EPOCH);
-                    Some((modified, path))
-                })
-                .collect();
+        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let ext = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if !matches!(
+                    ext.as_str(),
+                    "png" | "jpg" | "jpeg" | "tiff" | "heic" | "webp"
+                ) {
+                    return None;
+                }
+                let modified = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((modified, path))
+            })
+            .collect();
         files.sort_by(|a, b| b.0.cmp(&a.0));
         files.truncate(60);
 
@@ -2322,15 +2413,16 @@ impl App {
                 continue;
             };
             let when: chrono::DateTime<chrono::Local> = modified.into();
-            labels.push(format!("{} · {}", when.format("%m-%d %H:%M"), label_of(&frame)));
+            labels.push(format!(
+                "{} · {}",
+                when.format("%m-%d %H:%M"),
+                label_of(&frame)
+            ));
             paths.push(path);
             frames.push(frame);
         }
         if frames.is_empty() {
-            notify(
-                "Fraqon",
-                fraqon_i18n::t(fraqon_i18n::Key::ShotLibEmpty),
-            );
+            notify("Fraqon", fraqon_i18n::t(fraqon_i18n::Key::ShotLibEmpty));
             return;
         }
         crate::prefs::set_activation_policy(true);
@@ -2756,7 +2848,10 @@ impl App {
                 }
             }
             crate::panels::Action::OpenRecord => {
-                let path = self.panel.as_ref().and_then(|panel| panel.record_path_owned());
+                let path = self
+                    .panel
+                    .as_ref()
+                    .and_then(|panel| panel.record_path_owned());
                 self.thumb_until = None;
                 self.close_panel();
                 self.thumb_until = None;
@@ -2767,7 +2862,10 @@ impl App {
                 }
             }
             crate::panels::Action::DiscardRecord => {
-                let path = self.panel.as_ref().and_then(|panel| panel.record_path_owned());
+                let path = self
+                    .panel
+                    .as_ref()
+                    .and_then(|panel| panel.record_path_owned());
                 self.thumb_until = None;
                 self.close_panel();
                 if let Some(path) = path {
@@ -2942,7 +3040,8 @@ impl App {
             tracing::warn!("没有可用帧，另存取消");
             return;
         };
-        let bytes = match crate::output::encode(&frame, self.settings.format, self.settings.quality) {
+        let bytes = match crate::output::encode(&frame, self.settings.format, self.settings.quality)
+        {
             Ok(bytes) => bytes,
             Err(err) => {
                 tracing::error!("另存编码失败：{err}");
@@ -2983,7 +3082,7 @@ impl App {
             }
         };
         // 落成临时文件再用 fileURL 拖：Finder、微信、浏览器都更认文件，
-    // 也让「拖到桌面」直接得到一张原图。
+        // 也让「拖到桌面」直接得到一张原图。
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
         let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
             .join("Library/Caches/Fraqon/preview")
@@ -3401,7 +3500,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::Audio) => self.toggle_audio(),
             AppEvent::Menu(MenuAction::PinLib) => self.pin_library(event_loop),
             AppEvent::Menu(MenuAction::Clipboard) => {
-                if self.panel.as_ref().is_some_and(|panel| panel.is_clipboard()) {
+                if self
+                    .panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.is_clipboard())
+                {
                     self.close_panel();
                 } else {
                     self.clipboard_panel(event_loop);
@@ -3466,9 +3569,17 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::MarketLoaded(result) => self.show_market(event_loop, result),
             AppEvent::MarketInstall(index) => self.install_market(index),
             AppEvent::MarketConfirm(index) => self.confirm_market(event_loop, index),
-            AppEvent::MarketInstalled { name, upgraded, result } => match result {
+            AppEvent::MarketInstalled {
+                name,
+                upgraded,
+                result,
+            } => match result {
                 Ok(path) => {
-                    let action = if upgraded { "已升级插件" } else { "已安装插件" };
+                    let action = if upgraded {
+                        "已升级插件"
+                    } else {
+                        "已安装插件"
+                    };
                     tracing::info!("{action}：{name} -> {path}");
                     notify("Fraqon", &format!("{action}：{name}"));
                     self.rescan_plugins();
@@ -3500,7 +3611,8 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Palette => {
-                if self.panel
+                if self
+                    .panel
                     .as_ref()
                     .is_some_and(|panel| panel.is_palette() || panel.is_market())
                 {
@@ -4198,7 +4310,11 @@ impl App {
             notify("Fraqon", "拿不到当前程序路径，无法自动更新");
             return;
         };
-        let Some(bundle) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) else {
+        let Some(bundle) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        else {
             notify("Fraqon", "当前不是 .app 运行，无法自动更新");
             return;
         };
@@ -4243,7 +4359,10 @@ impl App {
     fn check_update(&mut self, silent: bool) {
         self.update_check_silent = silent;
         let url = crate::updates::index_url(&self.settings.update_url);
-        tracing::info!("检查更新：拉清单 {url}（{}）", if silent { "自动" } else { "手动" });
+        tracing::info!(
+            "检查更新：拉清单 {url}（{}）",
+            if silent { "自动" } else { "手动" }
+        );
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let result = crate::updates::fetch(&url);
@@ -4306,11 +4425,18 @@ impl App {
             .find(|plugin| plugin.manifest.id == entry.id)
             .map(|plugin| plugin.manifest.version.clone());
         let (verb, detail) = match &installed {
-            None => (fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall), String::new()),
-            Some(local) if Self::compare_versions(local, &entry.version).is_lt() => {
-                (fraqon_i18n::t(fraqon_i18n::Key::ConfirmUpgrade), format!("（当前 v{local}）"))
-            }
-            Some(local) => (fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall), format!("（已装 v{local}）")),
+            None => (
+                fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall),
+                String::new(),
+            ),
+            Some(local) if Self::compare_versions(local, &entry.version).is_lt() => (
+                fraqon_i18n::t(fraqon_i18n::Key::ConfirmUpgrade),
+                format!("（当前 v{local}）"),
+            ),
+            Some(local) => (
+                fraqon_i18n::t(fraqon_i18n::Key::ConfirmInstall),
+                format!("（已装 v{local}）"),
+            ),
         };
         let rows = vec![
             clipview::Row {
@@ -4383,9 +4509,9 @@ impl App {
             .iter()
             .find(|plugin| plugin.manifest.id == entry.id)
             .map(|plugin| plugin.manifest.version.clone());
-        let upgraded = installed
-            .as_deref()
-            .is_some_and(|old| Self::compare_versions(old, &entry.version) == std::cmp::Ordering::Less);
+        let upgraded = installed.as_deref().is_some_and(|old| {
+            Self::compare_versions(old, &entry.version) == std::cmp::Ordering::Less
+        });
         self.close_panel();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -4424,8 +4550,7 @@ impl App {
             };
             let mut updates = Vec::new();
             for entry in entries {
-                let Some((_, name, local)) =
-                    installed.iter().find(|(id, _, _)| id == &entry.id)
+                let Some((_, name, local)) = installed.iter().find(|(id, _, _)| id == &entry.id)
                 else {
                     continue;
                 };
@@ -4729,43 +4854,43 @@ impl App {
     }
 
     /// 当前前台应用的进程号。剪贴板面板会把焦点抢过来，粘贴得回到它。
-fn frontmost_app_pid() -> Option<i32> {
-    use objc2_app_kit::NSWorkspace;
+    fn frontmost_app_pid() -> Option<i32> {
+        use objc2_app_kit::NSWorkspace;
 
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    let pid = app.processIdentifier();
-    (pid > 0).then_some(pid)
-}
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let pid = app.processIdentifier();
+        (pid > 0).then_some(pid)
+    }
 
-/// 写回剪贴板后发一次 ⌘V。延迟到面板收起、焦点交回去再发。
-fn paste_clipboard(target: Option<i32>) {
-    std::thread::spawn(move || {
-        use objc2_core_graphics::{
-            CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
-        };
+    /// 写回剪贴板后发一次 ⌘V。延迟到面板收起、焦点交回去再发。
+    fn paste_clipboard(target: Option<i32>) {
+        std::thread::spawn(move || {
+            use objc2_core_graphics::{
+                CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+            };
 
-        std::thread::sleep(std::time::Duration::from_millis(180));
-        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
-        let Some(down) = CGEvent::new_keyboard_event(source.as_deref(), 9, true) else {
-            return;
-        };
-        CGEvent::set_flags(Some(&down), CGEventFlags::MaskCommand);
-        match target {
-            Some(pid) if pid > 0 => CGEvent::post_to_pid(pid, Some(&down)),
-            _ => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down)),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        if let Some(up) = CGEvent::new_keyboard_event(source.as_deref(), 9, false) {
-            CGEvent::set_flags(Some(&up), CGEventFlags::MaskCommand);
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+            let Some(down) = CGEvent::new_keyboard_event(source.as_deref(), 9, true) else {
+                return;
+            };
+            CGEvent::set_flags(Some(&down), CGEventFlags::MaskCommand);
             match target {
-                Some(pid) if pid > 0 => CGEvent::post_to_pid(pid, Some(&up)),
-                _ => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up)),
+                Some(pid) if pid > 0 => CGEvent::post_to_pid(pid, Some(&down)),
+                _ => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down)),
             }
-        }
-    });
-}
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if let Some(up) = CGEvent::new_keyboard_event(source.as_deref(), 9, false) {
+                CGEvent::set_flags(Some(&up), CGEventFlags::MaskCommand);
+                match target {
+                    Some(pid) if pid > 0 => CGEvent::post_to_pid(pid, Some(&up)),
+                    _ => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up)),
+                }
+            }
+        });
+    }
 
-/// 托盘提示里的截图快捷键跟着设置走，改键后立即刷新。
+    /// 托盘提示里的截图快捷键跟着设置走，改键后立即刷新。
     fn sync_tray_tooltip(&self) {
         let Some(tray) = self.tray.as_ref() else {
             return;
@@ -5025,9 +5150,7 @@ fn paste_clipboard(target: Option<i32>) {
         let started = Instant::now();
         self.rescan_plugins();
         let plugins = self.prefs_plugins();
-        let Some(mut prefs) =
-            crate::prefs::PrefsWindow::new(event_loop, tab, plugins)
-        else {
+        let Some(mut prefs) = crate::prefs::PrefsWindow::new(event_loop, tab, plugins) else {
             tracing::error!("偏好窗口创建失败");
             return;
         };
@@ -5701,8 +5824,7 @@ fn record_preview_parts(path: &std::path::Path, max: u32) -> Option<((f32, f32),
         tracing::warn!("视频尺寸解析不了：{}", info.trim());
         return None;
     };
-    let preview =
-        std::env::temp_dir().join(format!("fraqon-preview-{}.png", std::process::id()));
+    let preview = std::env::temp_dir().join(format!("fraqon-preview-{}.png", std::process::id()));
     let preview_s = preview.to_string_lossy().into_owned();
     if let Err(err) = run_tool(
         "fraqon-video",
@@ -5724,8 +5846,8 @@ fn record_preview_parts(path: &std::path::Path, max: u32) -> Option<((f32, f32),
 
 /// 移到 `~/.Trash`，重名时补时间戳；失败就保留原文件。
 fn move_to_trash(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")
-        .ok_or_else(|| std::io::Error::other("没有 HOME 环境变量"))?;
+    let home =
+        std::env::var_os("HOME").ok_or_else(|| std::io::Error::other("没有 HOME 环境变量"))?;
     let trash = std::path::PathBuf::from(home).join(".Trash");
     std::fs::create_dir_all(&trash)?;
     let name = path

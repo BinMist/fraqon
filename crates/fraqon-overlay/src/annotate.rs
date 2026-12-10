@@ -131,6 +131,157 @@ pub struct AnnotateView {
     pub selected: Option<usize>,
     /// 当前偏好里的七个数字键，提示卡的键帽按它显示。
     pub tool_keys: String,
+    /// 当前线宽 / 字号。
+    pub stroke: f32,
+    /// 当前颜色（含透明度）。
+    pub color: fraqon_core::annotate::Rgba,
+    /// 形状是否填充内部。
+    pub fill: bool,
+    /// 矩形是否圆角。
+    pub round: bool,
+    /// 二级样式菜单是否展开。
+    pub style_open: bool,
+}
+
+/// 二级菜单里的一个可点击项。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StyleHit {
+    Stroke(f32),
+    TextSize(f32),
+    Opacity(u8),
+    Color(fraqon_core::annotate::Rgba),
+    ToggleFill,
+    ToggleRound,
+}
+
+/// 二级菜单里的颜色盘，沿用系统强调色的高饱和版本。
+pub const STYLE_COLORS: [fraqon_core::annotate::Rgba; 8] = [
+    [255, 59, 48, 255],
+    [255, 45, 85, 255],
+    [0, 122, 255, 255],
+    [255, 204, 0, 255],
+    [52, 199, 89, 255],
+    [175, 82, 222, 255],
+    [255, 255, 255, 255],
+    [28, 28, 30, 255],
+];
+
+const STYLE_W: f32 = 392.0;
+const STYLE_H: f32 = 128.0;
+const STYLE_GAP: f32 = 6.0;
+
+pub fn style_menu_rect(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
+    let bar = toolbar_bar(viewport_w, viewport_h, selection);
+    let w = STYLE_W.min((viewport_w - 16.0).max(1.0));
+    let x = bar.left().clamp(8.0, (viewport_w - w - 8.0).max(8.0));
+    let below = bar.bottom() + STYLE_GAP;
+    let above = bar.top() - STYLE_GAP - STYLE_H;
+    let y = if below + STYLE_H <= viewport_h - 8.0 {
+        below
+    } else {
+        above.max(8.0)
+    };
+    Rect::from_xywh(x, y, w, STYLE_H)
+}
+
+fn slider_track(menu: Rect, row: usize) -> Rect {
+    Rect::from_xywh(
+        menu.left() + 58.0,
+        menu.top() + 16.0 + row as f32 * 28.0,
+        150.0,
+        3.0,
+    )
+}
+
+/// 命中二级菜单。返回具体操作；点在菜单空白处返回 `None` 但调用方仍应吞掉这次点击。
+pub fn hit_style_menu(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    (px, py): (f32, f32),
+    tool: Tool,
+    _current: f32,
+) -> Option<StyleHit> {
+    let menu = style_menu_rect(viewport_w, viewport_h, selection);
+    if px < menu.left() || px > menu.right() || py < menu.top() || py > menu.bottom() {
+        return None;
+    }
+    // 右侧「实心 / 圆角」两个开关。椭圆没有圆角，箭头和画笔也不适用。
+    let toggle_x = menu.right() - 104.0;
+    if matches!(tool, Tool::Rect | Tool::Ellipse) {
+        let fill_rect = Rect::from_xywh(toggle_x, menu.top() + 14.0, 92.0, 24.0);
+        if px >= fill_rect.left()
+            && px <= fill_rect.right()
+            && py >= fill_rect.top()
+            && py <= fill_rect.bottom()
+        {
+            return Some(StyleHit::ToggleFill);
+        }
+    }
+    if tool == Tool::Rect {
+        let round_rect = Rect::from_xywh(toggle_x, menu.top() + 44.0, 92.0, 24.0);
+        if px >= round_rect.left()
+            && px <= round_rect.right()
+            && py >= round_rect.top()
+            && py <= round_rect.bottom()
+        {
+            return Some(StyleHit::ToggleRound);
+        }
+    }
+    for row in 0..2 {
+        let track = slider_track(menu, row);
+        let hit = Rect::from_xywh(
+            track.left() - 6.0,
+            track.top() - 8.0,
+            track.width() + 12.0,
+            19.0,
+        );
+        if px >= hit.left() && px <= hit.right() && py >= hit.top() && py <= hit.bottom() {
+            let t = ((px - track.left()) / track.width()).clamp(0.0, 1.0);
+            return Some(if row == 0 {
+                if tool == Tool::Text {
+                    StyleHit::TextSize(
+                        fraqon_core::annotate::MIN_TEXT_SIZE
+                            + (fraqon_core::annotate::MAX_TEXT_SIZE
+                                - fraqon_core::annotate::MIN_TEXT_SIZE)
+                                * t,
+                    )
+                } else {
+                    StyleHit::Stroke(1.0 + 23.0 * t)
+                }
+            } else {
+                StyleHit::Opacity((15.0 + 85.0 * t).round() as u8)
+            });
+        }
+    }
+    // 与绘制保持同一套几何：两排四列。
+    let sw = 22.0;
+    let gap = 12.0;
+    let start_x = menu.left() + 58.0;
+    for (i, color) in STYLE_COLORS.iter().enumerate() {
+        let col = i % 4;
+        let row = i / 4;
+        let r = Rect::from_xywh(
+            start_x + col as f32 * (sw + gap),
+            menu.top() + 70.0 + row as f32 * (sw + 6.0),
+            sw,
+            sw,
+        );
+        if px >= r.left() && px <= r.right() && py >= r.top() && py <= r.bottom() {
+            return Some(StyleHit::Color(*color));
+        }
+    }
+    None
+}
+
+pub fn style_menu_contains(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    at: (f32, f32),
+) -> bool {
+    let menu = style_menu_rect(viewport_w, viewport_h, selection);
+    at.0 >= menu.left() && at.0 <= menu.right() && at.1 >= menu.top() && at.1 <= menu.bottom()
 }
 
 const BTN: f32 = 34.0;
@@ -264,7 +415,203 @@ pub fn draw_toolbar(
     draw_toolbar_scaled(
         canvas, viewport_w, viewport_h, selection, theme, view, hover,
     );
+    if view.style_open {
+        draw_style_menu(canvas, viewport_w, viewport_h, selection, theme, view);
+    }
     canvas.restore();
+}
+
+fn draw_checkbox(canvas: &Canvas, (x, y): (f32, f32), label: &str, on: bool, theme: Theme) {
+    let box_rect = Rect::from_xywh(x, y, 15.0, 15.0);
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_color(skia_color(if on { theme.accent } else { theme.surface }));
+    canvas.draw_round_rect(box_rect, 3.5, 3.5, &fill);
+    let mut edge = Paint::default();
+    edge.set_anti_alias(true);
+    edge.set_style(PaintStyle::Stroke);
+    edge.set_stroke_width(1.0);
+    edge.set_color(skia_color(if on { theme.accent } else { theme.border }));
+    canvas.draw_round_rect(box_rect, 3.5, 3.5, &edge);
+    if on {
+        let mut check = Paint::default();
+        check.set_anti_alias(true);
+        check.set_style(PaintStyle::Stroke);
+        check.set_stroke_width(1.6);
+        check.set_color(skia_color(Color::rgb(255, 255, 255)));
+        canvas.draw_line(
+            (box_rect.left() + 3.0, box_rect.top() + 7.5),
+            (box_rect.left() + 6.3, box_rect.top() + 10.8),
+            &check,
+        );
+        canvas.draw_line(
+            (box_rect.left() + 6.3, box_rect.top() + 10.8),
+            (box_rect.left() + 12.0, box_rect.top() + 4.2),
+            &check,
+        );
+    }
+    let font = ui_font(11.0, false);
+    let mut text = Paint::default();
+    text.set_anti_alias(true);
+    text.set_color(skia_color(theme.text_primary));
+    canvas.draw_str(label, (x + 22.0, y + 11.5), &font, &text);
+}
+
+fn draw_style_menu(
+    canvas: &Canvas,
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    theme: Theme,
+    view: &AnnotateView,
+) {
+    use fraqon_core::annotate::{MAX_TEXT_SIZE, MIN_TEXT_SIZE};
+    let menu = style_menu_rect(viewport_w, viewport_h, selection);
+    let mut bg = Paint::default();
+    bg.set_anti_alias(true);
+    bg.set_color(skia_color(theme.surface_raised));
+    canvas.draw_round_rect(menu, Radius::MD as f32, Radius::MD as f32, &bg);
+    bg.set_style(PaintStyle::Stroke);
+    bg.set_stroke_width(1.0);
+    bg.set_color(skia_color(theme.border.with_alpha(160)));
+    canvas.draw_round_rect(menu, Radius::MD as f32, Radius::MD as f32, &bg);
+
+    let font = ui_font(11.0, false);
+    let title = ui_font(11.0, false);
+    let text_paint = |color: Color| {
+        let mut p = Paint::default();
+        p.set_anti_alias(true);
+        p.set_color(skia_color(color));
+        p
+    };
+    let primary = text_paint(theme.text_primary);
+    let secondary = text_paint(theme.text_secondary);
+
+    let label = if view.tool == Tool::Text {
+        "字号"
+    } else {
+        "大小"
+    };
+    canvas.draw_str(
+        label,
+        (menu.left() + 12.0, menu.top() + 20.0),
+        &title,
+        &secondary,
+    );
+    let value = if view.tool == Tool::Text {
+        format!("{:.0}", view.stroke)
+    } else {
+        format!("{:.1}", view.stroke)
+            .trim_end_matches(".0")
+            .to_owned()
+    };
+    canvas.draw_str(
+        &value,
+        (menu.left() + 214.0, menu.top() + 20.0),
+        &font,
+        &primary,
+    );
+
+    // 线宽滑杆
+    for (row, valid) in [(0usize, true), (1usize, true)] {
+        let track = slider_track(menu, row);
+        let mut p = Paint::default();
+        p.set_anti_alias(true);
+        p.set_color(skia_color(theme.border.with_alpha(180)));
+        canvas.draw_round_rect(track, 1.5, 1.5, &p);
+        let t = if row == 0 {
+            if view.tool == Tool::Text {
+                ((view.stroke - MIN_TEXT_SIZE) / (MAX_TEXT_SIZE - MIN_TEXT_SIZE)).clamp(0.0, 1.0)
+            } else {
+                ((view.stroke - 1.0) / 23.0).clamp(0.0, 1.0)
+            }
+        } else {
+            (f32::from(view.color[3]) / 255.0).clamp(0.15, 1.0)
+        };
+        let thumb = (track.left() + track.width() * t, track.top() + 1.5);
+        p.set_color(skia_color(if valid {
+            theme.accent
+        } else {
+            theme.text_secondary
+        }));
+        canvas.draw_circle(thumb, 5.5, &p);
+    }
+    canvas.draw_str(
+        "不透明度",
+        (menu.left() + 12.0, menu.top() + 48.0),
+        &title,
+        &secondary,
+    );
+    canvas.draw_str(
+        &format!("{:.0}", f32::from(view.color[3]) / 255.0 * 100.0),
+        (menu.left() + 214.0, menu.top() + 48.0),
+        &font,
+        &primary,
+    );
+
+    // 实心 / 圆角开关，放在颜色盘右侧。
+    if matches!(view.tool, Tool::Rect | Tool::Ellipse) {
+        draw_checkbox(
+            canvas,
+            (menu.right() - 104.0, menu.top() + 20.0),
+            "实心",
+            view.fill,
+            theme,
+        );
+    }
+    if view.tool == Tool::Rect {
+        draw_checkbox(
+            canvas,
+            (menu.right() - 104.0, menu.top() + 50.0),
+            "圆角",
+            view.round,
+            theme,
+        );
+    }
+
+    // 颜色盘：两排，每排四个。
+    let sw = 22.0;
+    let gap = 12.0;
+    for (i, color) in STYLE_COLORS.iter().enumerate() {
+        let col = i % 4;
+        let row = i / 4;
+        let r = Rect::from_xywh(
+            menu.left() + 58.0 + col as f32 * (sw + gap),
+            menu.top() + 70.0 + row as f32 * (sw + 6.0),
+            sw,
+            sw,
+        );
+        let mut fill = Paint::default();
+        fill.set_anti_alias(true);
+        fill.set_color(skia_color(rgba(*color)));
+        canvas.draw_round_rect(r, 7.0, 7.0, &fill);
+        if color[0] > 240 && color[1] > 240 && color[2] > 240 {
+            let mut edge = Paint::default();
+            edge.set_anti_alias(true);
+            edge.set_style(PaintStyle::Stroke);
+            edge.set_stroke_width(1.0);
+            edge.set_color(skia_color(theme.border));
+            canvas.draw_round_rect(r, 7.0, 7.0, &edge);
+        }
+        if color[..3] == view.color[..3] {
+            let mut ring = Paint::default();
+            ring.set_anti_alias(true);
+            ring.set_style(PaintStyle::Stroke);
+            ring.set_stroke_width(2.0);
+            ring.set_color(skia_color(theme.text_primary));
+            canvas.draw_round_rect(
+                Rect::from_xywh(
+                    r.left() - 2.0,
+                    r.top() - 2.0,
+                    r.width() + 4.0,
+                    r.height() + 4.0,
+                ),
+                8.0,
+                8.0,
+                &ring,
+            );
+        }
+    }
 }
 
 fn draw_toolbar_scaled(
@@ -692,7 +1039,13 @@ fn draw_brush_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) 
     fill(canvas, &mut path, color);
 }
 
-pub(crate) fn draw_button_glyph(canvas: &Canvas, button: ToolbarButton, rect: Rect, fg: Color, theme: Theme) {
+pub(crate) fn draw_button_glyph(
+    canvas: &Canvas,
+    button: ToolbarButton,
+    rect: Rect,
+    fg: Color,
+    theme: Theme,
+) {
     let cx = rect.center_x();
     let cy = rect.center_y();
     let mut paint = Paint::default();
@@ -878,37 +1231,75 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
     paint.set_stroke_join(skia_safe::PaintJoin::Round);
 
     match shape {
-        Shape::Rect { rect, stroke } => {
-            paint.set_stroke_width(*stroke);
+        Shape::Rect {
+            rect,
+            stroke,
+            color,
+            fill,
+            round,
+        } => {
+            let r = to_skia_rect(*rect);
+            // 圆角半径跟着线宽走，粗线配大圆角，细线不至于糊成一团。
+            let radius = if *round {
+                (*stroke * 3.0).clamp(3.0, 16.0)
+            } else {
+                0.0
+            };
+            if *fill {
+                paint.set_style(PaintStyle::Fill);
+                paint.set_color(skia_color(rgba(*color)));
+                canvas.draw_round_rect(r, radius, radius, &paint);
+            }
+            paint.set_style(PaintStyle::Stroke);
             // 描边压深色底容易糊，先用半透明黑垫一层再盖主色。
             paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
             paint.set_stroke_width(stroke + 1.5);
-            canvas.draw_rect(to_skia_rect(*rect), &paint);
-            paint.set_color(skia_color(theme.accent));
+            canvas.draw_round_rect(r, radius, radius, &paint);
+            paint.set_color(skia_color(rgba(*color)));
             paint.set_stroke_width(*stroke);
-            canvas.draw_rect(to_skia_rect(*rect), &paint);
+            canvas.draw_round_rect(r, radius, radius, &paint);
         }
-        Shape::Ellipse { rect, stroke } => {
+        Shape::Ellipse {
+            rect,
+            stroke,
+            color,
+            fill,
+        } => {
+            let r = to_skia_rect(*rect);
+            if *fill {
+                paint.set_style(PaintStyle::Fill);
+                paint.set_color(skia_color(rgba(*color)));
+                canvas.draw_oval(r, &paint);
+            }
+            paint.set_style(PaintStyle::Stroke);
             paint.set_stroke_width(stroke + 1.5);
             paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
-            canvas.draw_oval(to_skia_rect(*rect), &paint);
-            paint.set_color(skia_color(theme.accent));
+            canvas.draw_oval(r, &paint);
+            paint.set_color(skia_color(rgba(*color)));
             paint.set_stroke_width(*stroke);
-            canvas.draw_oval(to_skia_rect(*rect), &paint);
+            canvas.draw_oval(r, &paint);
         }
-        Shape::Pen { points, stroke } => {
+        Shape::Pen {
+            points,
+            stroke,
+            color,
+        } => {
             // 先用半透明黑垫一层，浅色截图和深色截图上都能看清。
             paint.set_stroke_width(stroke + 1.5);
             paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
             draw_polyline(canvas, points, &paint);
             paint.set_stroke_width(*stroke);
-            paint.set_color(skia_color(theme.accent));
+            paint.set_color(skia_color(rgba(*color)));
             draw_polyline(canvas, points, &paint);
         }
-        Shape::Highlight { points, stroke } => {
+        Shape::Highlight {
+            points,
+            stroke,
+            color,
+        } => {
             // 荧光笔不做黑边：它本来就是「盖一层颜色」，描边反而脏。
             paint.set_stroke_width(*stroke);
-            paint.set_color(skia_color(HIGHLIGHT_COLOR));
+            paint.set_color(skia_color(rgba(*color)));
             draw_polyline(canvas, points, &paint);
         }
         Shape::Mosaic { rect, block } => {
@@ -916,10 +1307,15 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                 draw_mosaic(canvas, to_skia_rect(*rect), *block, &source);
             }
         }
-        Shape::Arrow { from, to, stroke } => {
+        Shape::Arrow {
+            from,
+            to,
+            stroke,
+            color,
+        } => {
             // 箭头是平涂实心块，不再垫黑边：垫边会给轮廓加一圈脏边。
             paint.set_stroke_width(*stroke);
-            paint.set_color(skia_color(theme.accent));
+            paint.set_color(skia_color(rgba(*color)));
             draw_arrow(
                 canvas,
                 (from.x as f32, from.y as f32),
@@ -927,7 +1323,12 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                 &paint,
             );
         }
-        Shape::Text { origin, text, size } => {
+        Shape::Text {
+            origin,
+            text,
+            size,
+            color,
+        } => {
             draw_text(
                 canvas,
                 text,
@@ -935,6 +1336,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                 (origin.x as f32, origin.y as f32),
                 None,
                 false,
+                rgba(*color),
             );
         }
     }
@@ -964,7 +1366,10 @@ pub fn text_bounds(text: &str, size: f32, origin: (f32, f32)) -> Rect {
 /// 点在哪条文字上（后画的压在上面，所以从后往前找）。
 pub fn text_hit(shapes: &[Shape], at: (f32, f32)) -> Option<usize> {
     shapes.iter().enumerate().rev().find_map(|(index, shape)| {
-        let Shape::Text { origin, text, size } = shape else {
+        let Shape::Text {
+            origin, text, size, ..
+        } = shape
+        else {
             return None;
         };
         let bounds = text_bounds(text, *size, (origin.x as f32, origin.y as f32));
@@ -982,8 +1387,9 @@ pub fn text_hit(shapes: &[Shape], at: (f32, f32)) -> Option<usize> {
     })
 }
 
-// 荧光笔的颜色：饱和黄 + 六成不透明，浅底和深底上都看得出「高亮」。
-const HIGHLIGHT_COLOR: Color = Color::rgba(255, 214, 10, 150);
+fn rgba(c: fraqon_core::annotate::Rgba) -> Color {
+    Color::rgba(c[0], c[1], c[2], c[3])
+}
 
 fn draw_polyline(canvas: &Canvas, points: &[Point<Logical>], paint: &Paint) {
     if points.is_empty() {
@@ -1062,6 +1468,7 @@ fn draw_text(
     origin: (f32, f32),
     preedit: Option<&str>,
     caret: bool,
+    color: Color,
 ) {
     let font = ui_font(size, false);
     let pad = size * 0.25;
@@ -1159,6 +1566,7 @@ fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
         (draft.origin.x as f32, draft.origin.y as f32),
         preedit,
         true,
+        rgba(draft.color),
     );
 }
 
@@ -1268,9 +1676,14 @@ pub(crate) fn latin_font(size: f32) -> Font {
 
     let typeface = TYPEFACE.get_or_init(|| {
         let manager = FontMgr::new();
-        [".AppleSystemUIFont", "Menlo", "Arial Unicode MS", "Helvetica Neue"]
-            .iter()
-            .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+        [
+            ".AppleSystemUIFont",
+            "Menlo",
+            "Arial Unicode MS",
+            "Helvetica Neue",
+        ]
+        .iter()
+        .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
     });
 
     let mut font = match typeface.as_ref() {
@@ -1351,7 +1764,11 @@ mod tests {
         // 选区贴顶、又矮，下方挤不下：不能翻到 y=12 的菜单栏里
         let sel = Rect::from_xywh(200.0, 36.0, 500.0, 200.0);
         let bar = toolbar_bar(1512.0, 500.0, sel);
-        assert!(bar.top >= SAFE_TOP, "工具栏顶边不能进刘海，实际 {}", bar.top());
+        assert!(
+            bar.top >= SAFE_TOP,
+            "工具栏顶边不能进刘海，实际 {}",
+            bar.top()
+        );
         assert!(bar.bottom() <= 500.0 - SAFE_BOTTOM, "也不能超出屏幕底部");
     }
 
@@ -1417,9 +1834,7 @@ mod tests {
         );
         // 动作类不跟着变。
         assert_eq!(
-            ToolbarButton::Undo
-                .shortcut(&remapped)
-                .as_deref(),
+            ToolbarButton::Undo.shortcut(&remapped).as_deref(),
             Some("Cmd Z")
         );
     }
@@ -1441,15 +1856,63 @@ mod tests {
             Shape::Rect {
                 rect: fraqon_core::geometry::Rect::new(0.0, 0.0, 200.0, 100.0),
                 stroke: 3.0,
+                color: fraqon_core::annotate::DEFAULT_INK,
+                fill: false,
+                round: false,
             },
             Shape::Text {
                 origin: Point::new(20.0, 20.0),
                 text: "上层".into(),
                 size: 14.0,
+                color: fraqon_core::annotate::DEFAULT_INK,
             },
         ];
         assert_eq!(text_hit(&shapes, (30.0, 24.0)), Some(1));
         assert_eq!(text_hit(&shapes, (180.0, 90.0)), None, "矩形不该被判成文字");
         assert_eq!(text_hit(&shapes, (300.0, 300.0)), None);
+    }
+
+    #[test]
+    fn style_menu_hits_second_color_row_and_toggles() {
+        let selection = Rect::from_xywh(200.0, 200.0, 500.0, 300.0);
+        let menu = style_menu_rect(1280.0, 900.0, selection);
+        // 第二排的颜色（索引 6 落在第二排第三列）也要能点中。
+        let color = STYLE_COLORS[6];
+        assert_eq!(
+            hit_style_menu(
+                1280.0,
+                900.0,
+                selection,
+                (
+                    menu.left() + 58.0 + 2.0 * 34.0 + 11.0,
+                    menu.top() + 70.0 + 28.0 + 11.0
+                ),
+                Tool::Rect,
+                3.0,
+            ),
+            Some(StyleHit::Color(color))
+        );
+        assert_eq!(
+            hit_style_menu(
+                1280.0,
+                900.0,
+                selection,
+                (menu.right() - 104.0 + 10.0, menu.top() + 14.0 + 10.0),
+                Tool::Rect,
+                3.0,
+            ),
+            Some(StyleHit::ToggleFill)
+        );
+        assert_eq!(
+            hit_style_menu(
+                1280.0,
+                900.0,
+                selection,
+                (menu.right() - 104.0 + 10.0, menu.top() + 44.0 + 10.0),
+                Tool::Rect,
+                3.0,
+            ),
+            Some(StyleHit::ToggleRound)
+        );
     }
 }

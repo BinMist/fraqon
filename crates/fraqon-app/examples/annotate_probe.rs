@@ -34,20 +34,27 @@ fn shapes() -> Vec<Shape> {
         Shape::Rect {
             rect: Rect::new(40.0, 30.0, 400.0, 240.0),
             stroke: 3.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
+            fill: false,
+            round: false,
         },
         Shape::Arrow {
             from: Point::new(60.0, 300.0),
             to: Point::new(420.0, 360.0),
             stroke: 3.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         },
         Shape::Text {
             origin: Point::new(80.0, 330.0),
             text: "Fraqon 标注".into(),
             size: 14.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         },
         Shape::Ellipse {
             rect: Rect::new(420.0, 40.0, 170.0, 110.0),
             stroke: 3.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
+            fill: false,
         },
         Shape::Pen {
             points: (0..60)
@@ -57,10 +64,12 @@ fn shapes() -> Vec<Shape> {
                 })
                 .collect(),
             stroke: 3.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         },
         Shape::Highlight {
             points: vec![Point::new(60.0, 290.0), Point::new(520.0, 300.0)],
             stroke: 16.0,
+            color: fraqon_core::annotate::DEFAULT_INK,
         },
         Shape::Mosaic {
             rect: Rect::new(300.0, 200.0, 230.0, 160.0),

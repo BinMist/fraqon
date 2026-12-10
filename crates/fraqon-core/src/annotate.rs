@@ -36,41 +36,57 @@ impl Tool {
     }
 }
 
+/// 标注颜色，RGBA 四通道。
+pub type Rgba = [u8; 4];
+/// 默认墨色，与界面强调色一致。
+pub const DEFAULT_INK: Rgba = [0, 113, 227, 255];
+/// 荧光笔默认颜色，半透明才有覆盖感。
+pub const DEFAULT_HIGHLIGHT: Rgba = [255, 214, 10, 150];
+
 /// 一条标注。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Rect {
         rect: Rect<Logical>,
         stroke: f32,
+        color: Rgba,
+        /// 填充内部，而不只是描边。
+        fill: bool,
+        /// 四角圆角，半径随线宽走。
+        round: bool,
     },
     Ellipse {
         rect: Rect<Logical>,
         stroke: f32,
+        color: Rgba,
+        /// 填充内部，而不只是描边。
+        fill: bool,
     },
     /// 自由手绘。点已经按最小步长抽稀过，不会一步一个像素地堆。
     Pen {
         points: Vec<Point<Logical>>,
         stroke: f32,
+        color: Rgba,
     },
     /// 荧光笔：同一条折线，画的时候更粗、半透明、加法叠加。
     Highlight {
         points: Vec<Point<Logical>>,
         stroke: f32,
+        color: Rgba,
     },
     /// 马赛克：只记范围与块边长，像素从底图上现取，所以撤销/重做不占内存。
-    Mosaic {
-        rect: Rect<Logical>,
-        block: f32,
-    },
+    Mosaic { rect: Rect<Logical>, block: f32 },
     Arrow {
         from: Point<Logical>,
         to: Point<Logical>,
         stroke: f32,
+        color: Rgba,
     },
     Text {
         origin: Point<Logical>,
         text: String,
         size: f32,
+        color: Rgba,
     },
 }
 
@@ -106,6 +122,8 @@ pub struct TextDraft {
     pub edit: Option<usize>,
     /// 这一条文字的折行宽度（逻辑点）。
     pub limit: f64,
+    /// 这一条文字的颜色。
+    pub color: Rgba,
 }
 
 /// 标注状态机。
@@ -116,6 +134,9 @@ pub struct Annotator {
     draft: Option<Shape>,
     text: Option<TextDraft>,
     stroke: f32,
+    color: Rgba,
+    fill: bool,
+    round: bool,
     text_size: f32,
     /// 文字可以铺多宽；超出就自动折行。每次开始输入前由界面按选区剩余宽度设置。
     text_limit: f64,
@@ -156,6 +177,9 @@ impl Annotator {
             draft: None,
             text: None,
             stroke: 3.0,
+            color: DEFAULT_INK,
+            fill: false,
+            round: false,
             text_size: 14.0,
             text_limit: 400.0,
             selected: None,
@@ -310,12 +334,17 @@ impl Annotator {
                 self.draft = Some(Shape::Rect {
                     rect: Rect::new(at.x, at.y, 0.0, 0.0),
                     stroke: self.stroke,
+                    color: self.color,
+                    fill: self.fill,
+                    round: self.round,
                 });
             }
             Tool::Ellipse => {
                 self.draft = Some(Shape::Ellipse {
                     rect: Rect::new(at.x, at.y, 0.0, 0.0),
                     stroke: self.stroke,
+                    color: self.color,
+                    fill: self.fill,
                 });
             }
             Tool::Mosaic => {
@@ -328,12 +357,14 @@ impl Annotator {
                 self.draft = Some(Shape::Pen {
                     points: vec![at],
                     stroke: self.stroke,
+                    color: self.color,
                 });
             }
             Tool::Highlight => {
                 self.draft = Some(Shape::Highlight {
                     points: vec![at],
                     stroke: HIGHLIGHT_STROKE,
+                    color: DEFAULT_HIGHLIGHT,
                 });
             }
             Tool::Arrow => {
@@ -341,6 +372,7 @@ impl Annotator {
                     from: at,
                     to: at,
                     stroke: self.stroke,
+                    color: self.color,
                 });
             }
             Tool::Text => {
@@ -352,6 +384,7 @@ impl Annotator {
                     size: self.text_size,
                     edit: None,
                     limit: self.text_limit,
+                    color: self.color,
                 });
             }
         }
@@ -364,19 +397,35 @@ impl Annotator {
             return;
         }
         match self.draft.take() {
-            Some(Shape::Rect { rect, stroke }) => {
+            Some(Shape::Rect {
+                rect,
+                stroke,
+                color,
+                fill,
+                round,
+            }) => {
                 // 起点记在 `left/top` 那一角，拖动时用对角点重建，反向拖也正确。
                 let start = Point::new(rect.left(), rect.top());
                 self.draft = Some(Shape::Rect {
                     rect: Rect::from_points(start, at),
                     stroke,
+                    color,
+                    fill,
+                    round,
                 });
             }
-            Some(Shape::Ellipse { rect, stroke }) => {
+            Some(Shape::Ellipse {
+                rect,
+                stroke,
+                color,
+                fill,
+            }) => {
                 let start = Point::new(rect.left(), rect.top());
                 self.draft = Some(Shape::Ellipse {
                     rect: Rect::from_points(start, at),
                     stroke,
+                    color,
+                    fill,
                 });
             }
             Some(Shape::Mosaic { rect, block }) => {
@@ -386,19 +435,41 @@ impl Annotator {
                     block,
                 });
             }
-            Some(Shape::Pen { mut points, stroke }) => {
+            Some(Shape::Pen {
+                mut points,
+                stroke,
+                color,
+            }) => {
                 push_sample(&mut points, at);
-                self.draft = Some(Shape::Pen { points, stroke });
+                self.draft = Some(Shape::Pen {
+                    points,
+                    stroke,
+                    color,
+                });
             }
-            Some(Shape::Highlight { mut points, stroke }) => {
+            Some(Shape::Highlight {
+                mut points,
+                stroke,
+                color,
+            }) => {
                 push_sample(&mut points, at);
-                self.draft = Some(Shape::Highlight { points, stroke });
+                self.draft = Some(Shape::Highlight {
+                    points,
+                    stroke,
+                    color,
+                });
             }
-            Some(Shape::Arrow { from, stroke, .. }) => {
+            Some(Shape::Arrow {
+                from,
+                stroke,
+                color,
+                ..
+            }) => {
                 self.draft = Some(Shape::Arrow {
                     from,
                     to: at,
                     stroke,
+                    color,
                 });
             }
             other => self.draft = other,
@@ -542,6 +613,7 @@ impl Annotator {
             origin: draft.origin,
             text: wrap_text(&draft.text, draft.size, self.text_limit),
             size: draft.size,
+            color: self.color,
         };
         match draft.edit {
             Some(index) => {
@@ -577,7 +649,13 @@ impl Annotator {
     /// 点中已有的文字，进入重编辑：沿用原位置、原文、原字号，光标停在末尾。
     pub fn edit_text(&mut self, index: usize) -> bool {
         self.finish_text();
-        let Some(Shape::Text { origin, text, size }) = self.shapes.get(index).cloned() else {
+        let Some(Shape::Text {
+            origin,
+            text,
+            size,
+            color,
+        }) = self.shapes.get(index).cloned()
+        else {
             return false;
         };
         self.text = Some(TextDraft {
@@ -587,6 +665,7 @@ impl Annotator {
             size,
             edit: Some(index),
             limit: self.text_limit,
+            color,
         });
         self.draft = None;
         true
@@ -620,6 +699,107 @@ impl Annotator {
             draft.size = self.text_size;
             draft.limit = self.text_limit;
         }
+    }
+
+    /// 当前线宽。
+    pub fn stroke(&self) -> f32 {
+        self.stroke
+    }
+
+    /// 设置线宽，选中图形时一起改，并记一步撤销。
+    pub fn set_stroke(&mut self, width: f32) {
+        self.stroke = width.clamp(1.0, 24.0);
+        self.apply_style_to_selected();
+    }
+
+    /// 当前颜色。
+    pub fn color(&self) -> Rgba {
+        self.color
+    }
+
+    /// 设置颜色（含透明度），选中图形时一起改。
+    pub fn set_color(&mut self, color: Rgba) {
+        self.color = color;
+        self.apply_style_to_selected();
+    }
+
+    /// 形状是否填充内部。
+    pub fn fill(&self) -> bool {
+        self.fill
+    }
+
+    pub fn set_fill(&mut self, fill: bool) {
+        self.fill = fill;
+        self.apply_style_to_selected();
+    }
+
+    /// 矩形是否圆角。
+    pub fn round(&self) -> bool {
+        self.round
+    }
+
+    pub fn set_round(&mut self, round: bool) {
+        self.round = round;
+        self.apply_style_to_selected();
+    }
+
+    /// 选中标注和新标注共用一套样式；改样式时同步到已选中的那条。
+    fn apply_style_to_selected(&mut self) {
+        let Some(index) = self.selected else {
+            return;
+        };
+        let Some(before) = self.shapes.get(index).cloned() else {
+            return;
+        };
+        let mut after = before.clone();
+        let changed = match &mut after {
+            Shape::Rect {
+                stroke,
+                color,
+                fill,
+                round,
+                ..
+            } => {
+                *stroke = self.stroke;
+                *color = self.color;
+                *fill = self.fill;
+                *round = self.round;
+                true
+            }
+            Shape::Ellipse {
+                stroke,
+                color,
+                fill,
+                ..
+            } => {
+                *stroke = self.stroke;
+                *color = self.color;
+                *fill = self.fill;
+                true
+            }
+            Shape::Arrow { stroke, color, .. }
+            | Shape::Pen { stroke, color, .. }
+            | Shape::Highlight { stroke, color, .. } => {
+                *stroke = self.stroke;
+                *color = self.color;
+                true
+            }
+            Shape::Text { color, .. } => {
+                *color = self.color;
+                true
+            }
+            Shape::Mosaic { .. } => false,
+        };
+        if !changed || before == after {
+            return;
+        }
+        self.shapes[index] = after.clone();
+        self.history.push(Step::Replace {
+            index,
+            before,
+            after,
+        });
+        self.redo_stack.clear();
     }
 
     /// 清空所有标注。
@@ -681,20 +861,26 @@ pub fn wrap_text(text: &str, size: f32, limit: f64) -> String {
 /// 一条标注的外接矩形（逻辑点）。选择态画虚框、文字命中和缩放都要用。
 pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
     match shape {
-        Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => *rect,
+        Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
+            *rect
+        }
         Shape::Arrow { from, to, .. } => Rect::from_points(*from, *to),
         Shape::Pen { points, .. } | Shape::Highlight { points, .. } => points_bounds(points),
         Shape::Text {
-            origin,
-            text,
-            size,
+            origin, text, size, ..
         } => {
             let lines: Vec<&str> = text.split('\n').collect();
             let width = lines
                 .iter()
                 .map(|line| {
                     line.chars()
-                        .map(|c| if c.is_ascii() { f64::from(*size) * 0.55 } else { f64::from(*size) })
+                        .map(|c| {
+                            if c.is_ascii() {
+                                f64::from(*size) * 0.55
+                            } else {
+                                f64::from(*size)
+                            }
+                        })
                         .sum::<f64>()
                 })
                 .fold(f64::from(*size) * 0.4, f64::max);
@@ -712,8 +898,7 @@ fn points_bounds(points: &[Point<Logical>]) -> Rect<Logical> {
     let Some(first) = points.first() else {
         return Rect::new(0.0, 0.0, 0.0, 0.0);
     };
-    let (mut left, mut top, mut right, mut bottom) =
-        (first.x, first.y, first.x, first.y);
+    let (mut left, mut top, mut right, mut bottom) = (first.x, first.y, first.x, first.y);
     for point in points {
         left = left.min(point.x);
         top = top.min(point.y);
@@ -744,11 +929,9 @@ fn hit_shape(shapes: &[Shape], at: Point<Logical>) -> Option<usize> {
             Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Mosaic { .. } => true,
             Shape::Text { .. } => true,
             Shape::Arrow { from, to, .. } => distance_to_segment(at, *from, *to) <= pad,
-            Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
-                points.windows(2).any(|pair| {
-                    distance_to_segment(at, pair[0], pair[1]) <= pad
-                })
-            }
+            Shape::Pen { points, .. } | Shape::Highlight { points, .. } => points
+                .windows(2)
+                .any(|pair| distance_to_segment(at, pair[0], pair[1]) <= pad),
         };
         precise.then_some(index)
     })
@@ -1151,7 +1334,10 @@ mod tests {
         let Shape::Rect { rect, .. } = &a.shapes()[0] else {
             panic!("应是矩形");
         };
-        assert_eq!((rect.left(), rect.top()), (before.0 + 20.0, before.1 + 10.0));
+        assert_eq!(
+            (rect.left(), rect.top()),
+            (before.0 + 20.0, before.1 + 10.0)
+        );
 
         assert!(a.undo());
         let Shape::Rect { rect, .. } = &a.shapes()[0] else {
