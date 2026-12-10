@@ -166,11 +166,11 @@ pub const STYLE_COLORS: [fraqon_core::annotate::Rgba; 8] = [
     [28, 28, 30, 255],
 ];
 
-const STYLE_W: f32 = 392.0;
-const STYLE_H: f32 = 128.0;
-const STYLE_GAP: f32 = 6.0;
-/// 二级菜单整体缩到设计尺寸的 82%，贴着工具条但不抢画面。
-const STYLE_SCALE: f32 = 0.82;
+const STYLE_W: f32 = 286.0;
+const STYLE_H: f32 = 80.0;
+const STYLE_GAP: f32 = 5.0;
+/// 二级菜单整体缩到设计尺寸的 88%，贴着工具条但不抢画面。
+const STYLE_SCALE: f32 = 0.88;
 
 pub fn style_menu_rect(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
     let bar = toolbar_bar(viewport_w, viewport_h, selection);
@@ -189,10 +189,32 @@ pub fn style_menu_rect(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rec
 
 fn slider_track(menu: Rect, row: usize) -> Rect {
     Rect::from_xywh(
-        menu.left() + 58.0,
-        menu.top() + 16.0 + row as f32 * 28.0,
-        150.0,
+        menu.left() + 52.0,
+        menu.top() + 14.0 + row as f32 * 24.0,
+        90.0,
         3.0,
+    )
+}
+
+fn style_color_rect(menu: Rect, index: usize) -> Rect {
+    let sw = 16.0;
+    let gap = 8.0;
+    let col = index % 4;
+    let row = index / 4;
+    Rect::from_xywh(
+        menu.left() + 184.0 + col as f32 * (sw + gap),
+        menu.top() + 12.0 + row as f32 * 24.0,
+        sw,
+        sw,
+    )
+}
+
+fn style_toggle_rect(menu: Rect, row: usize) -> Rect {
+    Rect::from_xywh(
+        menu.left() + 184.0 + row as f32 * 48.0,
+        menu.top() + 56.0,
+        40.0,
+        16.0,
     )
 }
 
@@ -249,10 +271,9 @@ pub fn hit_style_menu(
     let px = (px - menu_screen.left()) / STYLE_SCALE;
     let py = (py - menu_screen.top()) / STYLE_SCALE;
     let menu = Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H);
-    // 右侧「实心 / 圆角」两个开关。椭圆没有圆角，箭头和画笔也不适用。
-    let toggle_x = menu.right() - 104.0;
+    // 颜色盘下方是「实心 / 圆角」开关。椭圆没有圆角，箭头和画笔也不适用。
     if matches!(tool, Tool::Rect | Tool::Ellipse) {
-        let fill_rect = Rect::from_xywh(toggle_x, menu.top() + 14.0, 92.0, 24.0);
+        let fill_rect = style_toggle_rect(menu, 0);
         if px >= fill_rect.left()
             && px <= fill_rect.right()
             && py >= fill_rect.top()
@@ -262,7 +283,7 @@ pub fn hit_style_menu(
         }
     }
     if tool == Tool::Rect {
-        let round_rect = Rect::from_xywh(toggle_x, menu.top() + 44.0, 92.0, 24.0);
+        let round_rect = style_toggle_rect(menu, 1);
         if px >= round_rect.left()
             && px <= round_rect.right()
             && py >= round_rect.top()
@@ -284,19 +305,9 @@ pub fn hit_style_menu(
             return Some(slider_style(row, t, tool));
         }
     }
-    // 与绘制保持同一套几何：两排四列。
-    let sw = 22.0;
-    let gap = 12.0;
-    let start_x = menu.left() + 58.0;
+    // 与绘制保持同一套几何：两排四列，缩小后放在滑杆右侧。
     for (i, color) in STYLE_COLORS.iter().enumerate() {
-        let col = i % 4;
-        let row = i / 4;
-        let r = Rect::from_xywh(
-            start_x + col as f32 * (sw + gap),
-            menu.top() + 70.0 + row as f32 * (sw + 6.0),
-            sw,
-            sw,
-        );
+        let r = style_color_rect(menu, i);
         if px >= r.left() && px <= r.right() && py >= r.top() && py <= r.bottom() {
             return Some(StyleHit::Color(*color));
         }
@@ -452,17 +463,17 @@ pub fn draw_toolbar(
 }
 
 fn draw_checkbox(canvas: &Canvas, (x, y): (f32, f32), label: &str, on: bool, theme: Theme) {
-    let box_rect = Rect::from_xywh(x, y, 15.0, 15.0);
+    let box_rect = Rect::from_xywh(x, y, 13.0, 13.0);
     let mut fill = Paint::default();
     fill.set_anti_alias(true);
     fill.set_color(skia_color(if on { theme.accent } else { theme.surface }));
-    canvas.draw_round_rect(box_rect, 3.5, 3.5, &fill);
+    canvas.draw_round_rect(box_rect, 3.0, 3.0, &fill);
     let mut edge = Paint::default();
     edge.set_anti_alias(true);
     edge.set_style(PaintStyle::Stroke);
     edge.set_stroke_width(1.0);
     edge.set_color(skia_color(if on { theme.accent } else { theme.border }));
-    canvas.draw_round_rect(box_rect, 3.5, 3.5, &edge);
+    canvas.draw_round_rect(box_rect, 3.0, 3.0, &edge);
     if on {
         let mut check = Paint::default();
         check.set_anti_alias(true);
@@ -470,21 +481,21 @@ fn draw_checkbox(canvas: &Canvas, (x, y): (f32, f32), label: &str, on: bool, the
         check.set_stroke_width(1.6);
         check.set_color(skia_color(Color::rgb(255, 255, 255)));
         canvas.draw_line(
-            (box_rect.left() + 3.0, box_rect.top() + 7.5),
-            (box_rect.left() + 6.3, box_rect.top() + 10.8),
+            (box_rect.left() + 2.5, box_rect.top() + 6.5),
+            (box_rect.left() + 5.5, box_rect.top() + 9.5),
             &check,
         );
         canvas.draw_line(
-            (box_rect.left() + 6.3, box_rect.top() + 10.8),
-            (box_rect.left() + 12.0, box_rect.top() + 4.2),
+            (box_rect.left() + 5.5, box_rect.top() + 9.5),
+            (box_rect.left() + 10.5, box_rect.top() + 3.5),
             &check,
         );
     }
-    let font = ui_font(11.0, false);
+    let font = ui_font(10.5, false);
     let mut text = Paint::default();
     text.set_anti_alias(true);
     text.set_color(skia_color(theme.text_primary));
-    canvas.draw_str(label, (x + 22.0, y + 11.5), &font, &text);
+    canvas.draw_str(label, (x + 18.0, y + 10.0), &font, &text);
 }
 
 fn draw_style_menu(
@@ -529,7 +540,7 @@ fn draw_style_menu(
     };
     canvas.draw_str(
         label,
-        (menu.left() + 12.0, menu.top() + 20.0),
+        (menu.left() + 10.0, menu.top() + 18.0),
         &title,
         &secondary,
     );
@@ -542,7 +553,7 @@ fn draw_style_menu(
     };
     canvas.draw_str(
         &value,
-        (menu.left() + 214.0, menu.top() + 20.0),
+        (menu.left() + 146.0, menu.top() + 18.0),
         &font,
         &primary,
     );
@@ -573,60 +584,31 @@ fn draw_style_menu(
     }
     canvas.draw_str(
         "不透明度",
-        (menu.left() + 12.0, menu.top() + 48.0),
+        (menu.left() + 10.0, menu.top() + 42.0),
         &title,
         &secondary,
     );
     canvas.draw_str(
         &format!("{:.0}", f32::from(view.color[3]) / 255.0 * 100.0),
-        (menu.left() + 214.0, menu.top() + 48.0),
+        (menu.left() + 146.0, menu.top() + 42.0),
         &font,
         &primary,
     );
 
-    // 实心 / 圆角开关，放在颜色盘右侧。
-    if matches!(view.tool, Tool::Rect | Tool::Ellipse) {
-        draw_checkbox(
-            canvas,
-            (menu.right() - 104.0, menu.top() + 20.0),
-            "实心",
-            view.fill,
-            theme,
-        );
-    }
-    if view.tool == Tool::Rect {
-        draw_checkbox(
-            canvas,
-            (menu.right() - 104.0, menu.top() + 50.0),
-            "圆角",
-            view.round,
-            theme,
-        );
-    }
-
-    // 颜色盘：两排，每排四个。
-    let sw = 22.0;
-    let gap = 12.0;
+    // 颜色盘缩小后放在滑杆右侧，两排四列。
     for (i, color) in STYLE_COLORS.iter().enumerate() {
-        let col = i % 4;
-        let row = i / 4;
-        let r = Rect::from_xywh(
-            menu.left() + 58.0 + col as f32 * (sw + gap),
-            menu.top() + 70.0 + row as f32 * (sw + 6.0),
-            sw,
-            sw,
-        );
+        let r = style_color_rect(menu, i);
         let mut fill = Paint::default();
         fill.set_anti_alias(true);
         fill.set_color(skia_color(rgba(*color)));
-        canvas.draw_round_rect(r, 7.0, 7.0, &fill);
+        canvas.draw_round_rect(r, 5.0, 5.0, &fill);
         if color[0] > 240 && color[1] > 240 && color[2] > 240 {
             let mut edge = Paint::default();
             edge.set_anti_alias(true);
             edge.set_style(PaintStyle::Stroke);
             edge.set_stroke_width(1.0);
             edge.set_color(skia_color(theme.border));
-            canvas.draw_round_rect(r, 7.0, 7.0, &edge);
+            canvas.draw_round_rect(r, 5.0, 5.0, &edge);
         }
         if color[..3] == view.color[..3] {
             let mut ring = Paint::default();
@@ -641,11 +623,21 @@ fn draw_style_menu(
                     r.width() + 4.0,
                     r.height() + 4.0,
                 ),
-                8.0,
-                8.0,
+                6.0,
+                6.0,
                 &ring,
             );
         }
+    }
+
+    // 实心 / 圆角开关，放在颜色盘下方。
+    if matches!(view.tool, Tool::Rect | Tool::Ellipse) {
+        let r = style_toggle_rect(menu, 0);
+        draw_checkbox(canvas, (r.left(), r.top()), "实心", view.fill, theme);
+    }
+    if view.tool == Tool::Rect {
+        let r = style_toggle_rect(menu, 1);
+        draw_checkbox(canvas, (r.left(), r.top()), "圆角", view.round, theme);
     }
     canvas.restore();
 }
@@ -877,11 +869,7 @@ pub fn tooltip_rect(button: Rect, w: f32, h: f32, viewport_w: f32, viewport_h: f
     // 提示卡固定在工具条上方；只有在屏幕顶端实在放不下时才贴到安全区内，
     // 不再翻到工具条下面。
     let above = button.top - gap - h;
-    let top = if above >= margin {
-        above
-    } else {
-        margin
-    };
+    let top = if above >= margin { above } else { margin };
     let _ = viewport_h;
     Rect::from_xywh(left, top, w, h)
 }
@@ -1923,10 +1911,11 @@ mod tests {
     fn style_menu_hits_second_color_row_and_toggles() {
         let selection = Rect::from_xywh(200.0, 200.0, 500.0, 300.0);
         let menu = style_menu_rect(1280.0, 900.0, selection);
-        let to_screen = |x: f32, y: f32| {
+        let local = Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H);
+        let to_screen = |r: Rect| {
             (
-                menu.left() + x * STYLE_SCALE,
-                menu.top() + y * STYLE_SCALE,
+                menu.left() + r.center_x() * STYLE_SCALE,
+                menu.top() + r.center_y() * STYLE_SCALE,
             )
         };
         // 第二排的颜色（索引 6 落在第二排第三列）也要能点中。
@@ -1936,7 +1925,7 @@ mod tests {
                 1280.0,
                 900.0,
                 selection,
-                to_screen(58.0 + 2.0 * 34.0 + 11.0, 70.0 + 28.0 + 11.0),
+                to_screen(style_color_rect(local, 6)),
                 Tool::Rect,
                 3.0,
             ),
@@ -1947,7 +1936,7 @@ mod tests {
                 1280.0,
                 900.0,
                 selection,
-                to_screen(STYLE_W - 104.0 + 10.0, 14.0 + 10.0),
+                to_screen(style_toggle_rect(local, 0)),
                 Tool::Rect,
                 3.0,
             ),
@@ -1958,7 +1947,7 @@ mod tests {
                 1280.0,
                 900.0,
                 selection,
-                to_screen(STYLE_W - 104.0 + 10.0, 44.0 + 10.0),
+                to_screen(style_toggle_rect(local, 1)),
                 Tool::Rect,
                 3.0,
             ),
