@@ -475,6 +475,10 @@ struct App {
     plugin_updates: Vec<PluginUpdate>,
     /// 下一次轮询剪贴板的时间。
     clip_next: Instant,
+    /// 下一次自动检查更新的时间。启动 8 秒后先查一次，之后每 24 小时一次。
+    update_next: Instant,
+    /// 这次检查是不是后台自动触发：是的话「已是最新 / 网络失败」不弹通知。
+    update_check_silent: bool,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
     want_exclude_panel: bool,
     /// 关掉最后一个窗口后，隔一小会儿再退回 Accessory。
@@ -559,6 +563,8 @@ impl App {
             plugin_hotkey_map: Vec::new(),
             plugin_updates: Vec::new(),
             clip_next: Instant::now(),
+            update_next: Instant::now() + std::time::Duration::from_secs(8),
+            update_check_silent: true,
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
             downgrade_at: None,
@@ -3416,7 +3422,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::NewNote) => self.open_note(event_loop),
             AppEvent::PaletteRun(index) => self.run_palette(event_loop, index),
             AppEvent::OpenMarket => self.open_market(event_loop),
-            AppEvent::CheckUpdate => self.check_update(),
+            AppEvent::CheckUpdate => self.check_update(false),
             AppEvent::CheckPluginUpdates => self.check_plugin_updates(),
             AppEvent::UpdateInstall(release) => {
                 tracing::info!("开始下载更新 {}", release.version);
@@ -3576,6 +3582,11 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let now = Instant::now();
+        // 自动检查更新：启动后先静默查一次，之后每 24 小时一次。
+        if now >= self.update_next {
+            self.update_next = now + std::time::Duration::from_secs(24 * 60 * 60);
+            self.check_update(true);
+        }
         // 页内提示条 4 秒后自己消失，不用用户手动关。
         if let Some(at) = self.prefs_notice_at
             && now.duration_since(at) > std::time::Duration::from_secs(4)
@@ -3673,7 +3684,8 @@ impl ApplicationHandler<AppEvent> for App {
         let mut deadline = self
             .clip_next
             .min(self.collect_next)
-            .min(self.shelf_edge_next);
+            .min(self.shelf_edge_next)
+            .min(self.update_next);
         if let Some((due, _)) = self.pending {
             deadline = deadline.min(due);
         }
@@ -4237,9 +4249,10 @@ impl App {
         }
     }
 
-    fn check_update(&mut self) {
+    fn check_update(&mut self, silent: bool) {
+        self.update_check_silent = silent;
         let url = crate::updates::index_url(&self.settings.update_url);
-        tracing::info!("检查更新：拉清单 {url}");
+        tracing::info!("检查更新：拉清单 {url}（{}）", if silent { "自动" } else { "手动" });
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let result = crate::updates::fetch(&url);
@@ -4260,15 +4273,26 @@ impl App {
                     self.confirm_update(event_loop, release);
                 } else {
                     tracing::info!("已是最新版本 {}", crate::updates::current());
-                    notify(
-                        "Fraqon",
-                        &format!("已是最新版本 {}", crate::updates::current()),
-                    );
+                    if !self.update_check_silent {
+                        let msg = format!("已是最新版本 {}", crate::updates::current());
+                        if self.prefs.is_some() {
+                            self.show_prefs_notice(&msg);
+                        } else {
+                            notify("Fraqon", &msg);
+                        }
+                    }
                 }
             }
             Err(err) => {
                 tracing::error!("检查更新失败：{err}");
-                notify("Fraqon", &format!("检查更新失败：{err}"));
+                if !self.update_check_silent {
+                    let msg = format!("检查更新失败：{err}");
+                    if self.prefs.is_some() {
+                        self.show_prefs_notice(&msg);
+                    } else {
+                        notify("Fraqon", &msg);
+                    }
+                }
             }
         }
     }
