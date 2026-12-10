@@ -422,6 +422,8 @@ struct App {
     color_picker_open: bool,
     /// 上一轮从取色器读到的 RGB，避免每帧都重设颜色。
     picker_rgb: Option<[u8; 3]>,
+    /// 截图开始时最前面的那个 App，会话结束要把焦点还给它。
+    return_pid: Option<i32>,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
     /// 贴图缩放节流：最近一次真正改尺寸的时刻，以及是否已经排了一个延迟刷新。
@@ -543,6 +545,7 @@ impl App {
             drawing: false,
             style_open: false,
             style_drag: None,
+            return_pid: None,
             color_picker_open: false,
             picker_rgb: None,
             pins: Vec::new(),
@@ -931,6 +934,8 @@ impl App {
         );
         window.set_cursor(CursorIcon::Crosshair);
         cover_screen(&window, size, scale, origin);
+        // 记下此刻的前台 App：覆盖层会暂时激活自己，收尾时把焦点还回去。
+        self.return_pid = Self::frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32);
         activate_app();
 
         let presenter = Presenter::new(&window, size.width, size.height, self.scale);
@@ -1035,6 +1040,10 @@ impl App {
         self.presenter = None;
         self.window = None;
         self.renderer = None;
+        // 会话结束，把前台交还给按快捷键时正在用的那个 App，别让它丢掉焦点。
+        if let Some(pid) = self.return_pid.take() {
+            Self::reactivate_app(pid);
+        }
         self.frame = None;
         self.scene.backdrop = None;
         self.selection.cancel();
@@ -1427,7 +1436,7 @@ impl App {
     /// 打开 macOS 系统取色器，并把它当前颜色设成标注色。
     fn open_color_picker(&mut self) {
         use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSColor, NSColorPanel, NSModalPanelWindowLevel};
+        use objc2_app_kit::{NSColor, NSColorPanel, NSStatusWindowLevel};
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
@@ -1441,8 +1450,8 @@ impl App {
         );
         panel.setColor(&color);
         panel.setContinuous(true);
-        // 覆盖层是 AlwaysOnTop，面板必须再高一级才不会被盖住。
-        panel.setLevel(NSModalPanelWindowLevel);
+        // 覆盖层在菜单栏之上（StatusWindowLevel+1），取色面板还要再高一级。
+        panel.setLevel(NSStatusWindowLevel + 2);
         panel.makeKeyAndOrderFront(None);
         self.color_picker_open = true;
         self.picker_rgb = Some([c[0], c[1], c[2]]);
@@ -4976,6 +4985,18 @@ impl App {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
         let pid = app.processIdentifier();
         (pid > 0).then_some(pid)
+    }
+
+    /// 把焦点还给指定进程。覆盖层只是临时借用前台，用完就归还。
+    fn reactivate_app(pid: i32) {
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        if pid <= 0 {
+            return;
+        }
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+            return;
+        };
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
     }
 
     /// 写回剪贴板后发一次 ⌘V。延迟到面板收起、焦点交回去再发。
