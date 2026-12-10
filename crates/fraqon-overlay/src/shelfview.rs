@@ -10,8 +10,8 @@ use crate::annotate::ui_font;
 
 /// 绳子两端挂在菜单栏下沿（窗内 y=0）。
 const ROPE_TOP: f32 = 0.0;
-/// 两个挂钩离屏幕左右边的比例：绳从导航栏垂下，不横穿整块屏幕。
-const ANCHOR: f32 = 0.16;
+/// 绳子两端几乎贴住屏幕左右边：整条绳从左到右铺满。
+const ROPE_INSET: f32 = 8.0;
 /// 绳子中段下垂量，越大越像晾衣绳。
 const SAG: f32 = 96.0;
 /// 相框外径（含白边）。
@@ -75,8 +75,7 @@ pub struct Layout {
 
 /// 绳子两个挂钩的横坐标：从菜单栏下沿垂下来的两个点。
 pub fn anchors(lw: f32) -> (f32, f32) {
-    let inset = (lw * ANCHOR).max(56.0);
-    (inset, (lw - inset).max(inset + 40.0))
+    (ROPE_INSET, (lw - ROPE_INSET).max(ROPE_INSET + 40.0))
 }
 
 /// 绳子的纵坐标：两端挂在菜单栏下沿（y=0），中间下垂 SAG。
@@ -100,17 +99,23 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
             empty: (lw / 2.0, ROPE_TOP + SAG + 24.0),
         };
     }
-    // 卡片挂在两个挂钩之间，靠近两端时不会被裁到屏幕外。
+    // 卡片从左到右铺满整条绳：卡宽固定，剩下宽度均分成间距。
     let (left_anchor, right_anchor) = anchors(lw);
     let usable = (right_anchor - left_anchor - MARGIN * 2.0).max(1.0);
-    let gap = if count > 1 {
-        ((usable - 84.0 * count as f32) / (count as f32 - 1.0)).clamp(26.0, 44.0)
+    let mut cw = card_w.clamp(84.0, 150.0);
+    let mut gap = if count > 1 {
+        ((usable - cw * count as f32) / (count as f32 - 1.0)).clamp(8.0, 90.0)
     } else {
-        44.0
+        0.0
     };
-    let cw = ((usable - gap * (count as f32 - 1.0)) / count as f32).clamp(84.0, card_w.max(84.0));
-    let total = cw * count as f32 + gap * (count as f32 - 1.0);
-    let left = (lw - total) / 2.0;
+    let mut total = cw * count as f32 + gap * (count as f32 - 1.0);
+    if total > usable && count > 1 {
+        // 张数太多时先收窄卡片，保证首尾都能贴到绳的两端。
+        cw = ((usable - gap * (count as f32 - 1.0)) / count as f32).clamp(84.0, cw);
+        gap = ((usable - cw * count as f32) / (count as f32 - 1.0)).max(8.0);
+        total = cw * count as f32 + gap * (count as f32 - 1.0);
+    }
+    let left = left_anchor + MARGIN + (usable - total).max(0.0) / 2.0;
     let ch = cw * (CARD_H / CARD_W);
     let mut cards = Vec::with_capacity(count);
     for index in 0..count {
