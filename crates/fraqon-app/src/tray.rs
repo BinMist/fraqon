@@ -11,6 +11,7 @@ use crate::AppEvent;
 /// 建托盘图标，并把「点图标」投回事件循环。面板内容在外面按需现拼。
 pub(crate) fn build(
     proxy: winit::event_loop::EventLoopProxy<AppEvent>,
+    area_hotkey: &str,
 ) -> Result<TrayIcon, String> {
     // 点图标就开面板。左键右键都算：系统菜单已经拆掉，右键没有别的含义。
     tray_icon::TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
@@ -25,7 +26,7 @@ pub(crate) fn build(
     }));
 
     let icon = TrayIconBuilder::new()
-        .with_tooltip("Fraqon · 按 F1 截图")
+        .with_tooltip(format!("Fraqon · 按 {area_hotkey} 截图"))
         // 模板图：由系统按菜单栏明暗自动反色，不用准备两套图。
         .with_icon_templated(glyph_icon()?)
         .build()

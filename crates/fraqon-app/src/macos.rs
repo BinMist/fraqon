@@ -813,7 +813,8 @@ impl App {
             });
         }
 
-        match crate::tray::build(self.proxy.clone()) {
+        let area_hotkey = self.settings.hotkeys.area.label();
+        match crate::tray::build(self.proxy.clone(), &area_hotkey) {
             Ok(tray) => {
                 self.tray = Some(tray);
                 tracing::info!("托盘就绪");
@@ -2139,7 +2140,8 @@ impl App {
             let _ = tray.set_tooltip(Some("Fraqon · 正在录屏，点此停止"));
         } else {
             let _ = tray.set_title(None::<&str>);
-            let _ = tray.set_tooltip(Some("Fraqon · 按 F1 截图"));
+            let hotkey = self.settings.hotkeys.area.label();
+            let _ = tray.set_tooltip(Some(format!("Fraqon · 按 {hotkey} 截图")));
         }
     }
 
