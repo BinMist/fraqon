@@ -167,7 +167,7 @@ fn web_ring_radius(ring: usize, lh: f32) -> f32 {
 }
 
 /// 九根主丝的张角（度），从最左到最右；比原来更密，接近真实圆网的丝距。
-pub const WEB_SPOKES: [f32; 9] = [-22.0, -16.5, -11.0, -5.5, 0.0, 5.5, 11.0, 16.5, 22.0];
+pub const WEB_SPOKES: [f32; 0] = [];
 
 pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
     layout_photos(lw, lh, &vec![false; count], card_w)
@@ -413,6 +413,19 @@ fn draw_wraps(canvas: &Canvas, cw: f32, ch: f32, pivot_x: f32, thread: Color, re
     canvas.draw_circle(anchor, 1.2, &dew);
 }
 
+/// 真实蛛网素材：一次性解码，作为整张网的质感底。矢量丝只留很淡的一层，
+/// 负责风动、捕获时的几何变化，不再靠圆圈线框撑“真实感”。
+fn web_texture() -> Option<&'static skia_safe::Image> {
+    static TEXTURE: std::sync::OnceLock<Option<skia_safe::Image>> = std::sync::OnceLock::new();
+    TEXTURE
+        .get_or_init(|| {
+            skia_safe::Image::from_encoded(skia_safe::Data::new_copy(include_bytes!(
+                "../assets/spiderweb.png"
+            )))
+        })
+        .as_ref()
+}
+
 pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene: &Scene) {
     let Some(mut surface) = skia_safe::surfaces::wrap_pixels(
         &ImageInfo::new(
@@ -502,9 +515,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         Color::from_argb(130, 74, 80, 90)
     };
     let core = if dark {
-        Color::from_argb(215, 250, 252, 255)
+        Color::from_argb(70, 250, 252, 255)
     } else {
-        Color::from_argb(232, 252, 253, 255)
+        Color::from_argb(52, 252, 253, 255)
     };
     let halo = if dark {
         Color::from_argb(44, 0, 0, 0)
@@ -513,6 +526,26 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     };
     let hub = (rope_x(lw), 1.5);
     let web_len = (lh - 18.0).max(200.0);
+
+    // 真实蛛网铺底：素材中心对准托盘图标，整张网随一阵风轻轻偏移。
+    if let Some(texture) = web_texture() {
+        let tw = lw * 1.20;
+        let th = tw * 1400.0 / 933.0;
+        let left = hub.0 - tw / 2.0 + (wind * 0.55).sin() * 2.0;
+        let top = 26.0 - th * 0.31;
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        // 白底素材用正片叠底：白色完全让位，只留下深灰丝线，整窗仍然透明。
+        paint.set_blend_mode(skia_safe::BlendMode::Multiply);
+        paint.set_alpha(165);
+        canvas.draw_image_rect_with_sampling_options(
+            texture,
+            None,
+            Rect::from_xywh(left, top, tw, th),
+            skia_safe::SamplingOptions::from(skia_safe::CubicResampler::catmull_rom()),
+            &paint,
+        );
+    }
 
     let mut under = Paint::default();
     under.set_anti_alias(true);
@@ -680,6 +713,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         let hovered = scene.hover == Some(card.index);
         let cw = card.rect.width();
         let ch = card.rect.height();
+        let save_before = canvas.save_count();
         canvas.save();
         // 悬停只改投影和叉号，不动位置：照片永远沿着绳左右慢慢摇，不会上下跳。
         let (dx, dangle) = card_swing(card.index);
@@ -995,12 +1029,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             canvas.draw_line((cxx - d, cyy - d), (cxx + d, cyy + d), &cross);
             canvas.draw_line((cxx - d, cyy + d), (cxx + d, cyy - d), &cross);
         }
-        // 下落卡片多开了一层 alpha layer，必须单独还回去；否则后面的卡和页码
-        // 会一直留在淡出层里，整张网都被压灰。
-        if drop.is_some() {
-            canvas.restore();
-        }
-        canvas.restore();
+        // 不管中间开了多少层（卡片 save、下落卡片的 alpha layer），都回到进门前的状态；
+        // 少还一层就会把后面的卡片和页码留在半透明层里，整张网发灰。
+        canvas.restore_to_count(save_before);
     }
 
     // 页码：网底三颗露珠，当前页更亮；上方左侧标出这一页的时间层。
