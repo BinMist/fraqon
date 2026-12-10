@@ -2022,17 +2022,10 @@ impl App {
                         if system_audio { "开" } else { "关" },
                         if mic { "开" } else { "关" },
                     );
-                    let mut tips = vec![format.label()];
-                    if system_audio {
-                        tips.push("系统声");
-                    }
-                    if mic {
-                        tips.push("麦克风");
-                    }
-                    notify(
-                        "Fraqon",
-                        &format!("开始录屏（{}），再按一次停止", tips.join(" · ")),
-                    );
+                    // 录屏开始/结束不再走 osascript 通知：那会每次都拉起
+                    // 「脚本工具」，在活动监视器/权限提示里很突兀。菜单栏的
+                    // 录制指示圆点和录完的右下角预览已经足够反馈。
+                    let _ = (format.label(), system_audio, mic);
                     self.recorder = Some(Recording {
                         child,
                         stop_file: Some(stop_file),
@@ -2066,7 +2059,6 @@ impl App {
         match command.spawn() {
             Ok(child) => {
                 tracing::info!("录屏开始（screencapture 兜底）：{}", path.display());
-                notify("Fraqon", "开始录屏，再按一次停止");
                 self.recorder = Some(Recording {
                     child,
                     stop_file: None,
@@ -2140,7 +2132,6 @@ impl App {
                 }
             }
         }
-        notify("Fraqon", "录屏已停止，存到 ~/Movies/Fraqon");
         tracing::info!("录屏已停止：{}", recording.out.display());
         // 像 macOS 原生录屏一样，录完只在右下角浮一张预览，不抢前台。
         // 动图已经是最终形态（抽帧转码过），不再进裁剪压缩。
