@@ -169,19 +169,22 @@ pub const STYLE_COLORS: [fraqon_core::annotate::Rgba; 8] = [
 const STYLE_W: f32 = 392.0;
 const STYLE_H: f32 = 128.0;
 const STYLE_GAP: f32 = 6.0;
+/// 二级菜单整体缩到设计尺寸的 82%，贴着工具条但不抢画面。
+const STYLE_SCALE: f32 = 0.82;
 
 pub fn style_menu_rect(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
     let bar = toolbar_bar(viewport_w, viewport_h, selection);
-    let w = STYLE_W.min((viewport_w - 16.0).max(1.0));
+    let w = (STYLE_W * STYLE_SCALE).min((viewport_w - 16.0).max(1.0));
+    let h = STYLE_H * STYLE_SCALE;
     let x = bar.left().clamp(8.0, (viewport_w - w - 8.0).max(8.0));
     let below = bar.bottom() + STYLE_GAP;
-    let above = bar.top() - STYLE_GAP - STYLE_H;
-    let y = if below + STYLE_H <= viewport_h - 8.0 {
+    let above = bar.top() - STYLE_GAP - h;
+    let y = if below + h <= viewport_h - 8.0 {
         below
     } else {
         above.max(8.0)
     };
-    Rect::from_xywh(x, y, w, STYLE_H)
+    Rect::from_xywh(x, y, w, h)
 }
 
 fn slider_track(menu: Rect, row: usize) -> Rect {
@@ -193,6 +196,38 @@ fn slider_track(menu: Rect, row: usize) -> Rect {
     )
 }
 
+fn slider_style(row: usize, t: f32, tool: Tool) -> StyleHit {
+    if row == 0 {
+        if tool == Tool::Text {
+            StyleHit::TextSize(
+                fraqon_core::annotate::MIN_TEXT_SIZE
+                    + (fraqon_core::annotate::MAX_TEXT_SIZE - fraqon_core::annotate::MIN_TEXT_SIZE)
+                        * t,
+            )
+        } else {
+            StyleHit::Stroke(1.0 + 23.0 * t)
+        }
+    } else {
+        StyleHit::Opacity((15.0 + 85.0 * t).round() as u8)
+    }
+}
+
+/// 拖动滑杆时按横坐标求值。拖出两端也按 0..1 夹住，这是滑杆该有的手感。
+pub fn style_slider_value(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    row: usize,
+    px: f32,
+    tool: Tool,
+) -> Option<StyleHit> {
+    let menu_screen = style_menu_rect(viewport_w, viewport_h, selection);
+    let local_x = (px - menu_screen.left()) / STYLE_SCALE;
+    let track = slider_track(Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H), row);
+    let t = ((local_x - track.left()) / track.width()).clamp(0.0, 1.0);
+    Some(slider_style(row, t, tool))
+}
+
 /// 命中二级菜单。返回具体操作；点在菜单空白处返回 `None` 但调用方仍应吞掉这次点击。
 pub fn hit_style_menu(
     viewport_w: f32,
@@ -202,10 +237,18 @@ pub fn hit_style_menu(
     tool: Tool,
     _current: f32,
 ) -> Option<StyleHit> {
-    let menu = style_menu_rect(viewport_w, viewport_h, selection);
-    if px < menu.left() || px > menu.right() || py < menu.top() || py > menu.bottom() {
+    let menu_screen = style_menu_rect(viewport_w, viewport_h, selection);
+    if px < menu_screen.left()
+        || px > menu_screen.right()
+        || py < menu_screen.top()
+        || py > menu_screen.bottom()
+    {
         return None;
     }
+    // 换算回菜单内部的设计坐标。
+    let px = (px - menu_screen.left()) / STYLE_SCALE;
+    let py = (py - menu_screen.top()) / STYLE_SCALE;
+    let menu = Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H);
     // 右侧「实心 / 圆角」两个开关。椭圆没有圆角，箭头和画笔也不适用。
     let toggle_x = menu.right() - 104.0;
     if matches!(tool, Tool::Rect | Tool::Ellipse) {
@@ -238,20 +281,7 @@ pub fn hit_style_menu(
         );
         if px >= hit.left() && px <= hit.right() && py >= hit.top() && py <= hit.bottom() {
             let t = ((px - track.left()) / track.width()).clamp(0.0, 1.0);
-            return Some(if row == 0 {
-                if tool == Tool::Text {
-                    StyleHit::TextSize(
-                        fraqon_core::annotate::MIN_TEXT_SIZE
-                            + (fraqon_core::annotate::MAX_TEXT_SIZE
-                                - fraqon_core::annotate::MIN_TEXT_SIZE)
-                                * t,
-                    )
-                } else {
-                    StyleHit::Stroke(1.0 + 23.0 * t)
-                }
-            } else {
-                StyleHit::Opacity((15.0 + 85.0 * t).round() as u8)
-            });
+            return Some(slider_style(row, t, tool));
         }
     }
     // 与绘制保持同一套几何：两排四列。
@@ -466,7 +496,12 @@ fn draw_style_menu(
     view: &AnnotateView,
 ) {
     use fraqon_core::annotate::{MAX_TEXT_SIZE, MIN_TEXT_SIZE};
-    let menu = style_menu_rect(viewport_w, viewport_h, selection);
+    let menu_screen = style_menu_rect(viewport_w, viewport_h, selection);
+    // 内部仍按 392×128 设计尺寸绘制，整体缩放后命中与视觉共用同一套几何。
+    canvas.save();
+    canvas.translate((menu_screen.left(), menu_screen.top()));
+    canvas.scale((STYLE_SCALE, STYLE_SCALE));
+    let menu = Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H);
     let mut bg = Paint::default();
     bg.set_anti_alias(true);
     bg.set_color(skia_color(theme.surface_raised));
@@ -490,7 +525,7 @@ fn draw_style_menu(
     let label = if view.tool == Tool::Text {
         "字号"
     } else {
-        "大小"
+        "粗细"
     };
     canvas.draw_str(
         label,
@@ -612,6 +647,7 @@ fn draw_style_menu(
             );
         }
     }
+    canvas.restore();
 }
 
 fn draw_toolbar_scaled(
@@ -623,10 +659,10 @@ fn draw_toolbar_scaled(
     view: &AnnotateView,
     hover: Option<ToolbarButton>,
 ) {
-    let bar = toolbar_bar(viewport_w, viewport_h, selection);
-    // 在显示位置铺开后按设计坐标绘制：之后的图标、圆角、提示卡都随 transform 等比缩小。
+    let bar_screen = toolbar_bar(viewport_w, viewport_h, selection);
+    // 在显示位置铺开后按设计坐标绘制：之后的图标、圆角都随 transform 等比缩小。
     canvas.save();
-    canvas.translate((bar.left(), bar.top()));
+    canvas.translate((bar_screen.left(), bar_screen.top()));
     canvas.scale((TOOLBAR_SCALE, TOOLBAR_SCALE));
     let (base_w, base_h) = toolbar_base_size();
     let bar = Rect::from_xywh(0.0, 0.0, base_w, base_h);
@@ -692,18 +728,27 @@ fn draw_toolbar_scaled(
         x += w + GAP;
     }
 
+    canvas.restore();
+
+    // 提示卡画在工具条上方，并且脱离工具条的缩放变换：之前画在变换里，
+    // 按钮的局部 y 只有 4，判断「上方放不下」后总是翻到工具条下面。
     if let Some((button, rect)) = hovered {
+        let screen = Rect::from_xywh(
+            bar_screen.left() + rect.left() * TOOLBAR_SCALE,
+            bar_screen.top() + rect.top() * TOOLBAR_SCALE,
+            rect.width() * TOOLBAR_SCALE,
+            rect.height() * TOOLBAR_SCALE,
+        );
         draw_tooltip(
             canvas,
             button,
-            rect,
-            viewport_w / TOOLBAR_SCALE,
-            viewport_h / TOOLBAR_SCALE,
+            screen,
+            viewport_w,
+            viewport_h,
             theme,
             &view.tool_keys,
         );
     }
-    canvas.restore();
 }
 
 /// 悬停提示卡：白色卡片 + 工具名 + 「快捷键」+ 键帽。
@@ -829,12 +874,15 @@ pub fn tooltip_rect(button: Rect, w: f32, h: f32, viewport_w: f32, viewport_h: f
     let margin = 8.0;
     let gap = 10.0;
     let left = (button.center_x() - w / 2.0).clamp(margin, (viewport_w - margin - w).max(margin));
+    // 提示卡固定在工具条上方；只有在屏幕顶端实在放不下时才贴到安全区内，
+    // 不再翻到工具条下面。
     let above = button.top - gap - h;
     let top = if above >= margin {
         above
     } else {
-        (button.bottom + gap).min(viewport_h - margin - h)
+        margin
     };
+    let _ = viewport_h;
     Rect::from_xywh(left, top, w, h)
 }
 
@@ -1792,10 +1840,9 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_flips_below_when_the_toolbar_is_near_the_top() {
+    fn tooltip_clamps_to_the_top_instead_of_flipping_below() {
         let tip = tooltip_rect(btn(600.0, 40.0), 120.0, 60.0, 1512.0, 982.0);
-        assert!(tip.top > 74.0, "翻到按钮下方");
-        assert!(tip.top <= 982.0 - 8.0 - 60.0);
+        assert_eq!(tip.top, 8.0, "顶部放不下时贴安全区，不翻到工具条下面");
     }
 
     #[test]
@@ -1876,6 +1923,12 @@ mod tests {
     fn style_menu_hits_second_color_row_and_toggles() {
         let selection = Rect::from_xywh(200.0, 200.0, 500.0, 300.0);
         let menu = style_menu_rect(1280.0, 900.0, selection);
+        let to_screen = |x: f32, y: f32| {
+            (
+                menu.left() + x * STYLE_SCALE,
+                menu.top() + y * STYLE_SCALE,
+            )
+        };
         // 第二排的颜色（索引 6 落在第二排第三列）也要能点中。
         let color = STYLE_COLORS[6];
         assert_eq!(
@@ -1883,10 +1936,7 @@ mod tests {
                 1280.0,
                 900.0,
                 selection,
-                (
-                    menu.left() + 58.0 + 2.0 * 34.0 + 11.0,
-                    menu.top() + 70.0 + 28.0 + 11.0
-                ),
+                to_screen(58.0 + 2.0 * 34.0 + 11.0, 70.0 + 28.0 + 11.0),
                 Tool::Rect,
                 3.0,
             ),
@@ -1897,7 +1947,7 @@ mod tests {
                 1280.0,
                 900.0,
                 selection,
-                (menu.right() - 104.0 + 10.0, menu.top() + 14.0 + 10.0),
+                to_screen(STYLE_W - 104.0 + 10.0, 14.0 + 10.0),
                 Tool::Rect,
                 3.0,
             ),
@@ -1908,7 +1958,7 @@ mod tests {
                 1280.0,
                 900.0,
                 selection,
-                (menu.right() - 104.0 + 10.0, menu.top() + 44.0 + 10.0),
+                to_screen(STYLE_W - 104.0 + 10.0, 44.0 + 10.0),
                 Tool::Rect,
                 3.0,
             ),

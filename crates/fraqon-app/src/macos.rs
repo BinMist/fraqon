@@ -416,6 +416,8 @@ struct App {
     drawing: bool,
     /// 标注工具的颜色 / 粗细二级菜单是否展开。
     style_open: bool,
+    /// 正在拖动的样式滑杆：0 粗细 / 字号，1 不透明度。
+    style_drag: Option<usize>,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
     /// 贴图缩放节流：最近一次真正改尺寸的时刻，以及是否已经排了一个延迟刷新。
@@ -536,6 +538,7 @@ impl App {
             modifiers: ModifiersState::empty(),
             drawing: false,
             style_open: false,
+            style_drag: None,
             pins: Vec::new(),
             pin_zoom_at: None,
             pin_zoom_scheduled: false,
@@ -1268,6 +1271,7 @@ impl App {
                 | fraqon_core::annotate::Tool::Pen
                 | fraqon_core::annotate::Tool::Highlight
         );
+        self.style_drag = None;
         if let Some(window) = self.window.as_ref() {
             window.set_cursor(CursorIcon::Default);
         }
@@ -1356,29 +1360,12 @@ impl App {
                     self.annotator.stroke(),
                 ) {
                     use fraqon_overlay::annotate::StyleHit;
-                    match style {
-                        StyleHit::Stroke(width) => self.annotator.set_stroke(width),
-                        StyleHit::TextSize(size) => self.annotator.set_text_size(size),
-                        StyleHit::Opacity(percent) => {
-                            let mut color = self.annotator.color();
-                            color[3] = ((f32::from(percent) / 100.0) * 255.0).round() as u8;
-                            self.annotator.set_color(color);
-                        }
-                        StyleHit::Color(mut color) => {
-                            if self.annotator.tool() == fraqon_core::annotate::Tool::Highlight {
-                                color[3] = 150;
-                            }
-                            self.annotator.set_color(color);
-                        }
-                        StyleHit::ToggleFill => {
-                            let fill = self.annotator.fill();
-                            self.annotator.set_fill(!fill);
-                        }
-                        StyleHit::ToggleRound => {
-                            let round = self.annotator.round();
-                            self.annotator.set_round(!round);
-                        }
-                    }
+                    self.style_drag = match style {
+                        StyleHit::Stroke(_) | StyleHit::TextSize(_) => Some(0),
+                        StyleHit::Opacity(_) => Some(1),
+                        _ => None,
+                    };
+                    self.apply_style_hit(style);
                     self.sync_annotate_view();
                     self.redraw();
                 }
@@ -1386,6 +1373,7 @@ impl App {
             }
             // 点到菜单外面：只收起菜单，不顺手画一笔。
             self.style_open = false;
+            self.style_drag = None;
             self.sync_annotate_view();
             self.redraw();
             return;
@@ -1427,6 +1415,34 @@ impl App {
         }
         self.sync_annotate_view();
         self.redraw();
+    }
+
+    /// 把二级菜单里的一次操作落到标注器上。
+    fn apply_style_hit(&mut self, style: fraqon_overlay::annotate::StyleHit) {
+        use fraqon_overlay::annotate::StyleHit;
+        match style {
+            StyleHit::Stroke(width) => self.annotator.set_stroke(width),
+            StyleHit::TextSize(size) => self.annotator.set_text_size(size),
+            StyleHit::Opacity(percent) => {
+                let mut color = self.annotator.color();
+                color[3] = ((f32::from(percent) / 100.0) * 255.0).round() as u8;
+                self.annotator.set_color(color);
+            }
+            StyleHit::Color(mut color) => {
+                if self.annotator.tool() == fraqon_core::annotate::Tool::Highlight {
+                    color[3] = 150;
+                }
+                self.annotator.set_color(color);
+            }
+            StyleHit::ToggleFill => {
+                let fill = self.annotator.fill();
+                self.annotator.set_fill(!fill);
+            }
+            StyleHit::ToggleRound => {
+                let round = self.annotator.round();
+                self.annotator.set_round(!round);
+            }
+        }
     }
 
     fn toolbar_action(
@@ -3353,6 +3369,29 @@ impl ApplicationHandler<AppEvent> for App {
                         self.annotator
                             .drag(Point::new(p.x - sel.left(), p.y - sel.top()));
                     }
+                    if self.style_open
+                        && let Some(row) = self.style_drag
+                        && let Some(sel) = self.selection_logical
+                    {
+                        let vw = (self.size.width as f64 / self.scale) as f32;
+                        let vh = (self.size.height as f64 / self.scale) as f32;
+                        let selection = skia_safe::Rect::from_ltrb(
+                            sel.left() as f32,
+                            sel.top() as f32,
+                            sel.right() as f32,
+                            sel.bottom() as f32,
+                        );
+                        if let Some(style) = fraqon_overlay::annotate::style_slider_value(
+                            vw,
+                            vh,
+                            selection,
+                            row,
+                            p.x as f32,
+                            self.annotator.tool(),
+                        ) {
+                            self.apply_style_hit(style);
+                        }
+                    }
                     self.scene.hover = self.hit_toolbar(position);
                     self.sync_annotate_view();
                 } else {
@@ -3386,6 +3425,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 ElementState::Released => {
                     if self.editing() {
+                        self.style_drag = None;
                         if self.drawing {
                             self.drawing = false;
                             if self.annotator.release() {
