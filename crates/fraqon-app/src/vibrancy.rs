@@ -11,8 +11,8 @@
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSAutoresizingMaskOptions, NSColor, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -57,8 +57,7 @@ pub(crate) fn install_rounded(window: &Window, inset: f32, radius: f32) {
         effect.setState(NSVisualEffectState::Active);
         // 内缩的那一层用绝对坐标：跟着窗口拉伸反而会把圆角拉歪。
         effect.setAutoresizingMask(if inset > 0.0 {
-            NSAutoresizingMaskOptions::ViewMinYMargin
-                | NSAutoresizingMaskOptions::ViewMaxXMargin
+            NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxXMargin
         } else {
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable
@@ -125,6 +124,33 @@ pub(crate) fn round_corners(window: &Window, radius: f32) {
         if let Some(ns_window) = view.window() {
             ns_window.setOpaque(false);
             ns_window.setHasShadow(true);
+        }
+    }
+}
+
+/// 关掉整个窗口图层和 AppKit 的投影。
+/// `round_corners` 给普通面板挂了一层柔和图层阴影；晾衣绳整窗透明，
+/// 这层阴影会沿着每张卡片的 alpha 轮廓各画一圈，看起来像卡片自带阴影。
+pub(crate) fn clear_shadow(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: 窗口归 winit 所有，调用期间存活；在主线程。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<NSView>();
+        if let Some(layer) = view.layer() {
+            layer.setShadowOpacity(0.0);
+            layer.setShadowRadius(0.0);
+            layer.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, 0.0));
+        }
+        if let Some(ns_window) = view.window() {
+            ns_window.setHasShadow(false);
         }
     }
 }

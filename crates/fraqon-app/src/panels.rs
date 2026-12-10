@@ -278,6 +278,8 @@ impl Panel {
         )?;
         panel.shelf_card = card;
         panel.shelf_anchor = anchor_x;
+        // 整窗透明，连图层阴影也不要：否则每张卡片的轮廓都会被系统补一圈灰影。
+        crate::vibrancy::clear_shadow(&panel.window);
         set_nonactivating(&panel.window);
         panel.shelf_meta = cards
             .iter()
