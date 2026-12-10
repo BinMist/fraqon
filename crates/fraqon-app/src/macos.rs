@@ -4645,6 +4645,9 @@ impl App {
                 slot.get(&self.settings.hotkeys).label()
             );
             self.persist();
+            if self.recorder.is_none() {
+                self.sync_tray_tooltip();
+            }
         } else {
             tracing::error!("新快捷键有注册失败的，整体回退");
             self.show_prefs_notice("该组合被其他应用占用，换一个");
@@ -4671,6 +4674,9 @@ impl App {
         if results.iter().all(Result::is_ok) {
             self.settings.hotkeys = defaults;
             self.plugin_hotkey_map = plugin_map;
+            if self.recorder.is_none() {
+                self.sync_tray_tooltip();
+            }
             tracing::info!("快捷键已恢复默认");
             notify("Fraqon", "已恢复默认快捷键");
         } else {
@@ -4681,6 +4687,15 @@ impl App {
             self.plugin_hotkey_map =
                 register_plugin_hotkeys(&system, &self.settings.plugin_hotkeys);
         }
+    }
+
+    /// 托盘提示里的截图快捷键跟着设置走，改键后立即刷新。
+    fn sync_tray_tooltip(&self) {
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        let hotkey = self.settings.hotkeys.area.label();
+        let _ = tray.set_tooltip(Some(format!("Fraqon · 按 {hotkey} 截图")));
     }
 
     /// 打开偏好设置。已经开着就提到前面，不重复建窗。
