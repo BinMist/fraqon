@@ -12,7 +12,7 @@ use fraqon_core::geometry::{Logical, Rect};
 use objc2_core_foundation::CFString;
 use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowAlpha, kCGWindowBounds,
-    kCGWindowLayer, kCGWindowOwnerPID,
+    kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
 
 /// `kCFNumberDoubleType`：让 CFNumber 自己把整数也转成 double。
@@ -70,7 +70,9 @@ pub(crate) fn window_rects(exclude_pid: i32) -> Vec<Rect<Logical>> {
             if number(dict, kCGWindowLayer).unwrap_or(0.0) != 0.0 {
                 continue;
             }
-            if number(dict, kCGWindowAlpha).unwrap_or(1.0) < 0.1 {
+            // 半透明的全屏浮层（别的截图工具、录屏提示）不是「窗口」本身，
+            // 让它们参与吸附会选中整屏遮罩，截出来一片灰。
+            if number(dict, kCGWindowAlpha).unwrap_or(1.0) < 0.9 {
                 continue;
             }
 
@@ -94,6 +96,57 @@ pub(crate) fn window_rects(exclude_pid: i32) -> Vec<Rect<Logical>> {
                 continue;
             }
             out.push(Rect::new(x, y, w, h));
+        }
+    }
+    out
+}
+
+/// 当前屏上「铺满整屏的半透明/浮层窗口」的窗口号。
+///
+/// 这类窗口属于别的进程（典型是别的截图工具正开着选区蒙版），SCK 抓屏时
+/// 会把它们一起合成进来，导致成品整体发灰。窗口模式下抓帧前把它们排除掉。
+pub(crate) fn full_screen_overlay_ids(screen_w: f64, screen_h: f64) -> Vec<u32> {
+    let options =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(options, 0) else {
+        return Vec::new();
+    };
+    let array: *const c_void = std::ptr::from_ref::<objc2_core_foundation::CFArray>(&list).cast();
+    let mut out = Vec::new();
+    // SAFETY: 同 `window_rects`，只在本函数作用域内读字典。
+    unsafe {
+        let count = CFArrayGetCount(array);
+        for index in 0..count {
+            let dict = CFArrayGetValueAtIndex(array, index);
+            if dict.is_null() {
+                continue;
+            }
+            let alpha = number(dict, kCGWindowAlpha).unwrap_or(1.0);
+            let layer = number(dict, kCGWindowLayer).unwrap_or(0.0);
+            if alpha >= 0.9 && layer == 0.0 {
+                continue;
+            }
+            let bounds = CFDictionaryGetValue(dict, key_ptr(kCGWindowBounds));
+            if bounds.is_null() {
+                continue;
+            }
+            let x = CFString::from_str("X");
+            let y = CFString::from_str("Y");
+            let w = CFString::from_str("Width");
+            let h = CFString::from_str("Height");
+            let (Some(_x), Some(_y), Some(w), Some(h)) = (
+                number(bounds, &x),
+                number(bounds, &y),
+                number(bounds, &w),
+                number(bounds, &h),
+            ) else {
+                continue;
+            };
+            if w >= screen_w * 0.9 && h >= screen_h * 0.9
+                && let Some(id) = number(dict, kCGWindowNumber)
+            {
+                out.push(id as u32);
+            }
         }
     }
     out

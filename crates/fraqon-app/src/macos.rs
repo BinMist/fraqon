@@ -1076,8 +1076,17 @@ impl App {
         } else {
             self.window.as_deref().and_then(overlay_window_id)
         };
+        // 窗口模式最怕别的截图工具正开着整屏蒙版：SCK 会把它也合成进来。
+        // 这类浮层只排掉「铺满整屏、半透明或非 0 层」的窗口，不动普通窗口。
+        let extra = if self.mode == CaptureMode::WindowUnderCursor {
+            let vw = self.size.width as f64 / self.scale;
+            let vh = self.size.height as f64 / self.scale;
+            crate::snap::full_screen_overlay_ids(vw, vh)
+        } else {
+            Vec::new()
+        };
         std::thread::spawn(move || {
-            let result = capture_once(warm, display, shows_cursor, exclude)
+            let result = capture_once(warm, display, shows_cursor, exclude, extra)
                 .map_err(|e| e.to_string());
             let _ = proxy.send_event(AppEvent::Frame(result));
         });
@@ -1127,6 +1136,7 @@ impl App {
                 if let Some(window) = self.window.as_ref()
                     && !window.is_visible().unwrap_or(false)
                 {
+                    activate_app();
                     window.set_visible(true);
                     focus_overlay(window);
                     tracing::info!("窗口上屏 visible={:?}", window.is_visible());
@@ -6022,6 +6032,7 @@ fn capture_once(
     display: usize,
     shows_cursor: bool,
     exclude_window: Option<u32>,
+    exclude_extra: Vec<u32>,
 ) -> Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), fraqon_capture::CaptureError> {
     use fraqon_capture::ScreenCapture;
 
@@ -6041,6 +6052,7 @@ fn capture_once(
         }
     };
     capture.set_exclude_window(exclude_window);
+    capture.set_exclude_extra(exclude_extra);
     let frame = capture.grab_display(display)?;
     Ok((frame, capture))
 }

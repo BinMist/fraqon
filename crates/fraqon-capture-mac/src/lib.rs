@@ -127,6 +127,8 @@ pub struct MacCapture {
     /// 本次必须排掉的覆盖层窗口号。SCK 枚举本进程窗口有延迟，
     /// 只靠「本进程 + 大窗口」匹配会漏掉刚创建的覆盖层，导致遮罩被拍进底图。
     exclude_window: Mutex<Option<u32>>,
+    /// 另外要排掉的窗口（别的进程的全屏蒙版等）。
+    exclude_extra: Mutex<Vec<u32>>,
     /// `filter + config` 复用缓存。两个理由：
     /// 1. SCK 每新建一套 config 都会在内部挂一份 IOSurface 尺寸的资源池，
     ///    实测每次新建后 RSS 永久 +24 MB（正好一帧整屏）；复用后不再增长。
@@ -201,6 +203,7 @@ impl MacCapture {
             own: Mutex::new((None, Vec::new(), 0)),
             shows_cursor,
             exclude_window: Mutex::new(None),
+            exclude_extra: Mutex::new(Vec::new()),
             cache: Mutex::new(HashMap::new()),
         })
     }
@@ -235,6 +238,14 @@ impl MacCapture {
     pub fn set_exclude_window(&self, window_id: Option<u32>) {
         if let Ok(mut slot) = self.exclude_window.lock() {
             *slot = window_id;
+        }
+        self.invalidate_window_cache();
+    }
+
+    /// 追加要排掉的窗口号（别的截图工具的整屏蒙版之类）。
+    pub fn set_exclude_extra(&self, ids: Vec<u32>) {
+        if let Ok(mut slot) = self.exclude_extra.lock() {
+            *slot = ids;
         }
         self.invalidate_window_cache();
     }
@@ -274,6 +285,7 @@ impl MacCapture {
         if stale {
             let pid = std::process::id() as i32;
             let expected = self.exclude_window.lock().ok().and_then(|slot| *slot);
+            let extra = self.exclude_extra.lock().map(|slot| slot.clone()).unwrap_or_default();
             let pid_windows = || -> Option<Vec<SCWindow>> {
                 let content = SCShareableContent::get().ok()?;
                 Some(
@@ -281,6 +293,10 @@ impl MacCapture {
                         .windows()
                         .into_iter()
                         .filter(|window| {
+                            let id = window.window_id();
+                            if extra.contains(&id) {
+                                return true;
+                            }
                             window
                                 .owning_application()
                                 .is_some_and(|app| app.process_id() == pid)
@@ -289,6 +305,9 @@ impl MacCapture {
                             // 只排掉截图覆盖层：它也是本进程的窗口，但铺满整块屏，
                             // 不排掉就会把「冻结画面 + 半透明遮罩」拍进截图里。
                             // 设置窗、搜索窗这些也要能入镜——用户就是要截它们。
+                            if extra.contains(&window.window_id()) {
+                                return true;
+                            }
                             if expected.is_some_and(|id| window.window_id() == id) {
                                 return true;
                             }
