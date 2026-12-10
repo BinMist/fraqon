@@ -1317,10 +1317,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                 canvas.draw_round_rect(r, radius, radius, &paint);
             }
             paint.set_style(PaintStyle::Stroke);
-            // 描边压深色底容易糊，先用半透明黑垫一层再盖主色。
-            paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
-            paint.set_stroke_width(stroke + 1.5);
-            canvas.draw_round_rect(r, radius, radius, &paint);
+            // 纯色实线：不垫黑边、不加阴影，颜色是多少就画多少。
             paint.set_color(skia_color(rgba(*color)));
             paint.set_stroke_width(*stroke);
             canvas.draw_round_rect(r, radius, radius, &paint);
@@ -1338,9 +1335,6 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                 canvas.draw_oval(r, &paint);
             }
             paint.set_style(PaintStyle::Stroke);
-            paint.set_stroke_width(stroke + 1.5);
-            paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
-            canvas.draw_oval(r, &paint);
             paint.set_color(skia_color(rgba(*color)));
             paint.set_stroke_width(*stroke);
             canvas.draw_oval(r, &paint);
@@ -1350,10 +1344,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             stroke,
             color,
         } => {
-            // 先用半透明黑垫一层，浅色截图和深色截图上都能看清。
-            paint.set_stroke_width(stroke + 1.5);
-            paint.set_color(skia_color(Color::rgba(0, 0, 0, 90)));
-            draw_polyline(canvas, points, &paint);
+            // 纯色线条，不再垫半透明黑边。
             paint.set_stroke_width(*stroke);
             paint.set_color(skia_color(rgba(*color)));
             draw_polyline(canvas, points, &paint);
