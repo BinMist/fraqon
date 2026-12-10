@@ -126,6 +126,23 @@ pub struct TextDraft {
     pub color: Rgba,
 }
 
+/// 缩放已有框时抓住的角。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// 一次缩放：固定的对角点 + 缩放前形状，松手时记一步撤销。
+#[derive(Debug)]
+struct Resizing {
+    index: usize,
+    before: Shape,
+    anchor: Point<Logical>,
+}
+
 /// 标注状态机。
 #[derive(Debug)]
 pub struct Annotator {
@@ -144,6 +161,8 @@ pub struct Annotator {
     selected: Option<usize>,
     /// 拖动已有标注时的起点与原始形状，松手才进撤销栈。
     moving: Option<(usize, Shape, Point<Logical>)>,
+    /// 正在拖角缩放。
+    resizing: Option<Resizing>,
     history: Vec<Step>,
     redo_stack: Vec<Step>,
 }
@@ -184,6 +203,7 @@ impl Annotator {
             text_limit: 400.0,
             selected: None,
             moving: None,
+            resizing: None,
             history: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -198,6 +218,7 @@ impl Annotator {
         self.finish_text();
         self.draft = None;
         self.moving = None;
+        self.resizing = None;
         self.selected = None;
         self.tool = tool;
     }
@@ -244,6 +265,76 @@ impl Annotator {
         };
         self.selected = Some(index);
         self.moving = Some((index, self.shapes[index].clone(), at));
+        true
+    }
+
+    /// 选中框的四角附近按下：进入缩放，而不是整体平移。
+    fn begin_resize(&mut self, at: Point<Logical>) -> bool {
+        let Some(index) = self.selected else {
+            return false;
+        };
+        let Some(shape) = self.shapes.get(index) else {
+            return false;
+        };
+        let Some(corner) = resize_handle(shape, at) else {
+            return false;
+        };
+        let rect = shape_bounds(shape);
+        let anchor = match corner {
+            ResizeCorner::TopLeft => Point::new(rect.right(), rect.bottom()),
+            ResizeCorner::TopRight => Point::new(rect.left(), rect.bottom()),
+            ResizeCorner::BottomLeft => Point::new(rect.right(), rect.top()),
+            ResizeCorner::BottomRight => Point::new(rect.left(), rect.top()),
+        };
+        self.resizing = Some(Resizing {
+            index,
+            before: shape.clone(),
+            anchor,
+        });
+        true
+    }
+
+    /// 拖动中：按固定对角点重建矩形。
+    fn resize_to(&mut self, at: Point<Logical>) {
+        let Some(resizing) = self.resizing.as_ref() else {
+            return;
+        };
+        let anchor = resizing.anchor;
+        let index = resizing.index;
+        let mut rect = Rect::from_points(anchor, at);
+        if rect.size.width < Shape::MIN_EXTENT {
+            rect.size.width = Shape::MIN_EXTENT;
+            if at.x < anchor.x {
+                rect.origin.x = anchor.x - Shape::MIN_EXTENT;
+            }
+        }
+        if rect.size.height < Shape::MIN_EXTENT {
+            rect.size.height = Shape::MIN_EXTENT;
+            if at.y < anchor.y {
+                rect.origin.y = anchor.y - Shape::MIN_EXTENT;
+            }
+        }
+        if let Some(shape) = self.shapes.get_mut(index) {
+            set_shape_rect(shape, rect);
+        }
+    }
+
+    fn finish_resize(&mut self) -> bool {
+        let Some(resizing) = self.resizing.take() else {
+            return false;
+        };
+        let Some(after) = self.shapes.get(resizing.index).cloned() else {
+            return false;
+        };
+        if resizing.before == after {
+            return false;
+        }
+        self.history.push(Step::Replace {
+            index: resizing.index,
+            before: resizing.before,
+            after,
+        });
+        self.redo_stack.clear();
         true
     }
 
@@ -328,7 +419,9 @@ impl Annotator {
     pub fn press(&mut self, at: Point<Logical>) {
         match self.tool {
             Tool::Select => {
-                self.begin_move(at);
+                if !self.begin_resize(at) {
+                    self.begin_move(at);
+                }
             }
             Tool::Rect => {
                 self.draft = Some(Shape::Rect {
@@ -393,7 +486,11 @@ impl Annotator {
     /// 拖动：只更新草稿，不进撤销栈。
     pub fn drag(&mut self, at: Point<Logical>) {
         if self.tool == Tool::Select {
-            self.move_to(at);
+            if self.resizing.is_some() {
+                self.resize_to(at);
+            } else {
+                self.move_to(at);
+            }
             return;
         }
         match self.draft.take() {
@@ -479,7 +576,7 @@ impl Annotator {
     /// 松开：草稿进撤销栈；太小就丢掉。返回是否真的落下一条。
     pub fn release(&mut self) -> bool {
         if self.tool == Tool::Select {
-            return self.finish_move();
+            return self.finish_resize() | self.finish_move();
         }
         let Some(draft) = self.draft.take() else {
             return false;
@@ -948,6 +1045,37 @@ fn distance_to_segment(p: Point<Logical>, a: Point<Logical>, b: Point<Logical>) 
     p.distance_to(Point::new(a.x + t * dx, a.y + t * dy))
 }
 
+/// 光标是否落在可缩放框的四个角附近。只对矩形 / 椭圆 / 马赛克生效。
+fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
+    let rect = match shape {
+        Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
+            *rect
+        }
+        _ => return None,
+    };
+    let d = 8.0;
+    let candidates = [
+        (ResizeCorner::TopLeft, rect.left(), rect.top()),
+        (ResizeCorner::TopRight, rect.right(), rect.top()),
+        (ResizeCorner::BottomLeft, rect.left(), rect.bottom()),
+        (ResizeCorner::BottomRight, rect.right(), rect.bottom()),
+    ];
+    candidates.into_iter().find_map(|(corner, x, y)| {
+        ((at.x - x).abs() <= d && (at.y - y).abs() <= d).then_some(corner)
+    })
+}
+
+fn set_shape_rect(shape: &mut Shape, rect: Rect<Logical>) {
+    match shape {
+        Shape::Rect { rect: r, .. }
+        | Shape::Ellipse { rect: r, .. }
+        | Shape::Mosaic { rect: r, .. } => {
+            *r = rect;
+        }
+        _ => {}
+    }
+}
+
 fn translate_shape(shape: &mut Shape, dx: f64, dy: f64) {
     match shape {
         Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
@@ -1400,6 +1528,28 @@ mod tests {
             panic!("应是矩形");
         };
         assert_eq!(*stroke, before + 2.0);
+    }
+
+    #[test]
+    fn selected_box_can_be_resized_from_its_corner() {
+        let mut a = Annotator::new();
+        a.press(p(10.0, 10.0));
+        a.drag(p(110.0, 60.0));
+        a.release();
+        a.set_tool(Tool::Select);
+        // 先选中矩形，再从右下角往外拖。
+        a.press(p(60.0, 35.0));
+        a.release();
+        assert_eq!(a.selected(), Some(0));
+        a.press(p(110.0, 60.0));
+        a.drag(p(140.0, 90.0));
+        a.release();
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert!((rect.size.width - 130.0).abs() < 0.01, "宽度应跟着角拖大");
+        assert!((rect.size.height - 80.0).abs() < 0.01, "高度应跟着角拖大");
+        assert!(a.can_undo());
     }
 
     #[test]

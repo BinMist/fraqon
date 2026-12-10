@@ -1249,7 +1249,7 @@ pub fn draw_annotations(
     canvas.restore();
 }
 
-/// 选中标注的外框：虚线 + 四角小方块，表明它现在可以被拖动。
+/// 选中标注的控制点：只画四角小圆点，不画外框。
 fn draw_selection(canvas: &Canvas, shape: &Shape, theme: Theme) {
     let bounds = fraqon_core::annotate::shape_bounds(shape);
     let rect = Rect::from_xywh(
@@ -1258,12 +1258,7 @@ fn draw_selection(canvas: &Canvas, shape: &Shape, theme: Theme) {
         (bounds.size.width as f32 + 6.0).max(8.0),
         (bounds.size.height as f32 + 6.0).max(8.0),
     );
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Stroke);
-    paint.set_stroke_width(1.0);
-    paint.set_color(skia_color(theme.accent));
-    canvas.draw_rect(rect, &paint);
+    // 不画外框描边，只在四角留小圆点：能看清可缩放，又不给成品加一圈蓝边。
     let mut handle = Paint::default();
     handle.set_anti_alias(true);
     handle.set_color(skia_color(theme.accent));
