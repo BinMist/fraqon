@@ -1,10 +1,13 @@
-//! 晾衣绳：从菜单栏下沿垂下来的一条「绳」，最近截图像照片一样夹在绳上。
+//! 晾衣绳：从菜单栏下沿垂下来的一条手账棉线，最近截图和便签像拼贴一样夹在绳上。
 //!
-//! 视觉参考 Tendero：透明底、没有面板矩形，只有一根从导航栏两端挂钩垂下的
-//! 绳、几个白色相框和夹子；绳和照片会随风持续轻摆，看起来像真的挂上去的。
+//! 透明底、没有面板矩形：一根带绞纹的靛蓝棉线、木夹子、拍立得相纸、撕边横线纸
+//! 和和纸胶带；绳与纸片会随风持续轻摆，看起来像真的从导航栏挂下来的一页手账。
 
 use fraqon_ui::Theme;
-use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, Paint, RRect, Rect};
+use skia_safe::{
+    Canvas, ClipOp, Color, Font, FontMgr, FontStyle, Image, ImageInfo, Paint, Path, PathBuilder,
+    RRect, Rect,
+};
 
 use crate::annotate::ui_font;
 
@@ -199,34 +202,160 @@ fn skia_color(color: fraqon_ui::Color) -> Color {
     Color::from_argb(color.a, color.r, color.g, color.b)
 }
 
-/// 横向夹子：从卡片上沿横跨到绳上，中间露出一小段绳，像真的夹住了线。
+/// 手账里的手写体：中文用楷体，找不到就退回界面字体。
+fn hand_font(size: f32) -> Font {
+    use std::sync::OnceLock;
+    static TYPEFACE: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
+    let typeface = TYPEFACE.get_or_init(|| {
+        let manager = FontMgr::new();
+        ["Kaiti SC", "STKaiti", "KaiTi", "Bradley Hand"]
+            .iter()
+            .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+    });
+    match typeface {
+        Some(typeface) => Font::new(typeface.clone(), size),
+        None => ui_font(size, false),
+    }
+}
+
+/// 和纸胶带：半透明色带 + 斜向白纹，贴在纸角上，像手账里随手撕的一段。
+fn draw_tape(canvas: &Canvas, cx: f32, cy: f32, w: f32, h: f32, angle: f32, tint: Color) {
+    canvas.save();
+    canvas.translate((cx, cy));
+    canvas.rotate(angle, None);
+    let rect = Rect::from_xywh(-w / 2.0, -h / 2.0, w, h);
+    let mut tape = Paint::default();
+    tape.set_anti_alias(true);
+    tape.set_color(tint);
+    canvas.draw_rrect(RRect::new_rect_xy(rect, 1.0, 1.0), &tape);
+    canvas.save();
+    canvas.clip_rect(rect, ClipOp::Intersect, true);
+    let mut stripe = Paint::default();
+    stripe.set_anti_alias(true);
+    stripe.set_color(Color::from_argb(52, 255, 255, 255));
+    stripe.set_stroke_width(1.4);
+    for i in -3..5 {
+        let x = -w / 2.0 + i as f32 * 7.0;
+        canvas.draw_line((x, -h), (x + h * 1.6, h), &stripe);
+    }
+    canvas.restore();
+    canvas.restore();
+}
+
+/// 便签的撕纸轮廓：边缘带一点不规则起伏，不再是一张规整的矩形。
+fn torn_paper(cw: f32, ch: f32, seed: f32) -> Path {
+    let (left, top) = (-cw / 2.0, -ch / 2.0);
+    let (right, bottom) = (cw / 2.0, ch / 2.0);
+    let jitter = |i: i32| -> f32 {
+        (((i as f32 * 12.9898 + seed * 78.233).sin() * 43_758.547).fract()).abs()
+    };
+    let steps = 9;
+    let mut path = PathBuilder::new();
+    path.move_to((left + 1.0, top + 1.2));
+    for i in 0..=steps {
+        let x = left + cw * i as f32 / steps as f32;
+        let y = top + 0.6 + jitter(i) * 0.9;
+        path.line_to((x, y));
+    }
+    for i in 0..=steps {
+        let y = top + ch * i as f32 / steps as f32;
+        let x = right - 0.6 - jitter(i + 40) * 0.8;
+        path.line_to((x, y));
+    }
+    for i in (0..=steps).rev() {
+        let x = left + cw * i as f32 / steps as f32;
+        let y = bottom - 0.5 - jitter(i + 80) * 1.6;
+        path.line_to((x, y));
+    }
+    for i in (0..=steps).rev() {
+        let y = top + ch * i as f32 / steps as f32;
+        let x = left + 0.6 + jitter(i + 120) * 1.0;
+        path.line_to((x, y));
+    }
+    path.close();
+    path.detach()
+}
+
+/// 木夹子：两片木头横跨纸边和绳线，中间一枚金属弹簧，绳从弹簧中心穿过。
 /// 纯色平涂，不加投影。
 fn draw_clip(canvas: &Canvas, pivot_x: f32, card_top: f32, dark: bool, rope: Color) {
-    let (w, h) = (30.0, 9.0);
+    let (w, h) = (34.0, 10.0);
     let rect = Rect::from_xywh(pivot_x - w / 2.0, card_top - 4.0, w, h);
+    // 木头的暖色：深色主题压暗，浅色主题保留木纹的浅棕。
     let mut body = Paint::default();
     body.set_anti_alias(true);
     body.set_color(if dark {
-        Color::from_argb(230, 92, 94, 102)
+        Color::from_argb(235, 126, 100, 72)
     } else {
-        Color::from_argb(235, 124, 126, 134)
+        Color::from_argb(240, 205, 168, 116)
     });
-    canvas.draw_rrect(RRect::new_rect_xy(rect, 4.0, 4.0), &body);
-    // 中轴弹簧：一块更深的窄片，绳从它中间穿过去。
-    let spring = Rect::from_xywh(pivot_x - 2.2, rect.top() - 1.0, 4.4, h + 2.0);
-    let mut pin = Paint::default();
-    pin.set_anti_alias(true);
-    pin.set_color(if dark {
-        Color::from_argb(235, 62, 64, 72)
+    canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &body);
+
+    // 上下两片的接缝，以及两道浅木纹。
+    let mut seam = Paint::default();
+    seam.set_anti_alias(true);
+    seam.set_color(if dark {
+        Color::from_argb(120, 60, 46, 34)
     } else {
-        Color::from_argb(235, 88, 90, 98)
+        Color::from_argb(110, 140, 104, 64)
     });
-    canvas.draw_rrect(RRect::new_rect_xy(spring, 1.6, 1.6), &pin);
+    seam.set_stroke_width(1.0);
+    canvas.draw_line(
+        (rect.left() + 2.0, rect.center_y()),
+        (rect.right() - 2.0, rect.center_y()),
+        &seam,
+    );
+    seam.set_stroke_width(0.7);
+    seam.set_color(if dark {
+        Color::from_argb(70, 230, 200, 160)
+    } else {
+        Color::from_argb(70, 255, 238, 205)
+    });
+    canvas.draw_line(
+        (rect.left() + 3.0, rect.top() + 2.6),
+        (rect.right() - 3.0, rect.top() + 2.6),
+        &seam,
+    );
+    canvas.draw_line(
+        (rect.left() + 3.0, rect.bottom() - 2.4),
+        (rect.right() - 3.0, rect.bottom() - 2.4),
+        &seam,
+    );
+
+    // 金属弹簧：夹子中线一枚圆环，绳从环里穿过去。
+    let mut spring = Paint::default();
+    spring.set_anti_alias(true);
+    spring.set_color(if dark {
+        Color::from_argb(240, 148, 150, 158)
+    } else {
+        Color::from_argb(240, 112, 114, 122)
+    });
+    canvas.draw_circle((pivot_x, rect.center_y()), 3.4, &spring);
+    let mut hole = Paint::default();
+    hole.set_anti_alias(true);
+    hole.set_color(if dark {
+        Color::from_argb(235, 62, 48, 36)
+    } else {
+        Color::from_argb(235, 158, 126, 84)
+    });
+    canvas.draw_circle((pivot_x, rect.center_y()), 1.8, &hole);
+    let mut shine = Paint::default();
+    shine.set_anti_alias(true);
+    shine.set_color(Color::from_argb(95, 255, 255, 255));
+    shine.set_stroke_width(1.0);
+    canvas.draw_arc(
+        Rect::from_xywh(pivot_x - 3.4, rect.center_y() - 3.4, 6.8, 6.8),
+        205.0,
+        130.0,
+        false,
+        &shine,
+    );
+
     // 绳在夹子中线继续露出来，视觉上夹子贯穿了绳。
     let mut thread = Paint::default();
     thread.set_anti_alias(true);
     thread.set_color(rope);
-    thread.set_stroke_width(2.2);
+    thread.set_stroke_width(2.4);
     canvas.draw_line(
         (pivot_x, rect.top() - 2.0),
         (pivot_x, rect.bottom() + 2.0),
@@ -316,30 +445,49 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         }
     };
 
+    // 手账里的蓝棉线：深靛蓝做主色，再压一层斜向浅色纤维，远看是线、近看有绞纹。
+    let thread_color = if dark {
+        Color::from_argb(240, 126, 156, 216)
+    } else {
+        Color::from_argb(245, 48, 74, 132)
+    };
     let mut line = Paint::default();
     line.set_anti_alias(true);
-    // 参考图里的绳是一根明亮的蓝线，和 Fraqon 的品牌色一致；深色主题下略提亮。
-    let accent = skia_color(scene.theme.accent);
-    line.set_color(if dark {
-        Color::from_argb(
-            235,
-            accent.r().max(90),
-            accent.g().max(140),
-            accent.b().max(220),
-        )
-    } else {
-        Color::from_argb(230, accent.r(), accent.g(), accent.b())
-    });
-    line.set_stroke_width(2.4);
+    line.set_color(thread_color);
+    line.set_stroke_width(2.9);
     draw(canvas, &line);
 
-    // 绳头：导航栏下沿一个小圆环，说明这根线是从图标下面垂下来的。
-    let mut pin = Paint::default();
-    pin.set_anti_alias(true);
-    pin.set_color(line.color());
-    pin.set_style(skia_safe::PaintStyle::Stroke);
-    pin.set_stroke_width(2.0);
-    canvas.draw_circle((rope_x(lw), 3.0), 2.6, &pin);
+    // 绞纹：沿绳每隔一段画一针短线，像手工缝上去的棉线。
+    let mut fiber = Paint::default();
+    fiber.set_anti_alias(true);
+    fiber.set_color(if dark {
+        Color::from_argb(75, 220, 232, 255)
+    } else {
+        Color::from_argb(70, 150, 178, 226)
+    });
+    fiber.set_stroke_width(1.1);
+    for (i, pair) in rope.iter().enumerate().step_by(2) {
+        let (x, y) = *pair;
+        let tilt = if i % 4 == 0 { 1.9 } else { -1.9 };
+        canvas.draw_line((x - tilt, y + 2.0), (x + tilt, y - 2.0), &fiber);
+    }
+
+    // 绳头：导航栏下沿一个手缝的线结。
+    let mut knot = Paint::default();
+    knot.set_anti_alias(true);
+    knot.set_color(thread_color);
+    canvas.draw_circle((rope_x(lw), 3.4), 3.4, &knot);
+    let mut knot_light = Paint::default();
+    knot_light.set_anti_alias(true);
+    knot_light.set_color(Color::from_argb(110, 255, 255, 255));
+    knot_light.set_stroke_width(1.0);
+    canvas.draw_arc(
+        Rect::from_xywh(rope_x(lw) - 3.4, -0.0, 6.8, 6.8),
+        200.0,
+        140.0,
+        false,
+        &knot_light,
+    );
 
     if scene.items.is_empty() {
         let mut paint = Paint::default();
@@ -386,22 +534,23 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         let rect = Rect::from_xywh(-cw / 2.0, -ch / 2.0, cw, ch);
 
         if let Some(image) = item.image {
-            // 白相框
+            // 拍立得：奶白相纸、厚白边，底部留一条手写日期条。
             let mut frame = Paint::default();
             frame.set_anti_alias(true);
             frame.set_color(if hovered {
                 Color::WHITE
             } else {
-                Color::from_argb(245, 252, 252, 254)
+                Color::from_argb(248, 253, 251, 244)
             });
-            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &frame);
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 1.6, 1.6), &frame);
 
-            // 照片本体：居中裁剪，铺满白边以内。
+            let pad = 6.0;
+            let caption_h = 18.0;
             let inner = Rect::from_xywh(
-                rect.left() + FRAME,
-                rect.top() + FRAME,
-                cw - FRAME * 2.0,
-                ch - FRAME * 2.0,
+                rect.left() + pad,
+                rect.top() + pad,
+                cw - pad * 2.0,
+                ch - pad - caption_h,
             );
             let (iw, ih) = (image.width() as f32, image.height() as f32);
             if iw > 0.0 && ih > 0.0 {
@@ -418,71 +567,163 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                     skia_safe::SamplingOptions::from(skia_safe::CubicResampler::catmull_rom()),
                     &Paint::default(),
                 );
-                if drop.is_some() {
-                    canvas.restore();
-                }
                 canvas.restore();
             }
 
-            // 夹子横过来，压住相框上沿并跨到绳上。
+            // 相纸内侧一圈极浅的压边，给白边一点层次，不用投影。
+            let mut edge = Paint::default();
+            edge.set_anti_alias(true);
+            edge.set_color(Color::from_argb(120, 222, 216, 202));
+            edge.set_stroke_width(0.8);
+            canvas.draw_rect(inner, &edge);
+
+            // 底边的手写日期：只取「几分钟前」这一段，像在照片下面记了一笔。
+            let date = item
+                .label
+                .split(['・', '·'])
+                .next()
+                .unwrap_or(&item.label)
+                .trim();
+            let cap_font = hand_font(8.8);
+            let mut cap_ink = Paint::default();
+            cap_ink.set_anti_alias(true);
+            cap_ink.set_color(if dark {
+                Color::from_argb(210, 188, 192, 204)
+            } else {
+                Color::from_argb(215, 92, 88, 80)
+            });
+            let mut cap: Vec<char> = date.chars().collect();
+            while cap.len() > 1
+                && cap_font
+                    .measure_str(&cap.iter().collect::<String>(), None)
+                    .0
+                    > cw - pad * 2.0
+            {
+                cap.pop();
+            }
+            text_at(
+                canvas,
+                &cap.iter().collect::<String>(),
+                &cap_font,
+                rect.left() + pad + 1.0,
+                rect.bottom() - 5.6,
+                &cap_ink,
+            );
+            // 右下角一枚小十字，像手账里盖的日期戳。
+            let stamp_x = rect.right() - pad - 4.0;
+            let stamp_y = rect.bottom() - 9.2;
+            cap_ink.set_stroke_width(0.9);
+            canvas.draw_line((stamp_x - 2.0, stamp_y), (stamp_x + 2.0, stamp_y), &cap_ink);
+            canvas.draw_line((stamp_x, stamp_y - 2.0), (stamp_x, stamp_y + 2.0), &cap_ink);
+
             draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
         } else if item.add {
-            // 「＋」卡：虚线感的浅纸，中间一个大加号，点它新建便签。
-            let mut paper = Paint::default();
-            paper.set_anti_alias(true);
+            // 「＋」卡：一张半透明撕纸，中间手写一个大加号，点它新建便签。
+            let paper = torn_paper(cw, ch, card.index as f32 + 7.0);
             let accent = skia_color(scene.theme.accent);
-            paper.set_color(Color::from_argb(
-                if hovered { 120 } else { 78 },
+            let mut fill = Paint::default();
+            fill.set_anti_alias(true);
+            fill.set_color(Color::from_argb(
+                if hovered { 130 } else { 78 },
                 accent.r(),
                 accent.g(),
                 accent.b(),
             ));
-            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &paper);
+            canvas.draw_path(&paper, &fill);
             let mut edge = Paint::default();
             edge.set_anti_alias(true);
             edge.set_color(Color::from_argb(
-                if hovered { 160 } else { 110 },
+                if hovered { 170 } else { 110 },
                 accent.r(),
                 accent.g(),
                 accent.b(),
             ));
-            edge.set_stroke_width(1.2);
-            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &edge);
-            let plus = ui_font(24.0, false);
+            edge.set_style(skia_safe::PaintStyle::Stroke);
+            edge.set_stroke_width(1.1);
+            canvas.draw_path(&paper, &edge);
+            let plus = hand_font(25.0);
             let mut ink = Paint::default();
             ink.set_anti_alias(true);
-            ink.set_color(Color::from_argb(210, accent.r(), accent.g(), accent.b()));
+            ink.set_color(Color::from_argb(220, accent.r(), accent.g(), accent.b()));
             let w = plus.measure_str("+", None).0;
             text_at(canvas, "+", &plus, -w / 2.0, 8.0, &ink);
+            draw_tape(
+                canvas,
+                side * (cw / 2.0 - 20.0),
+                rect.top() + 4.0,
+                26.0,
+                8.0,
+                -side * 12.0,
+                Color::from_argb(150, 255, 226, 140),
+            );
+            draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
         } else {
-            // 便签：一张纸，不装相框。网址卡在左沿加一道强调色，一眼能和普通文字分开。
-            let mut paper = Paint::default();
-            paper.set_anti_alias(true);
+            // 便签：撕边纸、横线、页边红线，再压一段和纸胶带，像从手账本上撕下来的一页。
+            let paper = torn_paper(cw, ch, card.index as f32);
+            let mut sheet = Paint::default();
+            sheet.set_anti_alias(true);
             let base = if dark {
-                Color::from_argb(255, 52, 54, 62)
+                Color::from_argb(255, 58, 56, 52)
             } else {
-                Color::from_argb(255, 255, 247, 219)
+                Color::from_argb(255, 255, 247, 224)
             };
-            paper.set_color(if hovered {
+            sheet.set_color(if hovered {
                 if dark {
-                    Color::from_argb(255, 62, 64, 74)
+                    Color::from_argb(255, 68, 66, 60)
                 } else {
-                    Color::from_argb(255, 255, 250, 226)
+                    Color::from_argb(255, 255, 250, 233)
                 }
             } else {
                 base
             });
-            canvas.draw_rrect(RRect::new_rect_xy(rect, 3.0, 3.0), &paper);
-            if item.link {
-                let mut edge = Paint::default();
-                edge.set_anti_alias(true);
-                edge.set_color(skia_color(scene.theme.accent));
-                canvas.draw_rrect(
-                    RRect::new_rect_xy(Rect::from_xywh(rect.left(), rect.top(), 3.0, ch), 1.5, 1.5),
-                    &edge,
-                );
+            canvas.draw_path(&paper, &sheet);
+
+            // 手账横线：极浅，不抢正文。
+            let mut rule = Paint::default();
+            rule.set_anti_alias(true);
+            rule.set_color(if dark {
+                Color::from_argb(38, 220, 216, 206)
+            } else {
+                Color::from_argb(34, 176, 158, 120)
+            });
+            rule.set_stroke_width(0.8);
+            let mut y = rect.top() + 32.0;
+            while y < rect.bottom() - 8.0 {
+                canvas.draw_line((rect.left() + 9.0, y), (rect.right() - 9.0, y), &rule);
+                y += 13.0;
             }
-            // 夹子同款，只是不压相框。
+            // 页边红线。
+            let mut margin = Paint::default();
+            margin.set_anti_alias(true);
+            margin.set_color(if dark {
+                Color::from_argb(95, 226, 136, 132)
+            } else {
+                Color::from_argb(105, 226, 118, 116)
+            });
+            margin.set_stroke_width(0.9);
+            canvas.draw_line(
+                (rect.left() + 8.0, rect.top() + 6.0),
+                (rect.left() + 8.0, rect.bottom() - 6.0),
+                &margin,
+            );
+
+            // 和纸胶带贴在远离绳子的那个上角。
+            let tints = [
+                Color::from_argb(155, 255, 224, 138),
+                Color::from_argb(150, 150, 200, 236),
+                Color::from_argb(150, 242, 168, 176),
+            ];
+            draw_tape(
+                canvas,
+                side * (cw / 2.0 - 22.0),
+                rect.top() + 4.0,
+                30.0,
+                8.5,
+                -side * 13.0,
+                tints[card.index % tints.len()],
+            );
+
+            // 夹子同款，压住纸边和绳线。
             draw_clip(canvas, pivot_x, -ch / 2.0, dark, line.color());
 
             // 笔记卡：首行做标题，后面的内容才是正文；网址卡把域名当标题，
@@ -494,12 +735,12 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             } else {
                 split_title_body(item.text)
             };
-            let pad = 9.0;
+            let pad = 11.0;
             let left = rect.left() + pad + if item.link { 3.0 } else { 0.0 };
             let limit = cw - pad * 2.0 - if item.link { 3.0 } else { 0.0 };
             let top = rect.top() + pad;
             let bottom = rect.bottom() - 15.0;
-            let title_font = ui_font(if cw < 108.0 { 11.0 } else { 12.0 }, true);
+            let title_font = hand_font(if cw < 108.0 { 12.0 } else { 13.5 });
             let body_font = ui_font(9.5, false);
             let mut ink = Paint::default();
             ink.set_anti_alias(true);
@@ -525,7 +766,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             };
             if !title.is_empty() {
                 let shown = ellipsize(&title, &title_font, limit);
-                text_at(canvas, &shown, &title_font, left, top + 13.0, &title_color);
+                text_at(canvas, &shown, &title_font, left, top + 14.0, &title_color);
             }
             let body_top = top + 30.0;
             let line_h = 13.0;
@@ -576,34 +817,36 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             }
         }
 
-        // 标签：相框底下单独一行小字，悬停时换成强调色。
-        let mut label = Paint::default();
-        label.set_anti_alias(true);
-        label.set_color(if hovered {
-            skia_color(scene.theme.accent)
-        } else {
-            skia_color(scene.theme.text_secondary)
-        });
-        let font = ui_font(10.0, false);
-        // 卡片窄的时候标签必须截断，宁可省略也不能彼此叠在一起。
-        // 逐字缩短；省略号只在最后拼一次，别每轮都拼回去原地打转。
-        let mut chars: Vec<char> = item.label.chars().collect();
-        let limit = cw - 6.0;
-        while chars.len() > 1
-            && font
-                .measure_str(&format!("{}…", chars.iter().collect::<String>()), None)
-                .0
-                > limit
-        {
-            chars.pop();
+        if item.image.is_none() {
+            // 标签：便签底下单独一行小字，悬停时换成强调色；照片的日期已经写进相纸底边。
+            let mut label = Paint::default();
+            label.set_anti_alias(true);
+            label.set_color(if hovered {
+                skia_color(scene.theme.accent)
+            } else {
+                skia_color(scene.theme.text_secondary)
+            });
+            let font = hand_font(10.0);
+            // 卡片窄的时候标签必须截断，宁可省略也不能彼此叠在一起。
+            // 逐字缩短；省略号只在最后拼一次，别每轮都拼回去原地打转。
+            let mut chars: Vec<char> = item.label.chars().collect();
+            let limit = cw - 6.0;
+            while chars.len() > 1
+                && font
+                    .measure_str(&format!("{}…", chars.iter().collect::<String>()), None)
+                    .0
+                    > limit
+            {
+                chars.pop();
+            }
+            let shown = if chars.len() < item.label.chars().count() {
+                format!("{}…", chars.into_iter().collect::<String>().trim_end())
+            } else {
+                item.label.clone()
+            };
+            let tw = font.measure_str(&shown, None).0;
+            text_at(canvas, &shown, &font, -tw / 2.0, ch / 2.0 + 16.0, &label);
         }
-        let shown = if chars.len() < item.label.chars().count() {
-            format!("{}…", chars.into_iter().collect::<String>().trim_end())
-        } else {
-            item.label.clone()
-        };
-        let tw = font.measure_str(&shown, None).0;
-        text_at(canvas, &shown, &font, -tw / 2.0, ch / 2.0 + 16.0, &label);
 
         // 悬停时左上角冒出叉号：删掉这张、绳上重排。
         if hovered {
