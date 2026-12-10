@@ -189,7 +189,7 @@ pub fn style_menu_rect(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rec
 fn slider_track(menu: Rect, row: usize) -> Rect {
     Rect::from_xywh(
         menu.left() + 58.0,
-        menu.top() + 14.0 + row as f32 * 24.0,
+        menu.top() + 22.0 + row as f32 * 24.0,
         76.0,
         3.0,
     )
@@ -211,7 +211,7 @@ fn style_color_rect(menu: Rect, index: usize) -> Rect {
 fn style_toggle_rect(menu: Rect, row: usize) -> Rect {
     Rect::from_xywh(
         menu.left() + 256.0,
-        menu.top() + 12.0 + row as f32 * 28.0,
+        menu.top() + 16.0 + row as f32 * 28.0,
         40.0,
         16.0,
     )
@@ -544,7 +544,7 @@ fn draw_style_menu(
     };
     canvas.draw_str(
         label,
-        (menu.left() + 10.0, menu.top() + 18.0),
+        (menu.left() + 10.0, menu.top() + 26.0),
         &title,
         &secondary,
     );
@@ -557,7 +557,7 @@ fn draw_style_menu(
     };
     canvas.draw_str(
         &value,
-        (menu.left() + 140.0, menu.top() + 18.0),
+        (menu.left() + 140.0, menu.top() + 26.0),
         &font,
         &primary,
     );
@@ -589,13 +589,13 @@ fn draw_style_menu(
     }
     canvas.draw_str(
         "透明度",
-        (menu.left() + 10.0, menu.top() + 42.0),
+        (menu.left() + 10.0, menu.top() + 50.0),
         &title,
         &secondary,
     );
     canvas.draw_str(
         &format!("{:.0}", 100.0 - f32::from(view.color[3]) / 255.0 * 100.0),
-        (menu.left() + 140.0, menu.top() + 42.0),
+        (menu.left() + 140.0, menu.top() + 50.0),
         &font,
         &primary,
     );
