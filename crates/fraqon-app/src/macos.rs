@@ -934,9 +934,8 @@ impl App {
         );
         window.set_cursor(CursorIcon::Crosshair);
         cover_screen(&window, size, scale, origin);
-        // 记下此刻的前台 App：覆盖层会暂时激活自己，收尾时把焦点还回去。
+        // 记下此刻的前台 App：覆盖层会暂时借用前台，收尾时把焦点还回去。
         self.return_pid = Self::frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32);
-        activate_app();
 
         let presenter = Presenter::new(&window, size.width, size.height, self.scale);
         if presenter.is_none() {
@@ -959,11 +958,14 @@ impl App {
         // 先把空遮罩铺上屏，别等抓帧：抓帧要 100–250 ms，等它回来再上屏
         // 用户看到的是「屏幕卡一下、然后整屏闪一下变暗」。现在按下就变暗，
         // 帧到了只是把背景从透明换成冻结画面，亮度不再跳。
+        //
+        // 这里只 order front，不 activate、不抢 key：否则前台 App 会在抓帧前
+        // 就收到 resign active，弹出菜单 / 气泡这类“点空白就关”的窗口会先消失，
+        // 冻结帧里根本拍不到它。等帧回来再激活并成为 key window。
         if self.mode != CaptureMode::Full {
             self.paint();
             if let Some(window) = self.window.as_ref() {
                 window.set_visible(true);
-                focus_overlay(window);
             }
         }
         // 覆盖层刚建出来，本进程窗口列表变了：清掉缓存，让这次抓帧
