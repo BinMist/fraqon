@@ -416,7 +416,7 @@ struct App {
     drawing: bool,
     /// 标注工具的颜色 / 粗细二级菜单是否展开。
     style_open: bool,
-    /// 正在拖动的样式滑杆：0 粗细 / 字号，1 不透明度。
+    /// 正在拖动的样式滑杆：0 粗细 / 字号，1 透明度。
     style_drag: Option<usize>,
     /// 系统取色器是否由样式菜单打开。
     color_picker_open: bool,

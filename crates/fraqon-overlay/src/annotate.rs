@@ -166,7 +166,7 @@ pub const STYLE_COLORS: [fraqon_core::annotate::Rgba; 5] = [
 ];
 
 const STYLE_W: f32 = 308.0;
-const STYLE_H: f32 = 78.0;
+const STYLE_H: f32 = 70.0;
 const STYLE_GAP: f32 = 5.0;
 /// 二级菜单整体缩到设计尺寸的 88%，贴着工具条但不抢画面。
 const STYLE_SCALE: f32 = 0.88;
@@ -188,9 +188,9 @@ pub fn style_menu_rect(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rec
 
 fn slider_track(menu: Rect, row: usize) -> Rect {
     Rect::from_xywh(
-        menu.left() + 50.0,
+        menu.left() + 58.0,
         menu.top() + 14.0 + row as f32 * 24.0,
-        84.0,
+        76.0,
         3.0,
     )
 }
@@ -229,7 +229,8 @@ fn slider_style(row: usize, t: f32, tool: Tool) -> StyleHit {
             StyleHit::Stroke(1.0 + 23.0 * t)
         }
     } else {
-        StyleHit::Opacity((15.0 + 85.0 * t).round() as u8)
+        // 滑杆往右是更透明：透明度 0 完全不透明，100 全透明。
+        StyleHit::Opacity(((1.0 - t) * 255.0).round() as u8)
     }
 }
 
@@ -575,7 +576,8 @@ fn draw_style_menu(
                 ((view.stroke - 1.0) / 23.0).clamp(0.0, 1.0)
             }
         } else {
-            (f32::from(view.color[3]) / 255.0).clamp(0.15, 1.0)
+            // 透明度：alpha 越大越不透明，拇指越靠左。
+            1.0 - f32::from(view.color[3]) / 255.0
         };
         let thumb = (track.left() + track.width() * t, track.top() + 1.5);
         p.set_color(skia_color(if valid {
@@ -586,13 +588,13 @@ fn draw_style_menu(
         canvas.draw_circle(thumb, 5.5, &p);
     }
     canvas.draw_str(
-        "不透明度",
+        "透明度",
         (menu.left() + 10.0, menu.top() + 42.0),
         &title,
         &secondary,
     );
     canvas.draw_str(
-        &format!("{:.0}", f32::from(view.color[3]) / 255.0 * 100.0),
+        &format!("{:.0}", 100.0 - f32::from(view.color[3]) / 255.0 * 100.0),
         (menu.left() + 140.0, menu.top() + 42.0),
         &font,
         &primary,
