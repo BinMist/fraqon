@@ -4,7 +4,9 @@
 //! 绳、几个白色相框和夹子；绳和照片会随风持续轻摆，看起来像真的挂上去的。
 
 use fraqon_ui::Theme;
-use skia_safe::{Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, RRect, Rect};
+use skia_safe::{
+    Canvas, ClipOp, Color, Image, ImageInfo, MaskFilter, Paint, PathBuilder, RRect, Rect,
+};
 
 use crate::annotate::ui_font;
 
@@ -123,7 +125,7 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
     for index in 0..count {
         let cx = left + (cw + gap) * index as f32 + cw / 2.0;
         let angle = tilt(index);
-        // 卡片挂在绳下：夹子高度 14，卡片中心再往下半个卡高。
+        // 卡片挂在绳下：夹口压住卡上沿，卡片中心再往下半个卡高。
         let cy = rope_y(lw, cx) + 10.0 + ch / 2.0;
         cards.push(Card {
             rect: Rect::from_xywh(cx - cw / 2.0, cy - ch / 2.0, cw, ch),
@@ -179,78 +181,79 @@ pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
 
 /// `draw_str` 的 y 是基线，直接给个方便点的封装。
 
-/// 木质晾衣夹：窗口局部坐标以卡片中心为原点。
-/// 绳在 `-ch/2 - 10` 处，夹头要跨过绳、两条夹腿再咬住卡片上沿。
+/// 文件夹子（长尾夹）：黑色夹身咬住卡片，两侧银色金属手柄折下来贴着夹身。
+/// 绳在 `-ch/2 - 10` 处，夹身整个跨过绳，夹口再压住卡片上沿。
 fn draw_peg(canvas: &Canvas, ch: f32, dark: bool) {
     let rope = -ch / 2.0 - 10.0;
-    let w = 14.0;
-    let top = rope - 27.0;
-    let bottom = rope + 20.0;
+    let w = 24.0;
+    let top = rope - 9.0;
+    let bottom = rope + 14.0;
     let body = if dark {
-        Color::from_argb(245, 120, 116, 108)
+        Color::from_argb(248, 34, 36, 41)
     } else {
-        Color::from_argb(250, 214, 190, 160)
-    };
-    let shade = if dark {
-        Color::from_argb(175, 72, 69, 63)
-    } else {
-        Color::from_argb(155, 166, 142, 112)
+        Color::from_argb(248, 42, 44, 49)
     };
     let metal = if dark {
-        Color::from_argb(235, 168, 170, 178)
+        Color::from_argb(238, 206, 208, 215)
     } else {
-        Color::from_argb(235, 126, 128, 136)
+        Color::from_argb(238, 148, 150, 158)
     };
 
-    // 夹头上半截：从绳上方 25pt 开始，跨过绳身。
-    let head = Rect::from_xywh(-w / 2.0, top, w, rope - top + 5.0);
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(body);
-    canvas.draw_rrect(RRect::new_rect_xy(head, 3.5, 4.0), &paint);
+    // 夹身：折角矩形，比圆角木夹更像金属长尾夹。
+    let mut shape = PathBuilder::new();
+    let corner = 3.0;
+    shape.move_to((-w / 2.0, top + corner));
+    shape.line_to((-w / 2.0 + corner, top));
+    shape.line_to((w / 2.0 - corner, top));
+    shape.line_to((w / 2.0, top + corner));
+    shape.line_to((w / 2.0, bottom - 2.0));
+    shape.line_to((w / 2.0 - 2.0, bottom));
+    shape.line_to((-w / 2.0 + 2.0, bottom));
+    shape.line_to((-w / 2.0, bottom - 2.0));
+    shape.close();
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_color(body);
+    canvas.draw_path(&shape.detach(), &fill);
 
-    // 两条夹腿：中间留缝，底端略微收圆，看起来是夹住卡片而不是贴上去。
-    let leg_w = 5.0;
-    let gap = 4.0;
-    let leg_top = rope + 2.0;
-    for x in [-gap / 2.0 - leg_w, gap / 2.0] {
-        let leg = Rect::from_xywh(x, leg_top, leg_w, bottom - leg_top);
-        canvas.draw_rrect(RRect::new_rect_xy(leg, 1.6, 2.0), &paint);
-        // 每条腿的右沿压一道深色，保证浅色卡片上也能看出是两条腿。
-        canvas.draw_rrect(
-            RRect::new_rect_xy(
-                Rect::from_xywh(x + leg_w - 1.0, leg_top + 1.5, 1.0, bottom - leg_top - 2.5),
-                0.5,
-                0.5,
-            ),
-            &{
-                let mut edge = Paint::default();
-                edge.set_anti_alias(true);
-                edge.set_color(shade);
-                edge
-            },
-        );
-    }
+    // 夹身上沿的金属铰链。
+    let mut wire = Paint::default();
+    wire.set_anti_alias(true);
+    wire.set_color(metal);
+    wire.set_style(skia_safe::PaintStyle::Stroke);
+    wire.set_stroke_width(1.2);
+    wire.set_stroke_cap(skia_safe::PaintCap::Round);
+    wire.set_stroke_join(skia_safe::PaintJoin::Round);
+    canvas.draw_line(
+        (-w / 2.0 + 3.0, top + 2.6),
+        (w / 2.0 - 3.0, top + 2.6),
+        &wire,
+    );
+    canvas.draw_circle((-w / 2.0 + 3.0, top + 2.6), 1.1, &wire);
+    canvas.draw_circle((w / 2.0 - 3.0, top + 2.6), 1.1, &wire);
 
-    // 金属弹簧：横跨在绳的位置，左右各一颗小铆钉。
-    let band = Rect::from_xywh(-w / 2.0 - 0.5, rope - 2.2, w + 1.0, 4.4);
-    let mut spring = Paint::default();
-    spring.set_anti_alias(true);
-    spring.set_color(metal);
-    canvas.draw_rrect(RRect::new_rect_xy(band, 1.6, 1.6), &spring);
-    let mut rivet = Paint::default();
-    rivet.set_anti_alias(true);
-    rivet.set_color(Color::from_argb(210, 244, 246, 250));
-    canvas.draw_circle((-w / 2.0 + 1.6, rope), 0.9, &rivet);
-    canvas.draw_circle((w / 2.0 - 1.6, rope), 0.9, &rivet);
+    // 两侧折下来的长尾手柄：贴着夹身外沿，形成细长的金属线框。
+    let span = w / 2.0 + 3.2;
+    let mut left = PathBuilder::new();
+    left.move_to((-w / 2.0 + 2.0, top + 4.8));
+    left.line_to((-span, top + 8.0));
+    left.line_to((-span, bottom - 5.5));
+    left.line_to((-w / 2.0 + 1.6, bottom - 2.0));
+    canvas.draw_path(&left.detach(), &wire);
+    let mut right = PathBuilder::new();
+    right.move_to((w / 2.0 - 2.0, top + 4.8));
+    right.line_to((span, top + 8.0));
+    right.line_to((span, bottom - 5.5));
+    right.line_to((w / 2.0 - 1.6, bottom - 2.0));
+    canvas.draw_path(&right.detach(), &wire);
 
-    // 左侧一条窄高光，给木头一点体积；不画投影。
+    // 左沿一点高光、右沿一道暗边，让黑色夹身有金属折面。
     let mut shine = Paint::default();
     shine.set_anti_alias(true);
-    shine.set_color(Color::from_argb(70, 255, 255, 255));
+    shine.set_color(Color::from_argb(56, 255, 255, 255));
     canvas.draw_rrect(
         RRect::new_rect_xy(
-            Rect::from_xywh(-w / 2.0 + 2.0, top + 3.0, 1.2, rope - top - 4.0),
+            Rect::from_xywh(-w / 2.0 + 2.3, top + 5.0, 1.3, bottom - top - 10.0),
             0.6,
             0.6,
         ),
@@ -258,9 +261,9 @@ fn draw_peg(canvas: &Canvas, ch: f32, dark: bool) {
     );
     let mut edge = Paint::default();
     edge.set_anti_alias(true);
-    edge.set_color(shade);
+    edge.set_color(Color::from_argb(80, 0, 0, 0));
     canvas.draw_rect(
-        Rect::from_xywh(w / 2.0 - 2.2, top + 4.0, 1.0, rope - top - 6.0),
+        Rect::from_xywh(w / 2.0 - 2.0, top + 5.0, 0.9, bottom - top - 10.0),
         &edge,
     );
 }
@@ -495,7 +498,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 canvas.restore();
             }
 
-            // 木夹：上半截跨过绳，下半截两条夹腿咬住相框。
+            // 长尾夹：夹身跨过绳，夹口咬住相框上沿。
             draw_peg(canvas, ch, dark);
         } else if item.add {
             // 「＋」卡：虚线感的浅纸，中间一个大加号，点它新建便签。
