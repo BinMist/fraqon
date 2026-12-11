@@ -308,6 +308,8 @@ tr_rows! {
     "macOS · Swift · MIT · 交互与面板参考" => ["macOS · Swift · MIT · interaction reference", "macOS · Swift · MIT · 操作とパネルの参考", "macOS · Swift · MIT · 상호작용 참고", "macOS · Swift · MIT · référence d'interaction", "macOS · Swift · MIT · Interaktionsreferenz", "macOS · Swift · MIT · referencia de interacción"],
     "版本" => ["Version", "バージョン", "버전", "Version", "Version", "Versión"],
     "许可" => ["License", "ライセンス", "라이선스", "Licence", "Lizenz", "Licencia"],
+    "检查更新" => ["Check for updates", "アップデートを確認", "업데이트 확인", "Vérifier les mises à jour", "Nach Updates suchen", "Buscar actualizaciones"],
+    "立即检查" => ["Check now", "今すぐ確認", "지금 확인", "Vérifier", "Jetzt prüfen", "Comprobar"],
     "偏好设置" => ["Preferences", "環境設定", "환경 설정", "Préférences", "Einstellungen", "Preferencias"],
     "修改立即生效，并自动保存到本机配置" => ["Changes apply immediately and are saved locally", "変更はすぐ反映され、ローカル設定に自動保存", "변경은 즉시 적용되고 로컬 설정에 저장", "Appliqué aussitôt et enregistré localement", "Sofort wirksam und lokal gespeichert", "Se aplica al instante y se guarda localmente"],
     "桌面与保存目录里新出现的图片自动进剪贴板历史" => ["New images in the Desktop or save folder land in the clipboard history", "デスクトップや保存先の新しい画像を履歴に追加", "데스크톱과 저장 폴더의 새 이미지를 기록에 추가", "Les nouvelles images du bureau et du dossier entrent dans l'historique", "Neue Bilder von Desktop und Speicherort landen im Verlauf", "Las imágenes nuevas del escritorio y carpeta van al historial"],

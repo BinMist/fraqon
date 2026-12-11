@@ -1733,23 +1733,34 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             );
         }
         RowKind::Button => {
-            // 版本/许可这类行是只读的：右侧画成纯文字，不做按钮外观。
-            // 标签已经是当前语言，比较也得比译名，否则切语言后这里会画成空。
-            let value = if row.label == fraqon_i18n::tr("版本") {
-                concat!("v", env!("CARGO_PKG_VERSION"))
-            } else if row.label == fraqon_i18n::tr("许可") {
-                "MIT"
+            if matches!(row.item, PrefsItem::CheckUpdate) {
+                // 手动检查更新是动作，不是只读信息；画成实心按钮，别让这一行只剩标题。
+                draw_primary_button(
+                    canvas,
+                    row.control,
+                    fraqon_i18n::tr("立即检查"),
+                    hovered,
+                    theme,
+                );
             } else {
-                ""
-            };
-            text_right(
-                canvas,
-                value,
-                row.control.right(),
-                cy + 4.5,
-                12.0,
-                theme.text_secondary,
-            );
+                // 版本/许可这类行是只读的：右侧画成纯文字，不做按钮外观。
+                // 标签已经是当前语言，比较也得比译名，否则切语言后这里会画成空。
+                let value = if row.label == fraqon_i18n::tr("版本") {
+                    concat!("v", env!("CARGO_PKG_VERSION"))
+                } else if row.label == fraqon_i18n::tr("许可") {
+                    "MIT"
+                } else {
+                    ""
+                };
+                text_right(
+                    canvas,
+                    value,
+                    row.control.right(),
+                    cy + 4.5,
+                    12.0,
+                    theme.text_secondary,
+                );
+            }
         }
         RowKind::Link => {
             let url_label = "GitHub ↗";
@@ -2302,6 +2313,20 @@ fn draw_segments(canvas: &Canvas, row: &Row, count: usize, selected: usize, them
         text_center(canvas, label, cell, 12.0, index == selected, color);
     }
     let _ = seg;
+}
+
+fn draw_primary_button(canvas: &Canvas, rect: Rect, label: &str, hovered: bool, theme: Theme) {
+    fill_rect(
+        canvas,
+        rect,
+        if hovered {
+            theme.accent.with_alpha(235)
+        } else {
+            theme.accent
+        },
+        Radius::SM as f32,
+    );
+    text_center(canvas, label, rect, 12.0, true, theme.on_accent);
 }
 
 fn draw_button(canvas: &Canvas, rect: Rect, label: &str, hovered: bool, theme: Theme) {
@@ -2866,6 +2891,21 @@ mod tests {
             .unwrap();
         let y = (row.row.top() + row.row.bottom()) / 2.0;
         assert_eq!(hit(&layout, &settings, row.row.left() + 20.0, y), None);
+        // 手动检查更新必须是真的按钮：右端有可点控件，点了能路由到动作。
+        let update = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::CheckUpdate)
+            .expect("关于页应该有检查更新行");
+        assert!(update.control.width() >= 80.0, "检查更新按钮太窄");
+        let center = (
+            (update.control.left() + update.control.right()) / 2.0,
+            (update.control.top() + update.control.bottom()) / 2.0,
+        );
+        assert_eq!(
+            hit(&layout, &settings, center.0, center.1),
+            Some(PrefsItem::CheckUpdate)
+        );
     }
 
     /// 链接整行可点，不用非得压在那几个字上。
