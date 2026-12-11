@@ -97,11 +97,7 @@ impl Entry {
                 }
             }
             Kind::Text => {
-                let one_line: String = self
-                    .text
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let one_line: String = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if one_line.chars().count() > 90 {
                     format!("{}…", one_line.chars().take(90).collect::<String>())
                 } else {
@@ -215,11 +211,9 @@ impl History {
         }
         entry.source = source;
         // 同内容已经在列表里：提到最前、刷新时间，不堆重复。
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|old| old.kind == entry.kind && old.text == entry.text && old.bytes == entry.bytes)
-        {
+        if let Some(index) = self.entries.iter().position(|old| {
+            old.kind == entry.kind && old.text == entry.text && old.bytes == entry.bytes
+        }) {
             let mut old = self.entries.remove(index);
             old.at = entry.at;
             if entry.source.is_some() {
@@ -235,8 +229,36 @@ impl History {
                 self.remove_file_of(&dropped);
             }
         }
+        self.prune(settings.clip_keep_hours);
         self.save();
         Some(0)
+    }
+
+    /// 丢掉超过 `hours` 小时的记录，连同图片文件一起清掉。
+    /// 返回真正删掉的条数。`hours` 为 0 表示不按时间清理。
+    pub(crate) fn prune(&mut self, hours: u32) -> usize {
+        if hours == 0 {
+            return 0;
+        }
+        let cutoff = now() - hours as i64 * 3600;
+        let mut kept = Vec::with_capacity(self.entries.len());
+        let mut dropped = Vec::new();
+        for entry in std::mem::take(&mut self.entries) {
+            if entry.at >= cutoff {
+                kept.push(entry);
+            } else {
+                dropped.push(entry);
+            }
+        }
+        self.entries = kept;
+        for entry in &dropped {
+            self.remove_file_of(entry);
+        }
+        if !dropped.is_empty() {
+            tracing::info!("剪贴板：清理 {} 条超过 {} 小时的记录", dropped.len(), hours);
+            self.save();
+        }
+        dropped.len()
     }
 
     /// 把磁盘上的一张图收进历史（系统截图目录的自动收录用它）。
@@ -244,7 +266,12 @@ impl History {
     // 传 None context 反而更直白，压制这条迁移提示。
     #[allow(deprecated)]
     /// 返回 `true` 表示真的加了一条；重复、过大、解不开的都算没加。
-    pub(crate) fn import_image(&mut self, path: &std::path::Path, label: String) -> bool {
+    pub(crate) fn import_image(
+        &mut self,
+        path: &std::path::Path,
+        label: String,
+        keep_hours: u32,
+    ) -> bool {
         let Ok(bytes) = std::fs::read(path) else {
             return false;
         };
@@ -265,9 +292,7 @@ impl History {
                 else {
                     return false;
                 };
-                let Some(data) =
-                    image.encode_to_data(skia_safe::EncodedImageFormat::PNG)
-                else {
+                let Some(data) = image.encode_to_data(skia_safe::EncodedImageFormat::PNG) else {
                     return false;
                 };
                 (data.as_bytes().to_vec(), true)
@@ -303,6 +328,7 @@ impl History {
                 self.remove_file_of(&dropped);
             }
         }
+        self.prune(keep_hours);
         self.save();
         true
     }
@@ -360,12 +386,13 @@ impl History {
         for entry in &self.entries {
             let mut file = String::new();
             if let Some(path) = self.file_of(entry)
-                && std::fs::write(&path, &entry.bytes).is_ok() {
-                    file = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                }
+                && std::fs::write(&path, &entry.bytes).is_ok()
+            {
+                file = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+            }
             saved.push(Saved {
                 kind: entry.kind,
                 text: entry.text.clone(),
@@ -430,7 +457,9 @@ fn change_count() -> isize {
 
 /// 读当前剪贴板。图片优先：截图工具通常只放图片，文本型复制不该把图片漏掉。
 fn read_clipboard() -> Option<Entry> {
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF};
+    use objc2_app_kit::{
+        NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
+    };
 
     // SAFETY: 主线程调用；`NSData` 在本轮内拷成 Vec。
     let (image, png) = unsafe {
@@ -449,18 +478,19 @@ fn read_clipboard() -> Option<Entry> {
         (image, png)
     };
     if let Some(bytes) = image
-        && !bytes.is_empty() {
-            let thumb = thumbnail(&bytes);
-            return Some(Entry {
-                kind: Kind::Image,
-                text: String::new(),
-                thumb,
-                bytes,
-                png,
-                at: now(),
-                source: None,
-            });
-        }
+        && !bytes.is_empty()
+    {
+        let thumb = thumbnail(&bytes);
+        return Some(Entry {
+            kind: Kind::Image,
+            text: String::new(),
+            thumb,
+            bytes,
+            png,
+            at: now(),
+            source: None,
+        });
+    }
     let text = unsafe {
         let pasteboard = NSPasteboard::generalPasteboard();
         pasteboard
@@ -521,5 +551,44 @@ pub(crate) fn when(at: i64) -> String {
             .single()
             .map(|t| t.format("%m-%d").to_string())
             .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_drops_only_expired_entries() {
+        let dir = std::env::temp_dir().join(format!("fraqon-prune-{}", now()));
+        let json = dir.join("clipboard.json");
+        let entry = |text: &str, at: i64| Entry {
+            kind: Kind::Text,
+            text: text.into(),
+            bytes: Vec::new(),
+            png: false,
+            at,
+            thumb: None,
+            source: None,
+        };
+        let mut history = History {
+            entries: vec![
+                entry("fresh", now() - 60),
+                entry("edge", now() - 8 * 3600 + 5),
+                entry("old", now() - 8 * 3600 - 5),
+            ],
+            dir,
+            json,
+            last_change: 0,
+        };
+        assert_eq!(history.prune(8), 1);
+        assert_eq!(
+            history
+                .entries
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>(),
+            ["fresh", "edge"]
+        );
     }
 }

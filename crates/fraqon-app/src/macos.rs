@@ -632,6 +632,7 @@ impl App {
     fn setup(&mut self) {
         // 0. 偏好：先读盘，热键与主题都按它来。
         self.settings = fraqon_config::load().sanitized();
+        self.history.prune(self.settings.clip_keep_hours);
         fraqon_i18n::set_lang(self.settings.lang);
         self.system_dark = system_is_dark();
         tracing::info!(
@@ -4329,7 +4330,10 @@ impl App {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
-            if self.history.import_image(&path, label) {
+            if self
+                .history
+                .import_image(&path, label, self.settings.clip_keep_hours)
+            {
                 added += 1;
             }
         }
@@ -5951,6 +5955,12 @@ impl App {
             }
             I::ClipText => self.settings.clip_text = !self.settings.clip_text,
             I::ClipImage => self.settings.clip_image = !self.settings.clip_image,
+            I::ClipKeep(index) => {
+                if let Some(hours) = fraqon_config::CLIP_KEEP_OPTIONS.get(index) {
+                    self.settings.clip_keep_hours = *hours;
+                    self.history.prune(*hours);
+                }
+            }
             I::ClipExclude => {
                 // 建窗要 event_loop，这里只留个标记，下一轮 about_to_wait 里开。
                 self.want_exclude_panel = true;

@@ -182,6 +182,8 @@ pub enum PrefsItem {
     ClipText,
     /// 记录复制的图片。
     ClipImage,
+    /// 剪贴板保留时长：参数是 `fraqon_config::CLIP_KEEP_OPTIONS` 的下标。
+    ClipKeep(usize),
     /// 打开「排除的应用」选择窗。
     ClipExclude,
     /// 光标停在菜单栏下沿时自动放下晾衣绳（0 = 悬停，1 = 只按快捷键）。
@@ -342,7 +344,7 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
 }
 
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
-    use RowKind::{Action, Button, KeyChip, Label, Link, Path, Select, Slider, Toggle};
+    use RowKind::{Action, Button, KeyChip, Label, Link, Path, Segment, Select, Slider, Toggle};
     match tab {
         PrefsTab::General => {
             let mut rows = vec![
@@ -630,6 +632,14 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Toggle,
             },
             RowSpec {
+                item: PrefsItem::ClipKeep(0),
+                label: fraqon_i18n::t(fraqon_i18n::Key::SetClipKeep),
+                hint: Some(fraqon_i18n::tr("超过这个时长的记录会自动清理，默认 8 小时")),
+                kind: Segment {
+                    count: fraqon_config::CLIP_KEEP_OPTIONS.len(),
+                },
+            },
+            RowSpec {
                 item: PrefsItem::ClipExclude,
                 label: fraqon_i18n::t(fraqon_i18n::Key::SetClipExclude),
                 hint: Some(fraqon_i18n::tr("名单里的应用，复制的内容一律不进历史")),
@@ -665,7 +675,9 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
         PrefsTab::Plugins => vec![RowSpec {
             item: PrefsItem::OpenPluginsDir,
             label: fraqon_i18n::tr("打开插件目录"),
-            hint: Some(fraqon_i18n::tr("插件与清单都在这个文件夹里，卸载就是删掉对应子目录")),
+            hint: Some(fraqon_i18n::tr(
+                "插件与清单都在这个文件夹里，卸载就是删掉对应子目录",
+            )),
             kind: Action,
         }],
         PrefsTab::About => vec![
@@ -1252,10 +1264,9 @@ pub struct PrefsScene<'a> {
 fn apply_about(layout: &mut Layout, about: &AboutInfo) {
     for row in &mut layout.rows {
         row.note = match row.item {
-            PrefsItem::AboutVersion => Some(format!(
-                "Fraqon {} · arm64 · macOS 14+",
-                about.version
-            )),
+            PrefsItem::AboutVersion => {
+                Some(format!("Fraqon {} · arm64 · macOS 14+", about.version))
+            }
             PrefsItem::AboutBuild => Some(format!("{} · Apple Development 签名", about.bundle_id)),
             PrefsItem::AboutFeed => Some(about.feed.clone()),
             PrefsItem::AboutPlugins => Some(format!(
@@ -1421,7 +1432,14 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
     // 不会被卡片底边或滚动区切掉。
     if scene.open.is_none() {
         if page_info_hot {
-            draw_hint_tooltip(canvas, scene.tab.hint(), page_info, scene.theme, logical_w, logical_h);
+            draw_hint_tooltip(
+                canvas,
+                scene.tab.hint(),
+                page_info,
+                scene.theme,
+                logical_w,
+                logical_h,
+            );
         } else if let Some((hint, icon)) = hovered_row_hint(&layout, scene, scroll) {
             draw_hint_tooltip(canvas, hint, icon, scene.theme, logical_w, logical_h);
         }
@@ -1461,7 +1479,12 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         let knob_h = (track_h * track_h / (track_h + scroll_max)).max(26.0);
         let knob_top = track_top + (track_h - knob_h) * (scroll / scroll_max);
         let knob = Rect::from_xywh(track.left(), knob_top, track.width(), knob_h);
-        fill_rect(canvas, knob, scene.theme.text_secondary.with_alpha(150), 1.75);
+        fill_rect(
+            canvas,
+            knob,
+            scene.theme.text_secondary.with_alpha(150),
+            1.75,
+        );
     }
 }
 
@@ -1497,7 +1520,12 @@ fn hovered_row_hint<'a>(
         };
         let cy = row.row.top() + row.h / 2.0;
         let icon = hint_icon_rect(row, label_x, cy);
-        let visible = Rect::from_xywh(icon.left(), icon.top() - scroll, icon.width(), icon.height());
+        let visible = Rect::from_xywh(
+            icon.left(),
+            icon.top() - scroll,
+            icon.width(),
+            icon.height(),
+        );
         if inside(visible, px, py) {
             return Some((hint, visible));
         }
@@ -1506,7 +1534,10 @@ fn hovered_row_hint<'a>(
 }
 
 fn draw_info_icon(canvas: &Canvas, rect: Rect, active: bool, theme: Theme) {
-    let c = (rect.left() + rect.width() / 2.0, rect.top() + rect.height() / 2.0);
+    let c = (
+        rect.left() + rect.width() / 2.0,
+        rect.top() + rect.height() / 2.0,
+    );
     let color = if active {
         theme.accent
     } else {
@@ -1562,10 +1593,25 @@ fn draw_hint_tooltip(
         (anchor.top() - h - 6.0).max(8.0)
     };
     let rect = Rect::from_xywh(x, y, w, h);
-    fill_rect(canvas, rect, theme.surface_raised.with_alpha(248), Radius::SM as f32);
-    hairline_rect(canvas, rect, theme.border.with_alpha(190), Radius::SM as f32);
+    fill_rect(
+        canvas,
+        rect,
+        theme.surface_raised.with_alpha(248),
+        Radius::SM as f32,
+    );
+    hairline_rect(
+        canvas,
+        rect,
+        theme.border.with_alpha(190),
+        Radius::SM as f32,
+    );
     for (i, l) in lines.iter().enumerate() {
-        canvas.draw_str(l, (rect.left() + 10.0, rect.top() + 18.0 + i as f32 * 16.0), &font, &paint);
+        canvas.draw_str(
+            l,
+            (rect.left() + 10.0, rect.top() + 18.0 + i as f32 * 16.0),
+            &font,
+            &paint,
+        );
     }
 }
 
@@ -1596,7 +1642,9 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         );
     }
     if let Some(note) = &row.note {
-        let hint_right = row.extra.map_or(row.value_right, |(rect, _)| rect.left() - 8.0);
+        let hint_right = row
+            .extra
+            .map_or(row.value_right, |(rect, _)| rect.left() - 8.0);
         text_fit(
             canvas,
             note,
@@ -1882,6 +1930,7 @@ fn toggle_value(item: PrefsItem, settings: &Settings, plugins: &[PluginInfo]) ->
         PrefsItem::AutoCollect => settings.auto_collect,
         PrefsItem::ClipText => settings.clip_text,
         PrefsItem::ClipImage => settings.clip_image,
+        PrefsItem::ClipKeep(_) => false,
         PrefsItem::AutoSave => settings.auto_save,
         PrefsItem::PluginToggle(index) => plugins.get(index).is_some_and(|p| p.enabled),
         _ => false,
@@ -1926,6 +1975,11 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
         ),
         PrefsItem::PresetSize(_) => pick(Some(usize::from(settings.preset_size))),
         PrefsItem::ShelfEdge(_) => pick(Some(usize::from(!settings.shelf_edge))),
+        PrefsItem::ClipKeep(_) => pick(
+            fraqon_config::CLIP_KEEP_OPTIONS
+                .iter()
+                .position(|hours| *hours == settings.clip_keep_hours),
+        ),
         PrefsItem::ShelfKeep(_) => pick(match settings.shelf_keep {
             12 => Some(1),
             16 => Some(2),
@@ -1979,6 +2033,16 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
         PrefsItem::ShadowColor(_) => ShadowColor::ALL
             .iter()
             .map(|c| fraqon_i18n::tr(c.label()))
+            .collect(),
+        PrefsItem::ClipKeep(_) => fraqon_config::CLIP_KEEP_OPTIONS
+            .iter()
+            .map(|hours| match hours {
+                1 => fraqon_i18n::tr("1小时"),
+                8 => fraqon_i18n::tr("8小时"),
+                24 => fraqon_i18n::tr("1天"),
+                72 => fraqon_i18n::tr("3天"),
+                _ => fraqon_i18n::tr("7天"),
+            })
             .collect(),
         PrefsItem::ShelfEdge(_) => vec![
             fraqon_i18n::tr("指针停在菜单栏时"),
@@ -2801,10 +2865,7 @@ mod tests {
             .find(|row| row.item == PrefsItem::AboutVersion)
             .unwrap();
         let y = (row.row.top() + row.row.bottom()) / 2.0;
-        assert_eq!(
-            hit(&layout, &settings, row.row.left() + 20.0, y),
-            None
-        );
+        assert_eq!(hit(&layout, &settings, row.row.left() + 20.0, y), None);
     }
 
     /// 链接整行可点，不用非得压在那几个字上。

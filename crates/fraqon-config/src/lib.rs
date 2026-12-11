@@ -677,6 +677,9 @@ impl ShelfSize {
     }
 }
 
+/// 剪贴板保留时长可选档位（小时）。
+pub const CLIP_KEEP_OPTIONS: [u32; 5] = [1, 8, 24, 72, 168];
+
 /// 全部偏好。字段都带 `#[serde(default)]`，所以旧版本配置里缺的键会取默认值，
 /// 不会因为「多了一个字段」就整份读不出来。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -695,6 +698,8 @@ pub struct Settings {
     pub clip_image: bool,
     /// 不记录这些应用复制出去的内容（隐私排除，存 bundle id）。
     pub clip_exclude: Vec<ExcludedApp>,
+    /// 剪贴板历史保留多少小时，超时的记录自动清理。默认 8 小时。
+    pub clip_keep_hours: u32,
     /// 全局快捷键（截图系列 + 贴图两条）。
     pub hotkeys: Hotkeys,
     /// 登录时自动启动：写一份 LaunchAgent，而不是调已弃用的 `LSSharedFileList`。
@@ -781,11 +786,9 @@ pub struct Settings {
 }
 
 /// 更新清单的默认地址。Gitee 仓库的 `updates.json` 是唯一发布真源。
-pub const DEFAULT_UPDATE_URL: &str =
-    "https://gitee.com/binsail/fraqon/raw/main/updates.json";
+pub const DEFAULT_UPDATE_URL: &str = "https://gitee.com/binsail/fraqon/raw/main/updates.json";
 /// 插件市场索引的默认地址，和更新清单放在同一个仓库里。
-pub const DEFAULT_MARKET_URL: &str =
-    "https://gitee.com/binsail/fraqon/raw/main/plugins/index.json";
+pub const DEFAULT_MARKET_URL: &str = "https://gitee.com/binsail/fraqon/raw/main/plugins/index.json";
 /// 旧版默认地址。用户配置里存过这一份，加载时迁到 Gitee。
 const LEGACY_UPDATE_URL: &str = "https://fraqon.app/updates.json";
 const LEGACY_MARKET_URL: &str = "https://fraqon.app/plugins/index.json";
@@ -800,6 +803,7 @@ impl Default for Settings {
             clip_text: true,
             clip_image: true,
             clip_exclude: Vec::new(),
+            clip_keep_hours: 8,
             hotkeys: Hotkeys::default(),
             launch_at_login: false,
             copy_after_capture: true,
@@ -904,6 +908,7 @@ impl Settings {
         self.corner_radius = self.corner_radius.min(MAX_CORNER);
         self.pin_corner = self.pin_corner.min(MAX_PIN_CORNER);
         self.pin_alpha = self.pin_alpha.clamp(MIN_PIN_ALPHA, 100);
+        self.clip_keep_hours = self.clip_keep_hours.clamp(1, 24 * 30);
         if usize::from(self.preset_size) >= PRESET_SIZES.len() {
             self.preset_size = 0;
         }
@@ -1247,7 +1252,10 @@ mod tests {
         assert_ne!(keys.record.label(), "Opt+W", "录屏不能还占着同一个组合");
         let mut seen = std::collections::HashSet::new();
         for slot in HotkeySlot::ALL {
-            assert!(seen.insert(slot.get(&keys).as_str().to_owned()), "{slot:?} 仍重复");
+            assert!(
+                seen.insert(slot.get(&keys).as_str().to_owned()),
+                "{slot:?} 仍重复"
+            );
         }
     }
 

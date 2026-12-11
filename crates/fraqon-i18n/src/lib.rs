@@ -102,6 +102,7 @@ keys! {
     TabClipboard => ["剪贴板", "Clipboard", "クリップボード", "剪貼簿", "클립보드", "Presse-papiers", "Zwischenablage", "Portapapeles"],
     SetClipText  => ["记录复制的文字", "Record copied text", "コピーしたテキストを記録", "記錄複製的文字", "복사한 텍스트 기록", "Enregistrer le texte copié", "Kopierten Text speichern", "Registrar texto copiado"],
     SetClipImage => ["记录复制的图片", "Record copied images", "コピーした画像を記録", "記錄複製的圖片", "복사한 이미지 기록", "Enregistrer les images copiées", "Kopierte Bilder speichern", "Registrar imágenes copiadas"],
+    SetClipKeep => ["保留时长", "Keep history for", "保存期間", "保留時長", "보관 기간", "Durée de conservation", "Aufbewahrungsdauer", "Tiempo de conservación"],
     SetClipExclude => ["排除的应用", "Excluded apps", "除外するアプリ", "排除的應用", "제외할 앱", "Apps exclues", "Ausgeschlossene Apps", "Apps excluidas"],
     ClipExcludePick => ["选择要排除的应用…", "Choose apps to exclude…", "除外するアプリを選ぶ…", "選擇要排除的應用…", "제외할 앱 선택…", "Choisir les apps à exclure…", "Apps zum Ausschließen wählen…", "Elegir apps a excluir…"],
     ClipExcludeEmpty => ["还没有排除任何应用", "No apps excluded yet", "除外するアプリはまだありません", "尚未排除任何應用", "제외한 앱 없음", "Aucune app exclue", "Noch keine Apps ausgeschlossen", "Ninguna app excluida"],
