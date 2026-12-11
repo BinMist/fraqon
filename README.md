@@ -10,6 +10,8 @@
 没有独立官网，安装包与更新清单都放在 Gitee：
 
 - 下载页：[gitee.com/binsail/fraqon/releases](https://gitee.com/binsail/fraqon/releases)
+- 新安装：`Fraqon-<版本>-arm64.dmg`，打开后把 Fraqon 拖进「应用程序」
+- 自动更新：`Fraqon-<版本>-arm64.zip`
 - 更新清单：[updates.json](https://gitee.com/binsail/fraqon/raw/main/updates.json)
 - 发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)
 

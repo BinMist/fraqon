@@ -18,16 +18,18 @@ for line in pathlib.Path('Cargo.toml').read_text().splitlines():
 PY
 )"
 ASSET="dist/release/Fraqon-${VERSION}-arm64.zip"
+DMG="dist/release/Fraqon-${VERSION}-arm64.dmg"
 NOTES="docs/releases/${VERSION}.md"
 [[ -f "$ASSET" ]] || { echo "缺发布包 ${ASSET}，先跑 ./scripts/release.sh"; exit 1; }
+[[ -f "$DMG" ]] || { echo "缺安装包 ${DMG}，先跑 ./scripts/release.sh"; exit 1; }
 [[ -f "$NOTES" ]] || { echo "缺发布说明 ${NOTES}"; exit 1; }
 
-VERSION="$VERSION" ASSET="$ASSET" NOTES="$NOTES" \
+VERSION="$VERSION" ASSETS="$ASSET:$DMG" NOTES="$NOTES" \
 FRAQON_GITEE_REPO="${FRAQON_GITEE_REPO:-binsail/fraqon}" python3 - <<'PY'
 import json, os, pathlib, subprocess, urllib.error, urllib.parse, urllib.request, uuid
 
 version = os.environ['VERSION']
-asset = pathlib.Path(os.environ['ASSET'])
+assets = [pathlib.Path(p) for p in os.environ['ASSETS'].split(':') if p]
 notes = pathlib.Path(os.environ['NOTES']).read_text()
 repo = os.environ['FRAQON_GITEE_REPO']
 tag = f'v{version}'
@@ -62,28 +64,30 @@ except urllib.error.HTTPError as exc:
     raise SystemExit(f'创建发行版失败：HTTP {exc.code} {detail}')
 print(f'发行版已创建：{tag}（id {release.get("id")}）')
 
-boundary = '----fraqon' + uuid.uuid4().hex
-parts = []
-def field(name, value):
-    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
-field('access_token', token)
-parts.append(
-    f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{asset.name}"\r\n'
-    f'Content-Type: application/zip\r\n\r\n'.encode() + asset.read_bytes() + b'\r\n'
-)
-parts.append(f'--{boundary}--\r\n'.encode())
-try:
-    attachment = api(
-        f'releases/{release["id"]}/attach_files',
-        data=b''.join(parts),
-        headers={'Content-Type': f'multipart/form-data; boundary={boundary}'},
-        method='POST',
+for asset in assets:
+    boundary = '----fraqon' + uuid.uuid4().hex
+    parts = []
+    def field(name, value):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+    field('access_token', token)
+    ctype = 'application/x-apple-diskimage' if asset.suffix == '.dmg' else 'application/zip'
+    parts.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{asset.name}"\r\n'
+        f'Content-Type: {ctype}\r\n\r\n'.encode() + asset.read_bytes() + b'\r\n'
     )
-except urllib.error.HTTPError as exc:
-    detail = exc.read().decode(errors='replace')[:400]
-    raise SystemExit(f'上传附件失败：HTTP {exc.code} {detail}')
-print(f'附件已上传：{attachment.get("name")}（{attachment.get("size")} 字节）')
-print(f'下载地址：{attachment.get("browser_download_url") or attachment.get("download_url")}')
+    parts.append(f'--{boundary}--\r\n'.encode())
+    try:
+        attachment = api(
+            f'releases/{release["id"]}/attach_files',
+            data=b''.join(parts),
+            headers={'Content-Type': f'multipart/form-data; boundary={boundary}'},
+            method='POST',
+        )
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors='replace')[:400]
+        raise SystemExit(f'上传附件失败 {asset.name}：HTTP {exc.code} {detail}')
+    print(f'附件已上传：{attachment.get("name")}（{attachment.get("size")} 字节）')
+    print(f'下载地址：{attachment.get("browser_download_url") or attachment.get("download_url")}')
 PY
 
 echo

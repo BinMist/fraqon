@@ -4281,22 +4281,19 @@ impl App {
         }
     }
 
-    /// 自动收录看的目录：桌面 + 保存目录。
-    fn collector_dirs(&self) -> Vec<std::path::PathBuf> {
-        let home = std::env::var("HOME").unwrap_or_default();
-        vec![
-            std::path::PathBuf::from(&home).join("Desktop"),
-            self.settings.target_dir(),
-        ]
-    }
-
     /// 重建基线：把当前目录里的文件全标记成“已见”，之后只收新的。
     /// 开关从关到开、或保存目录变了，都要重来一遍。
     fn sync_collector(&mut self) {
         self.collect_seen.clear();
         self.collect_since = std::time::SystemTime::now();
-        for dir in self.collector_dirs() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+        // 关着的时候连目录都不碰：桌面是受保护目录，读一次就会弹系统授权。
+        if !self.settings.auto_collect {
+            tracing::info!("自动收录：关闭");
+            return;
+        }
+        let dirs = self.settings.collector_dirs();
+        for dir in &dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };
             for entry in entries.flatten() {
@@ -4307,12 +4304,11 @@ impl App {
             }
         }
         tracing::info!(
-            "自动收录：{}（基线 {} 个文件）",
-            if self.settings.auto_collect {
-                "开启"
-            } else {
-                "关闭"
-            },
+            "自动收录：开启（{}，基线 {} 个文件）",
+            dirs.iter()
+                .map(|dir| dir.display().to_string())
+                .collect::<Vec<_>>()
+                .join("、"),
             self.collect_seen.len()
         );
     }
@@ -4324,7 +4320,7 @@ impl App {
         }
         self.collect_next = Instant::now() + std::time::Duration::from_millis(1500);
         let mut fresh = Vec::new();
-        for dir in self.collector_dirs() {
+        for dir in self.settings.collector_dirs() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -5977,6 +5973,11 @@ impl App {
             }
             I::AutoCollect => {
                 self.settings.auto_collect = !self.settings.auto_collect;
+                self.sync_collector();
+            }
+            I::DesktopCollect => {
+                self.settings.collect_desktop = !self.settings.collect_desktop;
+                // 只有用户亲自打开这一项时才去读桌面，系统授权也就在这时候弹。
                 self.sync_collector();
             }
             I::ShelfEdge(index) => self.settings.shelf_edge = index == 0,

@@ -84,9 +84,17 @@ SIZE="$(awk -v b="$BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')"
 echo
 echo "发布包：${OUT}/${ASSET}（${SIZE}）"
 echo "校验值：${OUT}/${ASSET}.sha256"
+
+if [[ "${FRAQON_SKIP_DMG:-0}" != "1" ]]; then
+    ./scripts/make-dmg.sh
+    DMG="${OUT}/Fraqon-${VERSION}-arm64.dmg"
+    [[ -f "$DMG" ]] || { echo "dmg 没生成：$DMG" >&2; exit 1; }
+fi
+
 echo
 echo "下一步："
 echo "  1. Gitee 仓库 ${REPO} → 发行版 → 新建 ${TAG}，上传 $OUT/$ASSET"
+echo "     （同时上传 ${OUT}/Fraqon-${VERSION}-arm64.dmg 作为安装页）"
 echo "  2. 正文用 $NOTES_FILE 的内容"
 echo "  3. 上传后运行 ./scripts/check-gitee-release.sh 核对匿名下载与 SHA"
 echo "  4. git add updates.json plugins/index.json && git commit && git push"

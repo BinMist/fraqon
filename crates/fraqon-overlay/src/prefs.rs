@@ -130,6 +130,8 @@ pub enum PrefsItem {
     Material,
     /// 自动收录系统截图。
     AutoCollect,
+    /// 同时监听桌面文件夹（会触发 macOS 的桌面访问授权）。
+    DesktopCollect,
     /// 全局快捷键表：参数是 `fraqon_config::HotkeySlot::ALL` 的下标。
     HotkeySlot(usize),
     Launch,
@@ -397,8 +399,14 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
             RowSpec {
                 item: PrefsItem::AutoCollect,
                 label: fraqon_i18n::t(fraqon_i18n::Key::SetAutoCollect),
+                hint: Some(fraqon_i18n::tr("保存目录里新出现的图片自动进剪贴板历史")),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::DesktopCollect,
+                label: fraqon_i18n::t(fraqon_i18n::Key::SetDesktopCollect),
                 hint: Some(fraqon_i18n::tr(
-                    "桌面与保存目录里新出现的图片自动进剪贴板历史",
+                    "同时收录桌面上的新图片；开启时 macOS 会请求一次桌面访问权限",
                 )),
                 kind: Toggle,
             },
@@ -1939,6 +1947,7 @@ fn toggle_value(item: PrefsItem, settings: &Settings, plugins: &[PluginInfo]) ->
         PrefsItem::Shadow => settings.shadow,
         PrefsItem::Material => settings.material,
         PrefsItem::AutoCollect => settings.auto_collect,
+        PrefsItem::DesktopCollect => settings.collect_desktop,
         PrefsItem::ClipText => settings.clip_text,
         PrefsItem::ClipImage => settings.clip_image,
         PrefsItem::ClipKeep(_) => false,

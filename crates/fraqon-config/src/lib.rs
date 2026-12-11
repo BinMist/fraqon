@@ -692,6 +692,9 @@ pub struct Settings {
     pub material: bool,
     /// 自动把系统截图目录里新出现的图片收进剪贴板历史。
     pub auto_collect: bool,
+    /// 是否同时监听 `~/Desktop`。桌面属于 macOS 的受保护目录，读取会触发
+    /// 「想访问桌面文件夹」授权；默认关闭，只有用户主动打开才去碰它。
+    pub collect_desktop: bool,
     /// 记文字与链接。
     pub clip_text: bool,
     /// 记图片。
@@ -800,6 +803,7 @@ impl Default for Settings {
             lang: Lang::Zh,
             material: false,
             auto_collect: true,
+            collect_desktop: false,
             clip_text: true,
             clip_image: true,
             clip_exclude: Vec::new(),
@@ -941,6 +945,31 @@ impl Settings {
             Some(dir) if !dir.trim().is_empty() => expand_home(dir),
             _ => default_dir(),
         }
+    }
+
+    /// 自动收录实际要读的目录。
+    ///
+    /// `~/Desktop` 是 macOS 的受保护目录：只要 `read_dir` 一次，系统就会弹
+    /// 「想访问桌面文件夹中的文件」。所以桌面必须由用户单独打开
+    /// `collect_desktop` 才进列表；保存目录如果自己就在桌面下面，也同理。
+    pub fn collector_dirs(&self) -> Vec<PathBuf> {
+        if !self.auto_collect {
+            return Vec::new();
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        let desktop = PathBuf::from(home).join("Desktop");
+        let target = self.target_dir();
+        let mut dirs = Vec::new();
+        if self.collect_desktop {
+            dirs.push(desktop.clone());
+        }
+        // 保存目录在桌面下时，同样要等 collect_desktop 打开才碰。
+        if self.collect_desktop || !target.starts_with(&desktop) {
+            if target != desktop {
+                dirs.push(target);
+            }
+        }
+        dirs
     }
 }
 
@@ -1128,6 +1157,40 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         assert!(path.starts_with(home));
         assert!(path.ends_with("Desktop/Shots"));
+    }
+
+    #[test]
+    fn collector_never_touches_desktop_until_user_asks() {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let desktop = home.join("Desktop");
+        let settings = Settings::default();
+        let dirs = settings.collector_dirs();
+        assert!(
+            !dirs.iter().any(|dir| dir.starts_with(&desktop)),
+            "默认不去读桌面，否则每次启动都会弹系统授权"
+        );
+        assert!(dirs.contains(&default_dir()));
+
+        // 保存目录被手动设到桌面下时，也不能绕过这个开关。
+        let settings = Settings {
+            save_dir: Some("~/Desktop/Shots".into()),
+            ..Settings::default()
+        };
+        assert!(settings.collector_dirs().is_empty());
+
+        // 用户主动打开后才把桌面纳入监听。
+        let settings = Settings {
+            collect_desktop: true,
+            ..Settings::default()
+        };
+        assert!(settings.collector_dirs().contains(&desktop));
+
+        let off = Settings {
+            auto_collect: false,
+            collect_desktop: true,
+            ..Settings::default()
+        };
+        assert!(off.collector_dirs().is_empty());
     }
 
     #[test]

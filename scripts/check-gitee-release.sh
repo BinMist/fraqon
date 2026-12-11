@@ -17,10 +17,11 @@ for line in pathlib.Path('Cargo.toml').read_text().splitlines():
 PY
 )"
 ASSET="dist/release/Fraqon-${VERSION}-arm64.zip"
+DMG="dist/release/Fraqon-${VERSION}-arm64.dmg"
 
-python3 - "$VERSION" "$ASSET" <<'PY'
+python3 - "$VERSION" "$ASSET" "$DMG" <<'PY'
 import hashlib, json, os, plistlib, sys, zipfile
-version, asset = sys.argv[1:3]
+version, asset, dmg = sys.argv[1:4]
 errors = []
 def fail(msg): errors.append(msg)
 
@@ -51,6 +52,17 @@ else:
                     fail(f'包内版本 {meta.get("CFBundleShortVersionString")} ≠ {version}')
     except zipfile.BadZipFile:
         fail('发布包不是合法 zip')
+
+if not os.path.isfile(dmg):
+    fail(f'缺安装页 {dmg}')
+else:
+    sha = hashlib.sha256(open(dmg, 'rb').read()).hexdigest()
+    sha_file = dmg + '.sha256'
+    if os.path.isfile(sha_file):
+        expected = open(sha_file).read().split()[0].lower()
+        if sha != expected:
+            fail(f'dmg SHA 与 .sha256 不一致：{expected} ≠ {sha}')
+    print(f'dmg：{os.path.getsize(dmg) / 1048576:.1f} MB，SHA {sha[:12]}…')
 
 index = 'plugins/index.json'
 if not os.path.isfile(index):
