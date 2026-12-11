@@ -4679,12 +4679,22 @@ impl App {
             });
         }
         self.pending_update = Some(release);
+        // 后台常驻进程在 Accessory 状态下弹窗拿不到焦点，确认窗会压在别的应用
+        // 后面，用户看不到。检查到新版本时先抬成普通进程并主动前置。
+        crate::prefs::set_activation_policy(true);
         match crate::panels::Panel::new_confirm(
             event_loop,
             rows,
             fraqon_i18n::t(fraqon_i18n::Key::UpdateTitle),
         ) {
-            Some(panel) => self.show_panel(panel),
+            Some(panel) => {
+                panel.window.focus_window();
+                self.show_panel(panel);
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
             None => tracing::error!("更新确认窗建不出来"),
         }
     }
