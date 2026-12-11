@@ -1768,10 +1768,11 @@ impl Panel {
                                 _ => Action::CopySearch(row.index as u64),
                             };
                         }
+                        Action::Close
                     }
-                    _ => {}
+                    // 点列表空白处也算「点外面」，直接收起。
+                    _ => Action::Close,
                 }
-                Action::None
             }
             Kind::Clipboard => {
                 let layout =
@@ -1790,7 +1791,7 @@ impl Panel {
                     }
                     None => {
                         self.selected = None;
-                        Action::None
+                        Action::Close
                     }
                 }
             }
