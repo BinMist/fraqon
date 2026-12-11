@@ -178,6 +178,93 @@ pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
 }
 
 /// `draw_str` 的 y 是基线，直接给个方便点的封装。
+
+/// 木质晾衣夹：窗口局部坐标以卡片中心为原点。
+/// 绳在 `-ch/2 - 10` 处，夹头要跨过绳、两条夹腿再咬住卡片上沿。
+fn draw_peg(canvas: &Canvas, ch: f32, dark: bool) {
+    let rope = -ch / 2.0 - 10.0;
+    let w = 14.0;
+    let top = rope - 27.0;
+    let bottom = rope + 20.0;
+    let body = if dark {
+        Color::from_argb(245, 120, 116, 108)
+    } else {
+        Color::from_argb(250, 214, 190, 160)
+    };
+    let shade = if dark {
+        Color::from_argb(175, 72, 69, 63)
+    } else {
+        Color::from_argb(155, 166, 142, 112)
+    };
+    let metal = if dark {
+        Color::from_argb(235, 168, 170, 178)
+    } else {
+        Color::from_argb(235, 126, 128, 136)
+    };
+
+    // 夹头上半截：从绳上方 25pt 开始，跨过绳身。
+    let head = Rect::from_xywh(-w / 2.0, top, w, rope - top + 5.0);
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(body);
+    canvas.draw_rrect(RRect::new_rect_xy(head, 3.5, 4.0), &paint);
+
+    // 两条夹腿：中间留缝，底端略微收圆，看起来是夹住卡片而不是贴上去。
+    let leg_w = 5.0;
+    let gap = 4.0;
+    let leg_top = rope + 2.0;
+    for x in [-gap / 2.0 - leg_w, gap / 2.0] {
+        let leg = Rect::from_xywh(x, leg_top, leg_w, bottom - leg_top);
+        canvas.draw_rrect(RRect::new_rect_xy(leg, 1.6, 2.0), &paint);
+        // 每条腿的右沿压一道深色，保证浅色卡片上也能看出是两条腿。
+        canvas.draw_rrect(
+            RRect::new_rect_xy(
+                Rect::from_xywh(x + leg_w - 1.0, leg_top + 1.5, 1.0, bottom - leg_top - 2.5),
+                0.5,
+                0.5,
+            ),
+            &{
+                let mut edge = Paint::default();
+                edge.set_anti_alias(true);
+                edge.set_color(shade);
+                edge
+            },
+        );
+    }
+
+    // 金属弹簧：横跨在绳的位置，左右各一颗小铆钉。
+    let band = Rect::from_xywh(-w / 2.0 - 0.5, rope - 2.2, w + 1.0, 4.4);
+    let mut spring = Paint::default();
+    spring.set_anti_alias(true);
+    spring.set_color(metal);
+    canvas.draw_rrect(RRect::new_rect_xy(band, 1.6, 1.6), &spring);
+    let mut rivet = Paint::default();
+    rivet.set_anti_alias(true);
+    rivet.set_color(Color::from_argb(210, 244, 246, 250));
+    canvas.draw_circle((-w / 2.0 + 1.6, rope), 0.9, &rivet);
+    canvas.draw_circle((w / 2.0 - 1.6, rope), 0.9, &rivet);
+
+    // 左侧一条窄高光，给木头一点体积；不画投影。
+    let mut shine = Paint::default();
+    shine.set_anti_alias(true);
+    shine.set_color(Color::from_argb(70, 255, 255, 255));
+    canvas.draw_rrect(
+        RRect::new_rect_xy(
+            Rect::from_xywh(-w / 2.0 + 2.0, top + 3.0, 1.2, rope - top - 4.0),
+            0.6,
+            0.6,
+        ),
+        &shine,
+    );
+    let mut edge = Paint::default();
+    edge.set_anti_alias(true);
+    edge.set_color(shade);
+    canvas.draw_rect(
+        Rect::from_xywh(w / 2.0 - 2.2, top + 4.0, 1.0, rope - top - 6.0),
+        &edge,
+    );
+}
+
 fn text_at(canvas: &Canvas, text: &str, font: &skia_safe::Font, x: f32, y: f32, paint: &Paint) {
     canvas.draw_str(text, skia_safe::Point::new(x, y), font, paint);
 }
@@ -408,31 +495,8 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                 canvas.restore();
             }
 
-            // 夹子：跨在照片上沿，深灰小方块 + 两个亮面。
-            let clip_w = 9.0;
-            let clip_h = 26.0;
-            // 照片离绳 10px，夹子 26 高、从相框上方 14px 起，绳还是从中间穿过去。
-            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 14.0, clip_w, clip_h);
-            let mut clip_paint = Paint::default();
-            clip_paint.set_anti_alias(true);
-            clip_paint.set_color(if dark {
-                Color::from_argb(230, 92, 94, 102)
-            } else {
-                Color::from_argb(235, 124, 126, 134)
-            });
-            canvas.draw_rrect(RRect::new_rect_xy(clip, 3.0, 3.0), &clip_paint);
-            let mut shine = Paint::default();
-            shine.set_anti_alias(true);
-            shine.set_color(Color::from_argb(120, 255, 255, 255));
-            canvas.draw_rect(
-                Rect::from_xywh(
-                    clip.left() + 2.5,
-                    clip.top() + 3.0,
-                    1.6,
-                    clip.height() - 9.0,
-                ),
-                &shine,
-            );
+            // 木夹：上半截跨过绳，下半截两条夹腿咬住相框。
+            draw_peg(canvas, ch, dark);
         } else if item.add {
             // 「＋」卡：虚线感的浅纸，中间一个大加号，点它新建便签。
             let mut paper = Paint::default();
@@ -489,18 +553,8 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
                     &edge,
                 );
             }
-            // 夹子同款，只是不压相框。
-            let clip_w = 9.0;
-            let clip_h = 26.0;
-            let clip = Rect::from_xywh(-clip_w / 2.0, -ch / 2.0 - 14.0, clip_w, clip_h);
-            let mut clip_paint = Paint::default();
-            clip_paint.set_anti_alias(true);
-            clip_paint.set_color(if dark {
-                Color::from_argb(230, 92, 94, 102)
-            } else {
-                Color::from_argb(235, 124, 126, 134)
-            });
-            canvas.draw_rrect(RRect::new_rect_xy(clip, 3.0, 3.0), &clip_paint);
+            // 夹子同款。
+            draw_peg(canvas, ch, dark);
 
             // 笔记卡：首行做标题，后面的内容才是正文；网址卡把域名当标题，
             // 路径 / 查询串放在下面。这样一叠卡里不用逐行读也能分清主题。
