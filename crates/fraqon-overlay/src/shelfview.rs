@@ -375,9 +375,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     let mut line = Paint::default();
     line.set_anti_alias(true);
     line.set_color(if dark {
-        Color::from_argb(210, 235, 235, 240)
+        Color::from_argb(200, 244, 244, 248)
     } else {
-        Color::from_argb(200, 40, 40, 46)
+        Color::from_argb(195, 112, 114, 122)
     });
     line.set_stroke_width(1.6);
     draw(canvas, &line);
@@ -387,9 +387,9 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     let mut hook = Paint::default();
     hook.set_anti_alias(true);
     hook.set_color(if dark {
-        Color::from_argb(220, 225, 226, 232)
+        Color::from_argb(210, 236, 236, 242)
     } else {
-        Color::from_argb(210, 70, 72, 80)
+        Color::from_argb(200, 118, 120, 128)
     });
     hook.set_style(skia_safe::PaintStyle::Stroke);
     hook.set_stroke_width(3.0);
