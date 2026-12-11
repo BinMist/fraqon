@@ -1391,6 +1391,12 @@ impl Panel {
         }
     }
 
+    /// 窗口刚建好时 AppKit 会补发一次「失去焦点」；这 250ms 内的焦点变化不算用户点击，
+    /// 否则热键唤出的浮层会自己立刻关掉。
+    pub(crate) fn focus_settled(&self) -> bool {
+        self.opened.elapsed() > std::time::Duration::from_millis(250)
+    }
+
     /// 当前面板是不是剪贴板历史。
     pub(crate) fn is_clipboard(&self) -> bool {
         matches!(self.kind, Kind::Clipboard)
