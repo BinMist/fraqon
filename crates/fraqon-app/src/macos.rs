@@ -2913,14 +2913,27 @@ impl App {
 
     /// 面板窗口的拖放、滚动、点击、按键，最后按返回的动作落到 App 状态上。
     fn panel_event(&mut self, event: WindowEvent) {
-        // 剪贴板历史与命令面板是「点开就用、点别处就走」的浮层：
-        // 失去键盘焦点（点桌面或切到别的应用）就收起，和系统弹窗一致。
-        if matches!(event, WindowEvent::Focused(false))
-            && self.panel.as_ref().is_some_and(|panel| {
-                panel.focus_settled() && (panel.is_clipboard() || panel.is_palette())
-            })
-        {
-            self.close_panel();
+        // 浮层都是「点开就用、点别处就走」：失去键盘焦点（点桌面、点别的窗口，
+        // 或切到别的应用）就收起。晾衣绳是常驻悬停条，不能跟着失焦消失。
+        if matches!(event, WindowEvent::Focused(false)) {
+            let close = self
+                .panel
+                .as_ref()
+                .is_some_and(|panel| panel.focus_settled() && panel.closes_on_resign());
+            if close {
+                // 便签正在编辑时先落盘再收，别让失焦把草稿丢了。
+                let draft = self.panel.as_ref().and_then(|panel| {
+                    panel.is_note_edit().then(|| {
+                        let (text, editing) = panel.note_draft();
+                        (text.to_string(), editing)
+                    })
+                });
+                if let Some((text, editing)) = draft {
+                    self.save_note_draft(text, editing);
+                }
+                tracing::debug!("浮层失焦，收起");
+                self.close_panel();
+            }
             return;
         }
         let theme = self.panel_theme();
@@ -4426,6 +4439,8 @@ impl App {
 
     /// 命令面板：内置命令在前，插件命令在后；不放进顶栏，只留命令面板入口。
     fn open_palette(&mut self, event_loop: &ActiveEventLoop) {
+        // 和搜索窗一样：从别的应用唤出时先变成可激活的普通进程，窗才会拿到焦点。
+        crate::prefs::set_activation_policy(true);
         use MenuAction as M;
         self.rescan_plugins();
         let mut entries: Vec<PaletteEntry> = Vec::new();
@@ -4587,6 +4602,7 @@ impl App {
                 source: String::new(),
             },
         ];
+        crate::prefs::set_activation_policy(true);
         match crate::panels::Panel::new_guide(event_loop, rows) {
             Some(panel) => {
                 panel.window.focus_window();
@@ -5033,6 +5049,7 @@ impl App {
             }
             return;
         }
+        crate::prefs::set_activation_policy(true);
         match crate::panels::Panel::new_market(event_loop, rows) {
             Some(panel) => {
                 panel.window.focus_window();
@@ -5047,6 +5064,9 @@ impl App {
     }
 
     fn open_search(&mut self, event_loop: &ActiveEventLoop) {
+        // 从别的应用里按 ⌥K 时，Fraqon 还只是菜单栏附属进程，窗口拿不到 key。
+        // 先把激活策略抬成 Regular，搜索窗才能真正成为焦点窗、接住「点空白」。
+        crate::prefs::set_activation_policy(true);
         let rows: Vec<fraqon_overlay::clipview::Row> = self
             .search
             .iter()
