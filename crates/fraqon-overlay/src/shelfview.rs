@@ -54,6 +54,8 @@ pub struct Scene<'a> {
     pub page: usize,
     pub pages: usize,
     pub page_shift: f32,
+    /// 自上而下滑入的位移：初始为负的整窗高度，归零后停在最终位置。
+    pub slide: f32,
     pub capture: Option<f32>,
 }
 
@@ -205,7 +207,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
     let lw = width as f32 / scale;
     let lh = height as f32 / scale;
     canvas.save();
-    canvas.translate((0.0, scene.page_shift));
+    canvas.translate((0.0, scene.page_shift + scene.slide));
 
     // 风：鼠标在面板里时绳子左右缓慢漂，像被一阵风推着走。
     // 0.9 rad/s ≈ 7 秒一个来回；前 0.8 秒把幅度渐入，避免一到就跳。

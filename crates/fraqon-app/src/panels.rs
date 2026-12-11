@@ -206,6 +206,8 @@ pub(crate) struct Panel {
     modifiers: ModifiersState,
     /// 晾衣绳的动画时钟（Panel 打开那一刻）。
     opened: std::time::Instant,
+    /// 晾衣绳从上往下滑入的起点；`None` 表示已经落定。
+    shelf_slide: Option<std::time::Instant>,
     /// 晾衣绳卡片宽度（偏好「小 / 中 / 大」）。
     shelf_card: f32,
     /// 绳头要正对的菜单栏图标中心（屏幕逻辑点）。
@@ -689,6 +691,7 @@ impl Panel {
             shelf_wheel_at: None,
             shelf_meta: Vec::new(),
             opened: std::time::Instant::now(),
+            shelf_slide: None,
             shelf_in: false,
             shelf_armed: false,
             shelf_card: 150.0,
@@ -763,26 +766,11 @@ impl Panel {
             NSPoint::new(left, frame.origin.y + frame.size.height - inset - h),
             NSSize::new(w, h),
         );
-        // 不整窗滑入：绳是贴在菜单栏下面出现的，窗口必须一开始就落在最终位置，
-        // 否则滑入过程中这块透明窗会盖住菜单栏，鼠标点图标会被它截走。
+        // 窗口本身不移动：一开始就落在最终位置，避免透明窗滑过时盖住菜单栏、
+        // 截走托盘图标的点击。滑入改成窗口内部整体从上方平移下来。
         ns_window.setFrame_display(target, false);
-        ns_window.setAlphaValue(0.0);
-        // 0.18 s 淡入，比滑入更轻，也不会影响点击。
-        let window = ns_window.clone();
-        let block = block2::RcBlock::new(
-            move |ctx: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
-                let ctx = unsafe { ctx.as_ref() };
-                ctx.setDuration(0.18);
-                let animator: *mut objc2::runtime::AnyObject =
-                    unsafe { objc2::msg_send![&*window, animator] };
-                unsafe {
-                    let _: () = objc2::msg_send![animator, setAlphaValue: 1.0f64];
-                }
-            },
-        );
-        objc2_app_kit::NSAnimationContext::runAnimationGroup(&block);
-        // 窗口在屏幕外时不会收到 RedrawRequested，滑下来之后主动要一帧，
-        // 否则第一眼是一片没画过的空白。
+        ns_window.setAlphaValue(1.0);
+        self.shelf_slide = Some(std::time::Instant::now());
         self.window.request_redraw();
     }
 
@@ -1052,6 +1040,21 @@ impl Panel {
                 let pages = self.shelf_page_count();
                 let page = self.shelf_page.min(pages.saturating_sub(1));
                 let page_shift = self.shelf_page_shift();
+                // 从菜单栏下面缓慢滑下来：0.55 s，先快后慢；窗口位置不动，只移动内容。
+                let slide = self
+                    .shelf_slide
+                    .map(|at| {
+                        let t = (at.elapsed().as_secs_f32() / 0.55).min(1.0);
+                        if t >= 1.0 {
+                            self.shelf_slide = None;
+                            0.0
+                        } else {
+                            self.window.request_redraw();
+                            let ease = 1.0 - (1.0 - t).powi(3);
+                            -(self.lh() as f32) * (1.0 - ease)
+                        }
+                    })
+                    .unwrap_or(0.0);
                 let capture = self.shelf_capture.map(|at| {
                     let t = (at.elapsed().as_secs_f32() / 0.75).min(1.0);
                     if t >= 1.0 {
@@ -1113,6 +1116,7 @@ impl Panel {
                     page,
                     pages,
                     page_shift,
+                    slide,
                     capture,
                 };
                 let buffer = self.presenter.buffer_mut();
