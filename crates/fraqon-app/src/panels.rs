@@ -1397,6 +1397,11 @@ impl Panel {
         self.opened.elapsed() > std::time::Duration::from_millis(250)
     }
 
+    /// 失焦时是否自动收起。晾衣绳是悬停条，不算弹窗；设置窗不在 Panel 里。
+    pub(crate) fn closes_on_resign(&self) -> bool {
+        !self.is_shelf()
+    }
+
     /// 当前面板是不是剪贴板历史。
     pub(crate) fn is_clipboard(&self) -> bool {
         matches!(self.kind, Kind::Clipboard)

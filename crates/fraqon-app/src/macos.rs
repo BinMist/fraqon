@@ -3002,42 +3002,15 @@ impl App {
             }
             crate::panels::Action::SaveNote => {
                 let draft = self.panel.as_ref().and_then(|panel| {
-                    panel
-                        .is_note_edit()
-                        .then(|| panel.note_draft().0.to_string())
+                    panel.is_note_edit().then(|| {
+                        let (text, editing) = panel.note_draft();
+                        (text.to_string(), editing)
+                    })
                 });
-                let Some(text) = draft else {
+                let Some((text, editing)) = draft else {
                     return;
                 };
-                let text = text.trim().to_string();
-                if text.is_empty() {
-                    self.close_panel();
-                    return;
-                }
-                let editing = self.panel.as_ref().and_then(|panel| panel.note_draft().1);
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs() as i64);
-                let id = match editing {
-                    Some(id) => {
-                        if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
-                            note.text = text.clone();
-                            note.at = now;
-                        }
-                        id
-                    }
-                    None => {
-                        let id = now as u64;
-                        self.notes.push(crate::notes::Note {
-                            id,
-                            text: text.clone(),
-                            at: now,
-                        });
-                        id
-                    }
-                };
-                crate::notes::save(&self.notes);
-                tracing::info!("便签已存：{} 字（id {id}）", text.chars().count());
+                self.save_note_draft(text, editing);
                 self.close_panel();
             }
             crate::panels::Action::CopyNote(id) => {
@@ -3205,6 +3178,37 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 把便签窗里的草稿落盘；空草稿不建便签。
+    fn save_note_draft(&mut self, text: String, editing: Option<u64>) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let id = match editing {
+            Some(id) => {
+                if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
+                    note.text = text.clone();
+                    note.at = now;
+                }
+                id
+            }
+            None => {
+                let id = now as u64;
+                self.notes.push(crate::notes::Note {
+                    id,
+                    text: text.clone(),
+                    at: now,
+                });
+                id
+            }
+        };
+        crate::notes::save(&self.notes);
+        tracing::info!("便签已存：{} 字（id {id}）", text.chars().count());
     }
 
     fn close_panel(&mut self) {
