@@ -23,7 +23,7 @@ use fraqon_core::magnifier;
 use fraqon_core::selection::{Phase, SelectionMachine};
 use fraqon_core::snap;
 use fraqon_overlay::prefs::PrefsTab;
-use fraqon_overlay::{Backdrop, OverlayRenderer, OverlayScene};
+use fraqon_overlay::{Backdrop, CursorKind, OverlayRenderer, OverlayScene};
 use fraqon_platform::{
     Hotkey, Key as PlatformKey, MacSystem, Modifiers, Permission, PermissionState,
     SystemIntegration,
@@ -397,6 +397,35 @@ fn resize_handles(sel: Rect<Logical>) -> [(ResizeHandle, f64, f64); 8] {
     ]
 }
 
+/// 命中选区的边线或角点。容差只覆盖边线两侧几像素，
+/// 离开边线就回到普通工具光标，不做「整块都能拖」的模糊判断。
+fn resize_hit_rect(sel: Rect<Logical>, p: Point<Logical>) -> Option<ResizeHandle> {
+    const TOL: f64 = 6.0;
+    let left = (p.x - sel.left()).abs() <= TOL
+        && p.y >= sel.top() - TOL
+        && p.y <= sel.bottom() + TOL;
+    let right = (p.x - sel.right()).abs() <= TOL
+        && p.y >= sel.top() - TOL
+        && p.y <= sel.bottom() + TOL;
+    let top = (p.y - sel.top()).abs() <= TOL
+        && p.x >= sel.left() - TOL
+        && p.x <= sel.right() + TOL;
+    let bottom = (p.y - sel.bottom()).abs() <= TOL
+        && p.x >= sel.left() - TOL
+        && p.x <= sel.right() + TOL;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(ResizeHandle::TopLeft),
+        (_, true, true, _) => Some(ResizeHandle::TopRight),
+        (true, _, _, true) => Some(ResizeHandle::BottomLeft),
+        (_, true, _, true) => Some(ResizeHandle::BottomRight),
+        (true, _, _, _) => Some(ResizeHandle::Left),
+        (_, true, _, _) => Some(ResizeHandle::Right),
+        (_, _, true, _) => Some(ResizeHandle::Top),
+        (_, _, _, true) => Some(ResizeHandle::Bottom),
+        _ => None,
+    }
+}
+
 /// 一次进行中的录屏。helper 用哨兵文件停，`screencapture` 用 SIGINT 停。
 struct Recording {
     child: std::process::Child,
@@ -412,6 +441,8 @@ struct App {
     presenter: Option<Presenter>,
     renderer: Option<OverlayRenderer>,
     scene: OverlayScene,
+    /// 截图覆盖层会隐藏系统光标，改由画布自绘；退出时恢复。
+    cursor_hidden: bool,
     selection: SelectionMachine,
     size: PhysicalSize<u32>,
     scale: f64,
@@ -544,12 +575,14 @@ impl App {
             window: None,
             presenter: None,
             renderer: None,
+            cursor_hidden: false,
             menu: None,
             scene: OverlayScene {
                 marks: Vec::new(),
                 theme: Theme::DARK,
                 selection: skia_safe::Rect::from_wh(0.0, 0.0),
                 cursor: (0.0, 0.0),
+                cursor_kind: CursorKind::Arrow,
                 show_toolbar: false,
                 backdrop: None,
                 annotate: None,
@@ -989,6 +1022,21 @@ impl App {
         self.resize_handle = None;
         self.resize_from = None;
         self.drawing = false;
+        // 系统光标在覆盖层里不会随我们的 set_cursor 变形（窗口刻意不抢前台），
+        // 所以整段截图会话藏掉系统箭头，由画布画当前状态的光标。
+        if !self.cursor_hidden {
+            objc2_app_kit::NSCursor::hide();
+            self.cursor_hidden = true;
+        }
+        self.scene.cursor = global_cursor_points()
+            .map(|(cx, cy)| {
+                (
+                    ((cx - origin.0) * scale) as f32,
+                    ((cy - origin.1) * scale) as f32,
+                )
+            })
+            .unwrap_or((0.0, 0.0));
+        self.scene.cursor_kind = CursorKind::Crosshair;
         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
         self.scene.backdrop = None;
         self.scene.annotate = None;
@@ -1075,6 +1123,10 @@ impl App {
 
     /// 挂掉窗口，回到待机。
     fn end_capture(&mut self) {
+        if self.cursor_hidden {
+            objc2_app_kit::NSCursor::unhide();
+            self.cursor_hidden = false;
+        }
         if let Some(window) = self.window.as_ref() {
             window.set_visible(false);
         }
@@ -1315,6 +1367,7 @@ impl App {
         ]);
         self.persist();
         self.scene.selection = self.to_skia(rect);
+        self.scene.cursor_kind = CursorKind::Arrow;
         self.scene.show_toolbar = false;
         self.scene.hover = None;
         self.scene.snap = None;
@@ -1385,22 +1438,51 @@ impl App {
         )
     }
 
-    /// 命中选区边框上的八个控制点。
+    /// 命中选区边框。八个小圆点不再只是视觉装饰：整条边和四个角都能拖，
+    /// 鼠标只有压到边线上才切成缩放光标。
     fn resize_hit(&self, at: PhysicalPosition<f64>) -> Option<ResizeHandle> {
         let sel = self.selection_logical?;
-        let p = self.to_logical(at);
-        resize_handles(sel)
-            .into_iter()
-            .find_map(|(h, x, y)| ((p.x - x).abs() <= 9.0 && (p.y - y).abs() <= 9.0).then_some(h))
+        resize_hit_rect(sel, self.to_logical(at))
     }
 
-    fn set_resize_cursor(&self, handle: ResizeHandle) {
+    /// 光标随所在区域实时换形：只有压到选区边线才是缩放箭头，
+    /// 工具条是手形，选区内部按当前工具给画笔/抓手，其余保持普通箭头。
+    ///
+    /// 除了给 winit 设系统光标，还把形状记到 `scene` 里由覆盖层自己画——
+    /// 覆盖层不抢前台，系统光标不会跟着变。
+    fn update_cursor(&mut self, at: PhysicalPosition<f64>) {
+        let kind = if let Some(handle) = self.resize_handle.or_else(|| self.resize_hit(at)) {
+            match handle {
+                ResizeHandle::TopLeft | ResizeHandle::BottomRight => CursorKind::ResizeNwse,
+                ResizeHandle::TopRight | ResizeHandle::BottomLeft => CursorKind::ResizeNesw,
+                ResizeHandle::Left | ResizeHandle::Right => CursorKind::ResizeEw,
+                ResizeHandle::Top | ResizeHandle::Bottom => CursorKind::ResizeNs,
+            }
+        } else if self.hit_toolbar(at).is_some() {
+            CursorKind::Pointer
+        } else {
+            let p = self.to_logical(at);
+            if self.selection_logical.is_some_and(|sel| sel.contains(p)) {
+                if self.annotator.tool() == fraqon_core::annotate::Tool::Select {
+                    CursorKind::Grab
+                } else {
+                    CursorKind::Crosshair
+                }
+            } else {
+                CursorKind::Arrow
+            }
+        };
+        self.scene.cursor_kind = kind;
         if let Some(window) = self.window.as_ref() {
-            window.set_cursor(match handle {
-                ResizeHandle::TopLeft | ResizeHandle::BottomRight => CursorIcon::NwseResize,
-                ResizeHandle::TopRight | ResizeHandle::BottomLeft => CursorIcon::NeswResize,
-                ResizeHandle::Left | ResizeHandle::Right => CursorIcon::EwResize,
-                ResizeHandle::Top | ResizeHandle::Bottom => CursorIcon::NsResize,
+            window.set_cursor(match kind {
+                CursorKind::Arrow => CursorIcon::Default,
+                CursorKind::Crosshair => CursorIcon::Crosshair,
+                CursorKind::Grab => CursorIcon::Grab,
+                CursorKind::Pointer => CursorIcon::Pointer,
+                CursorKind::ResizeEw => CursorIcon::EwResize,
+                CursorKind::ResizeNs => CursorIcon::NsResize,
+                CursorKind::ResizeNwse => CursorIcon::NwseResize,
+                CursorKind::ResizeNesw => CursorIcon::NeswResize,
             });
         }
     }
@@ -1416,7 +1498,7 @@ impl App {
         self.finish_typing();
         self.resize_handle = Some(handle);
         self.resize_from = Some(sel);
-        self.set_resize_cursor(handle);
+        self.update_cursor(at);
         true
     }
 
@@ -3673,9 +3755,7 @@ impl ApplicationHandler<AppEvent> for App {
                         self.redraw();
                         return;
                     }
-                    if let Some(handle) = self.resize_hit(position) {
-                        self.set_resize_cursor(handle);
-                    }
+                    self.update_cursor(position);
                     if self.drawing
                         && let Some(sel) = self.selection_logical
                     {
@@ -3716,6 +3796,11 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.redraw();
             }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(window) = self.window.as_ref() {
+                    window.set_cursor(CursorIcon::Default);
+                }
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -3743,9 +3828,10 @@ impl ApplicationHandler<AppEvent> for App {
                         self.style_drag = None;
                         if self.resize_handle.take().is_some() {
                             self.resize_from = None;
-                            if let Some(window) = self.window.as_ref() {
-                                window.set_cursor(CursorIcon::Default);
-                            }
+                            self.update_cursor(PhysicalPosition::new(
+                                f64::from(self.scene.cursor.0),
+                                f64::from(self.scene.cursor.1),
+                            ));
                             self.persist_region();
                             self.redraw();
                             return;
@@ -7115,5 +7201,44 @@ mod tests {
             match_display_in(&displays, (999.0, 999.0), PhysicalSize::new(800, 600), 1.0),
             0
         );
+    }
+
+    #[test]
+    fn 选区边线与角点才切换缩放方向() {
+        let sel = Rect::new(100.0, 100.0, 400.0, 300.0);
+        // 正中间是画笔区域，不触发缩放。
+        assert_eq!(resize_hit_rect(sel, Point::new(300.0, 250.0)), None);
+        // 四条边分别给横向 / 纵向箭头。
+        assert_eq!(
+            resize_hit_rect(sel, Point::new(100.0, 250.0)),
+            Some(ResizeHandle::Left)
+        );
+        assert_eq!(
+            resize_hit_rect(sel, Point::new(500.0, 250.0)),
+            Some(ResizeHandle::Right)
+        );
+        assert_eq!(
+            resize_hit_rect(sel, Point::new(300.0, 100.0)),
+            Some(ResizeHandle::Top)
+        );
+        assert_eq!(
+            resize_hit_rect(sel, Point::new(300.0, 400.0)),
+            Some(ResizeHandle::Bottom)
+        );
+        // 四角给对角线方向，左上 / 右下都是 NWSE。
+        assert_eq!(
+            resize_hit_rect(sel, Point::new(100.0, 100.0)),
+            Some(ResizeHandle::TopLeft)
+        );
+        assert_eq!(
+            resize_hit_rect(sel, Point::new(500.0, 400.0)),
+            Some(ResizeHandle::BottomRight)
+        );
+        assert_eq!(
+            resize_hit_rect(sel, Point::new(500.0, 100.0)),
+            Some(ResizeHandle::TopRight)
+        );
+        // 离开边线 10pt 就回到普通光标。
+        assert_eq!(resize_hit_rect(sel, Point::new(110.0, 250.0)), None);
     }
 }

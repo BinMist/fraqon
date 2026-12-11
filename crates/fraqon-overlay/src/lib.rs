@@ -32,4 +32,4 @@ pub use annotate::{AnnotateView, ToolbarButton};
 pub use export::{decorate, Decoration};
 pub use pin::render_pin;
 pub use prefs::{PrefsItem, PrefsScene, PrefsTab};
-pub use renderer::{Backdrop, OverlayRenderer, OverlayScene};
+pub use renderer::{Backdrop, CursorKind, OverlayRenderer, OverlayScene};

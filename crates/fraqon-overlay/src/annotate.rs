@@ -404,7 +404,8 @@ pub fn toolbar_bar(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
     } else {
         (bottom_limit - height).max(SAFE_TOP)
     };
-    let x = (viewport_w - width) / 2.0;
+    let x = ((selection.left() + selection.right()) / 2.0 - width / 2.0)
+        .clamp(8.0, (viewport_w - width - 8.0).max(8.0));
     Rect::from_xywh(
         x.max(8.0),
         y.max(SAFE_TOP),
@@ -1815,6 +1816,24 @@ mod tests {
         let sel = Rect::from_xywh(200.0, 120.0, 500.0, 300.0);
         let bar = toolbar_bar(1512.0, 982.0, sel);
         assert!(bar.top >= sel.bottom(), "默认贴在选区下方");
+    }
+
+    #[test]
+    fn toolbar_centers_on_the_selection_not_the_screen() {
+        // 选区在屏幕右侧：工具条要跟到选区下面，而不是继续挂屏幕正中。
+        let sel = Rect::from_xywh(900.0, 120.0, 420.0, 300.0);
+        let bar = toolbar_bar(1512.0, 982.0, sel);
+        let bar_center = (bar.left() + bar.right()) / 2.0;
+        let sel_center = (sel.left() + sel.right()) / 2.0;
+        assert!((bar_center - sel_center).abs() <= 1.0, "工具条应居中对齐选区");
+        assert!(bar.right() <= 1512.0 - 8.0);
+    }
+
+    #[test]
+    fn toolbar_clamps_when_the_selection_touches_the_edge() {
+        let sel = Rect::from_xywh(1400.0, 120.0, 100.0, 200.0);
+        let bar = toolbar_bar(1512.0, 982.0, sel);
+        assert!(bar.right() <= 1512.0 - 8.0);
     }
 
     #[test]
