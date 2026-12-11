@@ -25,12 +25,22 @@ fn thumb(i: usize) -> Image {
             buf[o + 3] = 255;
         }
     }
-    let info = ImageInfo::new((w as i32, h as i32), ColorType::BGRA8888, AlphaType::Premul, None);
+    let info = ImageInfo::new(
+        (w as i32, h as i32),
+        ColorType::BGRA8888,
+        AlphaType::Premul,
+        None,
+    );
     skia_safe::images::raster_from_data(&info, Data::new_copy(&buf), w * 4).unwrap()
 }
 
 fn save(name: &str, buf: &[u8], w: usize, h: usize) {
-    let info = ImageInfo::new((w as i32, h as i32), ColorType::BGRA8888, AlphaType::Premul, None);
+    let info = ImageInfo::new(
+        (w as i32, h as i32),
+        ColorType::BGRA8888,
+        AlphaType::Premul,
+        None,
+    );
     let image = skia_safe::images::raster_from_data(&info, Data::new_copy(buf), w * 4).unwrap();
     #[allow(deprecated)]
     let png = image
@@ -71,12 +81,21 @@ fn main() {
                     None
                 },
                 drop: None,
+                page: 0,
+                pages: 1,
+                page_shift: 0.0,
+                slide: 0.0,
+                capture: None,
                 hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look",
             };
             shelfview::render(&mut buf, w, h, scale, &scene);
             let name = format!(
                 "{}-{}",
-                if matches!(theme, Theme::LIGHT) { "light" } else { "dark" },
+                if matches!(theme, Theme::LIGHT) {
+                    "light"
+                } else {
+                    "dark"
+                },
                 if hover.is_some() { "hover" } else { "idle" }
             );
             save(&name, &buf, w, h);
@@ -84,7 +103,21 @@ fn main() {
     }
     // 空状态
     let mut buf = vec![0u8; w * h * 4];
-    let scene = Scene { items: &[], hover: None, theme: Theme::DARK, scale, card: 150.0, wind: None, drop: None, hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look" };
+    let scene = Scene {
+        items: &[],
+        hover: None,
+        theme: Theme::DARK,
+        scale,
+        card: 150.0,
+        wind: None,
+        drop: None,
+        page: 0,
+        pages: 1,
+        page_shift: 0.0,
+        slide: 0.0,
+        capture: None,
+        hint: "点一下写回剪贴板 · ⌥ 拖成文件 · 空格 Quick Look",
+    };
     shelfview::render(&mut buf, w, h, scale, &scene);
     save("empty", &buf, w, h);
 }

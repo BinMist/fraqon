@@ -602,13 +602,20 @@ mod tests {
 
     #[test]
     fn scrim_covers_whole_frame() {
-        let buf = draw(64, 48);
+        let (w, h) = (64u32, 48u32);
+        let buf = draw(w, h);
         let opaque = buf.iter().filter(|px| (**px >> 24) != 0).count();
+        // 选区内部会挖空让用户看到成品，所以不要求 100% 覆盖；
+        // 但选区之外必须铺满，四角是最容易暴露漏绘的位置。
         assert!(
-            opaque >= buf.len() * 9 / 10,
-            "蒙版应覆盖整帧，实际不透明像素 {opaque}/{}",
+            opaque >= buf.len() * 3 / 4,
+            "蒙版应覆盖整帧（选区除外），实际非透明像素 {opaque}/{}",
             buf.len()
         );
+        for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+            let px = buf[(y * w + x) as usize];
+            assert_ne!(px >> 24, 0, "四角 ({x},{y}) 不应漏出透明像素");
+        }
     }
 
     #[test]

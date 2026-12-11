@@ -2685,7 +2685,7 @@ mod tests {
     /// 固定窗高：矮页不滚动，长页给出正的最大滚动距离，滚到底最后一行仍可命中。
     #[test]
     fn tall_pages_scroll_and_remain_hittable() {
-        assert_eq!(WINDOW_H, 520.0);
+        assert_eq!(WINDOW_H, 660.0);
         assert_eq!(max_scroll(PrefsTab::About, &[], None), 0.0);
         let general = layout(PrefsTab::General);
         let max = max_scroll(PrefsTab::General, &[], None);
