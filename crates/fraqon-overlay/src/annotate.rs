@@ -1463,6 +1463,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             number,
             size,
             color,
+            label,
         } => {
             let cx = center.x as f32;
             let cy = center.y as f32;
@@ -1481,6 +1482,16 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             let text = number.to_string();
             let (w, _) = font.measure_str(&text, None);
             canvas.draw_str(text, (cx - w / 2.0, cy + size * 0.18), &font, &paint);
+            if !label.is_empty() {
+                draw_step_caption(
+                    canvas,
+                    label,
+                    fraqon_core::annotate::STEP_LABEL_SIZE,
+                    cx,
+                    cy - radius - 8.0,
+                    *color,
+                );
+            }
         }
         Shape::Mosaic { rect, block } => {
             if let Some(source) = mosaic {
@@ -1731,6 +1742,35 @@ fn draw_text(
     );
 }
 
+/// 步骤标题：居中、压在圆点上方，深色描边保证在深浅背景上都读得清。
+fn draw_step_caption(
+    canvas: &Canvas,
+    text: &str,
+    size: f32,
+    center_x: f32,
+    bottom_y: f32,
+    color: fraqon_core::annotate::Rgba,
+) {
+    let font = ui_font(size, true);
+    let line_height = size * 1.35;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut halo = Paint::default();
+    halo.set_anti_alias(true);
+    halo.set_color(skia_color(rgba([0, 0, 0, 170])));
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_color(skia_color(rgba(color)));
+    for (i, line) in lines.iter().enumerate() {
+        let (w, _) = font.measure_str(line, None);
+        let x = center_x - w / 2.0;
+        let y = bottom_y - (lines.len() - 1 - i) as f32 * line_height;
+        for (dx, dy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            canvas.draw_str(line, (x + dx, y + dy), &font, &halo);
+        }
+        canvas.draw_str(line, (x, y), &font, &fill);
+    }
+}
+
 fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
     let preedit = if draft.preedit.is_empty() {
         None
@@ -1739,6 +1779,21 @@ fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
     };
     // 输入过程中就按选区宽度软折行，不等到提交才跳成多行。
     let shown = fraqon_core::annotate::wrap_text(&draft.text, draft.size, draft.limit);
+    if draft.step.is_some() {
+        let shown = match preedit {
+            Some(pre) => format!("{shown}{pre}"),
+            None => shown,
+        };
+        draw_step_caption(
+            canvas,
+            &shown,
+            draft.size,
+            draft.origin.x as f32,
+            draft.origin.y as f32,
+            draft.color,
+        );
+        return;
+    }
     draw_text(
         canvas,
         &shown,

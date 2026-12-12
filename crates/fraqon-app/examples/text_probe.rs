@@ -43,6 +43,7 @@ fn main() {
             edit: None,
             limit: 600.0,
             color: fraqon_core::annotate::DEFAULT_INK,
+            step: None,
         }),
         tool: Tool::Text,
         can_undo: true,

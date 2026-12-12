@@ -93,6 +93,8 @@ pub enum Shape {
         number: u32,
         size: f32,
         color: Rgba,
+        /// 圆点上方的可编辑标题。
+        label: String,
     },
     Text {
         origin: Point<Logical>,
@@ -113,6 +115,8 @@ pub const MOSAIC_BLOCK: f32 = 9.0;
 pub const STEP_SIZE: f32 = 30.0;
 pub const MIN_STEP_SIZE: f32 = 16.0;
 pub const MAX_STEP_SIZE: f32 = 48.0;
+/// 步骤标题字号。比正文标注小一号，避免压过截图内容。
+pub const STEP_LABEL_SIZE: f32 = 13.0;
 /// 步骤圆点默认颜色：红底白字，和常见的教程标注一致。
 pub const DEFAULT_STEP: Rgba = [255, 59, 48, 255];
 /// 画笔/荧光笔的最小采点步长。鼠标 120 Hz，全记下来一条线就是上千个点。
@@ -142,6 +146,8 @@ pub struct TextDraft {
     pub limit: f64,
     /// 这一条文字的颜色。
     pub color: Rgba,
+    /// 这条草稿在改哪个步骤点的标题；None 表示普通文字标注。
+    pub step: Option<usize>,
 }
 
 /// 缩放已有框时抓住的角。
@@ -563,6 +569,15 @@ impl Annotator {
                 });
             }
             Tool::Step => {
+                self.finish_text();
+                // 点已有步骤：直接进入拖动，而不是又叠一个。
+                if let Some(index) = hit_shape(&self.shapes, at)
+                    .filter(|index| matches!(self.shapes.get(*index), Some(Shape::Step { .. })))
+                {
+                    self.selected = Some(index);
+                    self.begin_move(at);
+                    return;
+                }
                 let number = self
                     .shapes
                     .iter()
@@ -573,11 +588,28 @@ impl Annotator {
                     .max()
                     .unwrap_or(0)
                     + 1;
-                self.draft = Some(Shape::Step {
+                let shape = Shape::Step {
                     center: at,
                     number,
                     size: self.stroke,
                     color: self.color,
+                    label: String::new(),
+                };
+                self.shapes.push(shape.clone());
+                self.history.push(Step::Add(shape));
+                self.redo_stack.clear();
+                let index = self.shapes.len() - 1;
+                self.selected = Some(index);
+                // 放好圆点就打开标题输入：鼠标松开后直接打字。
+                self.text = Some(TextDraft {
+                    origin: Point::new(at.x, at.y - f64::from(self.stroke) / 2.0 - 8.0),
+                    text: String::new(),
+                    preedit: String::new(),
+                    size: STEP_LABEL_SIZE,
+                    edit: None,
+                    limit: self.text_limit,
+                    color: self.color,
+                    step: Some(index),
                 });
             }
             Tool::Text => {
@@ -590,6 +622,7 @@ impl Annotator {
                     edit: None,
                     limit: self.text_limit,
                     color: self.color,
+                    step: None,
                 });
             }
         }
@@ -603,6 +636,10 @@ impl Annotator {
             } else {
                 self.move_to(at);
             }
+            return;
+        }
+        if self.tool == Tool::Step {
+            self.move_to(at);
             return;
         }
         match self.draft.take() {
@@ -670,19 +707,6 @@ impl Annotator {
                     round,
                 });
             }
-            Some(Shape::Step {
-                number,
-                size,
-                color,
-                ..
-            }) => {
-                self.draft = Some(Shape::Step {
-                    center: at,
-                    number,
-                    size,
-                    color,
-                });
-            }
             Some(Shape::Arrow {
                 from,
                 stroke,
@@ -704,6 +728,10 @@ impl Annotator {
     pub fn release(&mut self) -> bool {
         if self.tool == Tool::Select {
             return self.finish_resize() | self.finish_move();
+        }
+        if self.tool == Tool::Step {
+            // 空点落下时步骤已经在 press 里入栈；这里只可能是拖完已有步骤。
+            return self.finish_move();
         }
         let Some(draft) = self.draft.take() else {
             return false;
@@ -834,6 +862,27 @@ impl Annotator {
         if draft.text.trim().is_empty() {
             return false;
         }
+        if let Some(index) = draft.step {
+            let Some(before) = self.shapes.get(index).cloned() else {
+                return false;
+            };
+            let mut after = before.clone();
+            let Shape::Step { label, .. } = &mut after else {
+                return false;
+            };
+            *label = wrap_text(&draft.text, STEP_LABEL_SIZE, draft.limit);
+            if before == after {
+                return false;
+            }
+            self.shapes[index] = after.clone();
+            self.history.push(Step::Replace {
+                index,
+                before,
+                after,
+            });
+            self.redo_stack.clear();
+            return true;
+        }
         let shape = Shape::Text {
             origin: draft.origin,
             text: wrap_text(&draft.text, draft.size, self.text_limit),
@@ -891,6 +940,7 @@ impl Annotator {
             edit: Some(index),
             limit: self.text_limit,
             color,
+            step: None,
         });
         self.draft = None;
         true
@@ -1118,12 +1168,43 @@ pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
         Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
             *rect
         }
-        Shape::Step { center, size, .. } => Rect::new(
-            center.x - f64::from(*size) / 2.0,
-            center.y - f64::from(*size) / 2.0,
-            f64::from(*size),
-            f64::from(*size),
-        ),
+        Shape::Step {
+            center,
+            size,
+            label,
+            ..
+        } => {
+            let circle = Rect::new(
+                center.x - f64::from(*size) / 2.0,
+                center.y - f64::from(*size) / 2.0,
+                f64::from(*size),
+                f64::from(*size),
+            );
+            if label.is_empty() {
+                return circle;
+            }
+            // 标题画在圆点上方；成品边界必须把它算进来，否则导出会裁掉。
+            let lines: Vec<&str> = label.split('\n').collect();
+            let width = lines
+                .iter()
+                .map(|line| {
+                    line.chars()
+                        .map(|c| {
+                            if c.is_ascii() {
+                                f64::from(STEP_LABEL_SIZE) * 0.55
+                            } else {
+                                f64::from(STEP_LABEL_SIZE)
+                            }
+                        })
+                        .sum::<f64>()
+                })
+                .fold(f64::from(STEP_LABEL_SIZE) * 0.4, f64::max);
+            let height = f64::from(STEP_LABEL_SIZE) * 1.35 * lines.len() as f64;
+            let left = (center.x - width / 2.0).min(circle.left());
+            let top = circle.top() - 8.0 - height;
+            let right = (center.x + width / 2.0).max(circle.right());
+            Rect::new(left, top, right - left, circle.bottom() - top)
+        }
         Shape::Arrow { from, to, .. } => Rect::from_points(*from, *to),
         Shape::Pen { points, .. } | Shape::Highlight { points, .. } => points_bounds(points),
         Shape::Text {
@@ -1924,7 +2005,8 @@ mod tests {
         a.set_tool(Tool::Step);
         for x in [40.0, 80.0, 120.0] {
             a.press(p(x, 40.0));
-            assert!(a.release(), "步骤点应当落下");
+            assert_eq!(a.shapes().len(), (x / 40.0) as usize);
+            a.finish_text();
         }
         let numbers: Vec<u32> = a
             .shapes()
@@ -1941,6 +2023,7 @@ mod tests {
         a.release();
         let last = a.shapes().last().expect("还有步骤");
         assert!(matches!(last, Shape::Step { number: 3, .. }));
+        a.finish_text();
     }
 
     #[test]
@@ -1952,7 +2035,7 @@ mod tests {
         a.set_stroke(40.0);
         assert_eq!(a.stroke(), 40.0);
         a.press(p(50.0, 50.0));
-        a.release();
+        a.finish_text();
         assert!(matches!(a.shapes()[0], Shape::Step { size: 40.0, .. }));
         // 切到画笔不应把步骤的大小/颜色带走。
         a.set_tool(Tool::Pen);
@@ -1962,12 +2045,42 @@ mod tests {
     }
 
     #[test]
+    fn step_caption_is_typed_above_and_step_can_be_dragged() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        a.press(p(80.0, 80.0));
+        a.insert_text("点击这里");
+        assert!(a.is_typing());
+        assert!(a.finish_text());
+        assert!(matches!(
+            a.shapes()[0],
+            Shape::Step { ref label, .. } if label == "点击这里"
+        ));
+
+        // 仍停留在步骤工具：按住编号本身应当拖动，而不是再落一个。
+        let count = a.shapes().len();
+        a.press(p(80.0, 80.0));
+        a.drag(p(120.0, 110.0));
+        assert!(a.release());
+        assert_eq!(a.shapes().len(), count);
+        assert!(matches!(
+            a.shapes()[0],
+            Shape::Step { center, .. } if center == p(120.0, 110.0)
+        ));
+
+        // 点空白仍然新增编号，并且自动接着编号。
+        a.press(p(240.0, 120.0));
+        assert_eq!(a.shapes().len(), count + 1);
+    }
+
+    #[test]
     fn step_resize_keeps_a_square_and_center() {
         let mut shape = Shape::Step {
             center: p(50.0, 50.0),
             number: 1,
             size: 30.0,
             color: DEFAULT_STEP,
+            label: String::new(),
         };
         set_shape_rect(&mut shape, Rect::new(20.0, 20.0, 80.0, 60.0));
         let Shape::Step { center, size, .. } = shape else {
