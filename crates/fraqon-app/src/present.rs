@@ -23,7 +23,9 @@ use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo, CGImageComponentInfo, CGImagePixelFormatInfo,
 };
-use objc2_quartz_core::{CALayer, CATransaction};
+use objc2_quartz_core::{
+    CABasicAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CATransaction,
+};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -121,8 +123,35 @@ impl Presenter {
         CATransaction::setDisableActions(true);
         self.layer.setFrame(bounds);
         self.layer.setContentsScale(self.contents_scale);
-        self.layer.setPosition(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        self.layer
+            .setPosition(objc2_core_foundation::CGPoint::new(0.0, 0.0));
         CATransaction::commit();
+    }
+
+    /// 从上方 `distance` 点处滑入：直接给内容图层挂 Core Animation。
+    ///
+    /// 以前是在 `RedrawRequested` 里逐帧重画整窗，位移靠 CPU 算；窗口铺满
+    /// 屏宽时每帧都要重画几 MB 透明像素，掉帧就体现成「下落一顿一顿」。
+    /// 图层位移交给合成器后，滑入期间不需要再出 CPU 帧，稳定跟住刷新率。
+    pub(crate) fn slide_in_from_top(&self, distance: f64, duration: f64) {
+        // 用 transform 而不是 position：每帧 `sync` 会重设 position，
+        // 动画挂在 transform 上就不会被鼠标移动触发的重绘打断。
+        let key_path = objc2_foundation::NSString::from_str("transform.translation.y");
+        let anim = CABasicAnimation::animationWithKeyPath(Some(&key_path));
+        let from = objc2_foundation::NSNumber::numberWithDouble(-distance);
+        let to = objc2_foundation::NSNumber::numberWithDouble(0.0);
+        // SAFETY: 两个值都是 `NSNumber`，与图层位移的期望类型一致。
+        unsafe {
+            anim.setFromValue(Some(&from));
+            anim.setToValue(Some(&to));
+        }
+        anim.setDuration(duration);
+        // 与原来的「先快后慢」对齐：起步快、尾部缓。
+        anim.setTimingFunction(Some(&CAMediaTimingFunction::functionWithControlPoints(
+            0.16, 1.0, 0.3, 1.0,
+        )));
+        let key = objc2_foundation::NSString::from_str("fraqon-shelf-slide");
+        self.layer.addAnimation_forKey(&anim, Some(&key));
     }
 
     /// 把当前缓冲提交给图层。

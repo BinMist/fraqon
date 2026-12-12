@@ -192,7 +192,7 @@ pub(crate) enum AppEvent {
     Encoded(Vec<u8>),
     /// 自动化钩子：直接打开某个页签的偏好设置。
     OpenPrefs(PrefsTab),
-    /// 晾衣绳滑完动画后补一帧：滑行期间窗口在屏幕外，收不到重绘事件。
+    /// 晾衣绳滑入结束后补一帧，让风吹动和最终位置对齐。
     ShelfRefresh,
     /// 长图拼好了。
     LongDone(Result<Frame, String>),
@@ -2955,7 +2955,9 @@ impl App {
         self.show_panel(panel);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(350));
+            // 滑入由图层动画负责（0.55 s）；补帧要等动画彻底结束，
+            // 否则中途来一帧整窗重绘，正好卡在位移最显眼的位置。
+            std::thread::sleep(std::time::Duration::from_millis(650));
             let _ = proxy.send_event(AppEvent::ShelfRefresh);
         });
         tracing::info!("晾衣绳：最近 {} 张", self.history.entries.len());

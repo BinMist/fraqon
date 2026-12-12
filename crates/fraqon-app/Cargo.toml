@@ -37,10 +37,10 @@ objc2 = "0.6"
 image-webp = "0.2"
 objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFDictionary", "CFString", "CFNumber"] }
 objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace", "CGWindow", "CGWindowLevel", "CGEvent", "CGEventTypes", "CGColor"] }
-objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
+objc2-quartz-core = { version = "0.3", features = ["CAAnimation", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CATransaction", "objc2-core-foundation"] }
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSView", "NSEvent", "NSResponder", "NSApplication", "NSGraphics", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImage", "NSDraggingItem", "NSDraggingSession", "NSDragging", "NSPasteboardItem", "NSOpenPanel", "NSSavePanel", "NSAppearance", "NSColor", "NSColorPanel", "NSColorSpace", "NSAnimationContext", "NSCursor", "block2"] }
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSValue", "NSString", "NSURL"] }
 
 # 托盘：图标本身还用系统 NSStatusItem；菜单面板是自己画的（见 menu.rs）。
 tray-icon = "0.27"

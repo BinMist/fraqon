@@ -180,6 +180,8 @@ pub(crate) struct Panel {
     shelf_cards: Vec<ShelfCard>,
     /// 晾衣绳每张卡片对应的「历史下标 + PNG 字节」，拖拽和预览要用。
     shelf_meta: Vec<(usize, Vec<u8>, bool)>,
+    /// 首帧上屏后再启动图层滑入，避免窗口创建耗时把动画开头吃掉。
+    shelf_intro: bool,
     /// 新建 / 编辑便签的草稿；只有 `Kind::NoteEdit` 用。
     note_text: String,
     /// 确认窗自定义标题（插件安装 / 应用更新各用各的），`None` 用 i18n 默认。
@@ -206,8 +208,6 @@ pub(crate) struct Panel {
     modifiers: ModifiersState,
     /// 晾衣绳的动画时钟（Panel 打开那一刻）。
     opened: std::time::Instant,
-    /// 晾衣绳从上往下滑入的起点；`None` 表示已经落定。
-    shelf_slide: Option<std::time::Instant>,
     /// 晾衣绳卡片宽度（偏好「小 / 中 / 大」）。
     shelf_card: f32,
     /// 绳头要正对的菜单栏图标中心（屏幕逻辑点）。
@@ -690,8 +690,8 @@ impl Panel {
             shelf_capture: None,
             shelf_wheel_at: None,
             shelf_meta: Vec::new(),
+            shelf_intro: false,
             opened: std::time::Instant::now(),
-            shelf_slide: None,
             shelf_in: false,
             shelf_armed: false,
             shelf_card: 150.0,
@@ -770,7 +770,8 @@ impl Panel {
         // 截走托盘图标的点击。滑入改成窗口内部整体从上方平移下来。
         ns_window.setFrame_display(target, false);
         ns_window.setAlphaValue(1.0);
-        self.shelf_slide = Some(std::time::Instant::now());
+        // 等首帧真正挂上图层再启动滑入：这里只记一个待办。
+        self.shelf_intro = true;
         self.window.request_redraw();
     }
 
@@ -1040,21 +1041,8 @@ impl Panel {
                 let pages = self.shelf_page_count();
                 let page = self.shelf_page.min(pages.saturating_sub(1));
                 let page_shift = self.shelf_page_shift();
-                // 从菜单栏下面缓慢滑下来：0.55 s，先快后慢；窗口位置不动，只移动内容。
-                let slide = self
-                    .shelf_slide
-                    .map(|at| {
-                        let t = (at.elapsed().as_secs_f32() / 0.55).min(1.0);
-                        if t >= 1.0 {
-                            self.shelf_slide = None;
-                            0.0
-                        } else {
-                            self.window.request_redraw();
-                            let ease = 1.0 - (1.0 - t).powi(3);
-                            -(self.lh() as f32) * (1.0 - ease)
-                        }
-                    })
-                    .unwrap_or(0.0);
+                // 滑入交给图层动画；这里只画最终位置，避免整窗逐帧重绘。
+                let slide = 0.0;
                 let capture = self.shelf_capture.map(|at| {
                     let t = (at.elapsed().as_secs_f32() / 0.75).min(1.0);
                     if t >= 1.0 {
@@ -1218,6 +1206,11 @@ impl Panel {
         }
         self.presenter.sync(w, h, self.scale);
         self.presenter.present();
+        if self.shelf_intro {
+            self.shelf_intro = false;
+            // 内容已经在图层上，位移完全交给合成器：0.55 s 缓出。
+            self.presenter.slide_in_from_top(self.lh() as f64, 0.55);
+        }
     }
 
     pub(crate) fn event(&mut self, event: &WindowEvent) -> Action {
