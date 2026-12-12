@@ -19,6 +19,8 @@ pub enum Tool {
     Pen,
     Highlight,
     Mosaic,
+    /// 步骤序号：点一下落一个带编号的圆点，编号自动递增。
+    Step,
 }
 
 impl Tool {
@@ -32,6 +34,7 @@ impl Tool {
             Tool::Pen => "画笔",
             Tool::Highlight => "荧光笔",
             Tool::Mosaic => "马赛克",
+            Tool::Step => "步骤标注",
         }
     }
 }
@@ -84,6 +87,13 @@ pub enum Shape {
         stroke: f32,
         color: Rgba,
     },
+    /// 步骤序号：实心圆 + 居中白字，编号只在落笔时定下。
+    Step {
+        center: Point<Logical>,
+        number: u32,
+        size: f32,
+        color: Rgba,
+    },
     Text {
         origin: Point<Logical>,
         text: String,
@@ -99,6 +109,12 @@ impl Shape {
 
 /// 马赛克的块边长（逻辑点）。太大糊成一片，太小看不出「打码」的意图。
 pub const MOSAIC_BLOCK: f32 = 9.0;
+/// 步骤圆点默认直径与可调范围（逻辑点）。
+pub const STEP_SIZE: f32 = 30.0;
+pub const MIN_STEP_SIZE: f32 = 16.0;
+pub const MAX_STEP_SIZE: f32 = 48.0;
+/// 步骤圆点默认颜色：红底白字，和常见的教程标注一致。
+pub const DEFAULT_STEP: Rgba = [255, 59, 48, 255];
 /// 画笔/荧光笔的最小采点步长。鼠标 120 Hz，全记下来一条线就是上千个点。
 pub const PEN_STEP: f64 = 1.5;
 /// 荧光笔的线宽。比画笔粗得多，覆盖两三行正文。
@@ -166,6 +182,9 @@ pub struct Annotator {
     highlight_stroke: f32,
     highlight_color: Rgba,
     highlight_round: bool,
+    /// 步骤圆点自己的大小 / 颜色。
+    step_size: f32,
+    step_color: Rgba,
     fill: bool,
     round: bool,
     text_size: f32,
@@ -216,6 +235,8 @@ impl Annotator {
             highlight_stroke: HIGHLIGHT_STROKE,
             highlight_color: DEFAULT_HIGHLIGHT,
             highlight_round: false,
+            step_size: STEP_SIZE,
+            step_color: DEFAULT_STEP,
             fill: false,
             round: false,
             text_size: 14.0,
@@ -241,19 +262,33 @@ impl Annotator {
         self.selected = None;
         if self.tool != tool {
             // 荧光笔和普通画笔各有自己的粗细/颜色，切工具时别互相覆盖。
-            if self.tool == Tool::Highlight {
-                self.highlight_stroke = self.stroke;
-                self.highlight_color = self.color;
-            } else {
-                self.pen_stroke = self.stroke;
-                self.pen_color = self.color;
+            match self.tool {
+                Tool::Highlight => {
+                    self.highlight_stroke = self.stroke;
+                    self.highlight_color = self.color;
+                }
+                Tool::Step => {
+                    self.step_size = self.stroke;
+                    self.step_color = self.color;
+                }
+                _ => {
+                    self.pen_stroke = self.stroke;
+                    self.pen_color = self.color;
+                }
             }
-            if tool == Tool::Highlight {
-                self.stroke = self.highlight_stroke;
-                self.color = self.highlight_color;
-            } else {
-                self.stroke = self.pen_stroke;
-                self.color = self.pen_color;
+            match tool {
+                Tool::Highlight => {
+                    self.stroke = self.highlight_stroke;
+                    self.color = self.highlight_color;
+                }
+                Tool::Step => {
+                    self.stroke = self.step_size;
+                    self.color = self.step_color;
+                }
+                _ => {
+                    self.stroke = self.pen_stroke;
+                    self.color = self.pen_color;
+                }
             }
         }
         self.tool = tool;
@@ -527,6 +562,24 @@ impl Annotator {
                     color: self.color,
                 });
             }
+            Tool::Step => {
+                let number = self
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match shape {
+                        Shape::Step { number, .. } => Some(*number),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                self.draft = Some(Shape::Step {
+                    center: at,
+                    number,
+                    size: self.stroke,
+                    color: self.color,
+                });
+            }
             Tool::Text => {
                 self.finish_text();
                 self.text = Some(TextDraft {
@@ -617,6 +670,19 @@ impl Annotator {
                     round,
                 });
             }
+            Some(Shape::Step {
+                number,
+                size,
+                color,
+                ..
+            }) => {
+                self.draft = Some(Shape::Step {
+                    center: at,
+                    number,
+                    size,
+                    color,
+                });
+            }
             Some(Shape::Arrow {
                 from,
                 stroke,
@@ -650,6 +716,7 @@ impl Annotator {
             Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
                 path_length(points) >= Shape::MIN_EXTENT
             }
+            Shape::Step { .. } => true,
             Shape::Text { .. } => false,
         };
         if keep {
@@ -866,7 +933,12 @@ impl Annotator {
 
     /// 设置线宽，选中图形时一起改，并记一步撤销。
     pub fn set_stroke(&mut self, width: f32) {
-        self.stroke = width.clamp(1.0, 24.0);
+        let (min, max) = if self.tool == Tool::Step {
+            (MIN_STEP_SIZE, MAX_STEP_SIZE)
+        } else {
+            (1.0, 24.0)
+        };
+        self.stroke = width.clamp(min, max);
         self.apply_style_to_selected();
     }
 
@@ -961,6 +1033,11 @@ impl Annotator {
                 *round = self.highlight_round;
                 true
             }
+            Shape::Step { size, color, .. } => {
+                *size = self.stroke;
+                *color = self.color;
+                true
+            }
             Shape::Text { color, .. } => {
                 *color = self.color;
                 true
@@ -1041,6 +1118,12 @@ pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
         Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
             *rect
         }
+        Shape::Step { center, size, .. } => Rect::new(
+            center.x - f64::from(*size) / 2.0,
+            center.y - f64::from(*size) / 2.0,
+            f64::from(*size),
+            f64::from(*size),
+        ),
         Shape::Arrow { from, to, .. } => Rect::from_points(*from, *to),
         Shape::Pen { points, .. } | Shape::Highlight { points, .. } => points_bounds(points),
         Shape::Text {
@@ -1105,6 +1188,9 @@ fn hit_shape(shapes: &[Shape], at: Point<Logical>) -> Option<usize> {
         let precise = match shape {
             Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Mosaic { .. } => true,
             Shape::Text { .. } => true,
+            Shape::Step { center, size, .. } => {
+                at.distance_to(*center) <= f64::from(*size) * 0.5 + 4.0
+            }
             Shape::Arrow { from, to, .. } => distance_to_segment(at, *from, *to) <= pad,
             Shape::Pen { points, .. } | Shape::Highlight { points, .. } => points
                 .windows(2)
@@ -1131,6 +1217,7 @@ fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
         Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
             *rect
         }
+        Shape::Step { .. } => shape_bounds(shape),
         _ => return None,
     };
     let d = 8.0;
@@ -1201,6 +1288,12 @@ fn set_shape_rect(shape: &mut Shape, rect: Rect<Logical>) {
         | Shape::Mosaic { rect: r, .. } => {
             *r = rect;
         }
+        // 步骤圆点按外接框中心缩放，保持正圆。
+        Shape::Step { center, size, .. } => {
+            *size =
+                (rect.size.width.min(rect.size.height) as f32).clamp(MIN_STEP_SIZE, MAX_STEP_SIZE);
+            *center = rect.center();
+        }
         // 画笔和荧光笔是点集：缩放手柄按外接框等比映射每个点。
         Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
             let old = points_bounds(points);
@@ -1240,6 +1333,10 @@ fn translate_shape(shape: &mut Shape, dx: f64, dy: f64) {
                 point.y += dy;
             }
         }
+        Shape::Step { center, .. } => {
+            center.x += dx;
+            center.y += dy;
+        }
         Shape::Text { origin, .. } => {
             origin.x += dx;
             origin.y += dy;
@@ -1259,6 +1356,14 @@ fn set_stroke(shape: &mut Shape, delta: f32) -> bool {
                 return false;
             }
             *stroke = next;
+            true
+        }
+        Shape::Step { size, .. } => {
+            let next = (*size + delta).clamp(MIN_STEP_SIZE, MAX_STEP_SIZE);
+            if (next - *size).abs() < f32::EPSILON {
+                return false;
+            }
+            *size = next;
             true
         }
         Shape::Mosaic { .. } | Shape::Text { .. } => false,
@@ -1811,6 +1916,65 @@ mod tests {
         assert_eq!(a.stroke(), 8.0);
         assert_eq!(a.color(), [0, 200, 255, 120]);
         assert!(a.highlight_round());
+    }
+
+    #[test]
+    fn step_tool_numbers_in_order_and_reuses_after_undo() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        for x in [40.0, 80.0, 120.0] {
+            a.press(p(x, 40.0));
+            assert!(a.release(), "步骤点应当落下");
+        }
+        let numbers: Vec<u32> = a
+            .shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Step { number, .. } => Some(*number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(numbers, vec![1, 2, 3]);
+
+        a.undo();
+        a.press(p(160.0, 40.0));
+        a.release();
+        let last = a.shapes().last().expect("还有步骤");
+        assert!(matches!(last, Shape::Step { number: 3, .. }));
+    }
+
+    #[test]
+    fn step_tool_style_is_independent_and_sized_by_slider() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        assert_eq!(a.stroke(), STEP_SIZE);
+        assert_eq!(a.color(), DEFAULT_STEP);
+        a.set_stroke(40.0);
+        assert_eq!(a.stroke(), 40.0);
+        a.press(p(50.0, 50.0));
+        a.release();
+        assert!(matches!(a.shapes()[0], Shape::Step { size: 40.0, .. }));
+        // 切到画笔不应把步骤的大小/颜色带走。
+        a.set_tool(Tool::Pen);
+        assert_eq!(a.stroke(), 3.0);
+        a.set_tool(Tool::Step);
+        assert_eq!(a.stroke(), 40.0);
+    }
+
+    #[test]
+    fn step_resize_keeps_a_square_and_center() {
+        let mut shape = Shape::Step {
+            center: p(50.0, 50.0),
+            number: 1,
+            size: 30.0,
+            color: DEFAULT_STEP,
+        };
+        set_shape_rect(&mut shape, Rect::new(20.0, 20.0, 80.0, 60.0));
+        let Shape::Step { center, size, .. } = shape else {
+            panic!("应是步骤点");
+        };
+        assert_eq!(center, p(60.0, 50.0));
+        assert_eq!(size, 48.0);
     }
 
     #[test]

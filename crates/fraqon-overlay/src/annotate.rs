@@ -23,11 +23,13 @@ pub enum ToolbarButton {
     Pen,
     Highlight,
     Mosaic,
+    Step,
     Undo,
     Redo,
     Drag,
     SaveAs,
     Pin,
+    Ocr,
     Done,
     Cancel,
 }
@@ -55,6 +57,7 @@ impl ToolbarButton {
             ToolbarButton::Pen => Some(Tool::Pen),
             ToolbarButton::Highlight => Some(Tool::Highlight),
             ToolbarButton::Mosaic => Some(Tool::Mosaic),
+            ToolbarButton::Step => Some(Tool::Step),
             _ => None,
         }
     }
@@ -72,11 +75,13 @@ impl ToolbarButton {
             ToolbarButton::Pen => "画笔工具",
             ToolbarButton::Highlight => "荧光笔工具",
             ToolbarButton::Mosaic => "马赛克工具",
+            ToolbarButton::Step => "步骤标注工具",
             ToolbarButton::Undo => "撤销",
             ToolbarButton::Redo => "重做",
             ToolbarButton::Drag => "拖出到其他应用",
             ToolbarButton::SaveAs => "另存为",
             ToolbarButton::Pin => "贴图",
+            ToolbarButton::Ocr => "OCR 识别",
             ToolbarButton::Done => "完成",
             ToolbarButton::Cancel => "取消",
         }
@@ -107,6 +112,7 @@ impl ToolbarButton {
             ToolbarButton::Drag => None,
             ToolbarButton::SaveAs => None,
             ToolbarButton::Pin => Some("P".to_owned()),
+            ToolbarButton::Step | ToolbarButton::Ocr => None,
             ToolbarButton::Done => Some("Enter".to_owned()),
             ToolbarButton::Cancel => Some("Esc".to_owned()),
         }
@@ -237,6 +243,12 @@ fn slider_style(row: usize, t: f32, tool: Tool) -> StyleHit {
             StyleHit::TextSize(
                 fraqon_core::annotate::MIN_TEXT_SIZE
                     + (fraqon_core::annotate::MAX_TEXT_SIZE - fraqon_core::annotate::MIN_TEXT_SIZE)
+                        * t,
+            )
+        } else if tool == Tool::Step {
+            StyleHit::Stroke(
+                fraqon_core::annotate::MIN_STEP_SIZE
+                    + (fraqon_core::annotate::MAX_STEP_SIZE - fraqon_core::annotate::MIN_STEP_SIZE)
                         * t,
             )
         } else {
@@ -374,7 +386,7 @@ const PAD: f32 = 6.0;
 /// 绘制与命中时统一乘这个系数，图标和提示卡一起等比缩小。
 pub const TOOLBAR_SCALE: f32 = 2.0 / 3.0;
 
-fn buttons() -> [ToolbarButton; 15] {
+fn buttons() -> [ToolbarButton; 17] {
     [
         ToolbarButton::Select,
         ToolbarButton::Rect,
@@ -384,11 +396,13 @@ fn buttons() -> [ToolbarButton; 15] {
         ToolbarButton::Pen,
         ToolbarButton::Highlight,
         ToolbarButton::Mosaic,
+        ToolbarButton::Step,
         ToolbarButton::Undo,
         ToolbarButton::Redo,
         ToolbarButton::Drag,
         ToolbarButton::SaveAs,
         ToolbarButton::Pin,
+        ToolbarButton::Ocr,
         ToolbarButton::Done,
         ToolbarButton::Cancel,
     ]
@@ -569,7 +583,7 @@ fn draw_style_menu(
 
     let label = if view.tool == Tool::Text {
         "字号"
-    } else if view.tool == Tool::Highlight {
+    } else if matches!(view.tool, Tool::Highlight | Tool::Step) {
         "大小"
     } else {
         "粗细"
@@ -604,6 +618,10 @@ fn draw_style_menu(
         let t = if row == 0 {
             if view.tool == Tool::Text {
                 ((view.stroke - MIN_TEXT_SIZE) / (MAX_TEXT_SIZE - MIN_TEXT_SIZE)).clamp(0.0, 1.0)
+            } else if view.tool == Tool::Step {
+                ((view.stroke - fraqon_core::annotate::MIN_STEP_SIZE)
+                    / (fraqon_core::annotate::MAX_STEP_SIZE - fraqon_core::annotate::MIN_STEP_SIZE))
+                    .clamp(0.0, 1.0)
             } else {
                 ((view.stroke - 1.0) / 23.0).clamp(0.0, 1.0)
             }
@@ -1220,6 +1238,20 @@ pub(crate) fn draw_button_glyph(
             let (w, _) = font.measure_str("T", None);
             canvas.draw_str("T", (cx - w / 2.0, cy + 5.5), &font, &paint);
         }
+        ToolbarButton::Step => {
+            paint.set_style(PaintStyle::Stroke);
+            canvas.draw_circle((cx, cy), 7.5, &paint);
+            paint.set_style(PaintStyle::Fill);
+            let font = ui_font(10.0, true);
+            let (w, _) = font.measure_str("1", None);
+            canvas.draw_str("1", (cx - w / 2.0, cy + 3.8), &font, &paint);
+        }
+        ToolbarButton::Ocr => {
+            paint.set_style(PaintStyle::Fill);
+            let font = ui_font(9.0, true);
+            let (w, _) = font.measure_str("OCR", None);
+            canvas.draw_str("OCR", (cx - w / 2.0, cy + 3.0), &font, &paint);
+        }
         ToolbarButton::Undo => draw_return_glyph(canvas, cx, cy, 17.0, fg, false),
         ToolbarButton::Redo => draw_return_glyph(canvas, cx, cy, 17.0, fg, true),
         ToolbarButton::SaveAs => {
@@ -1425,6 +1457,30 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                 skia_safe::PaintJoin::Miter
             });
             draw_polyline(canvas, points, &paint);
+        }
+        Shape::Step {
+            center,
+            number,
+            size,
+            color,
+        } => {
+            let cx = center.x as f32;
+            let cy = center.y as f32;
+            let radius = size / 2.0;
+            paint.set_style(PaintStyle::Fill);
+            paint.set_color(skia_color(rgba(*color)));
+            canvas.draw_circle((cx, cy), radius, &paint);
+            // 细白边让红点压在深色背景上也分得开。
+            paint.set_style(PaintStyle::Stroke);
+            paint.set_stroke_width(1.0);
+            paint.set_color(skia_color(rgba([255, 255, 255, 210])));
+            canvas.draw_circle((cx, cy), radius, &paint);
+            paint.set_style(PaintStyle::Fill);
+            paint.set_color(skia_color(rgba([255, 255, 255, 255])));
+            let font = ui_font((size * 0.55).clamp(9.0, 26.0), true);
+            let text = number.to_string();
+            let (w, _) = font.measure_str(&text, None);
+            canvas.draw_str(text, (cx - w / 2.0, cy + size * 0.18), &font, &paint);
         }
         Shape::Mosaic { rect, block } => {
             if let Some(source) = mosaic {
@@ -2082,6 +2138,27 @@ mod tests {
                 3.0,
             ),
             Some(StyleHit::ToggleRound)
+        );
+    }
+
+    #[test]
+    fn toolbar_has_step_and_ocr_buttons() {
+        assert_eq!(ToolbarButton::Step.tool(), Some(Tool::Step));
+        assert_eq!(ToolbarButton::Ocr.tool(), None);
+        assert_eq!(ToolbarButton::Ocr.label(), "OCR 识别");
+        assert!(ToolbarButton::Step.shortcut("1432567").is_none());
+        assert!(ToolbarButton::Ocr.shortcut("1432567").is_none());
+    }
+
+    #[test]
+    fn step_size_slider_maps_to_step_range() {
+        assert_eq!(
+            slider_style(0, 0.0, Tool::Step),
+            StyleHit::Stroke(fraqon_core::annotate::MIN_STEP_SIZE)
+        );
+        assert_eq!(
+            slider_style(0, 1.0, Tool::Step),
+            StyleHit::Stroke(fraqon_core::annotate::MAX_STEP_SIZE)
         );
     }
 

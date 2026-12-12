@@ -1792,6 +1792,7 @@ impl App {
                     | fraqon_core::annotate::Tool::Text
                     | fraqon_core::annotate::Tool::Pen
                     | fraqon_core::annotate::Tool::Highlight
+                    | fraqon_core::annotate::Tool::Step
             );
         }
         match button {
@@ -1817,9 +1818,31 @@ impl App {
             | B::Text
             | B::Pen
             | B::Highlight
-            | B::Mosaic => {}
+            | B::Mosaic
+            | B::Step => {}
             B::Pin => {
                 self.pin_capture(event_loop);
+                return;
+            }
+            B::Ocr => {
+                self.finish_typing();
+                // OCR 直接认底图，不叠标注：步骤数字、框和荧光笔不该混进识别文本。
+                let Some(rect) = self.selection_logical else {
+                    return;
+                };
+                let Some(frame) = self.frame.as_ref() else {
+                    return;
+                };
+                let Some(cropped) = frame.crop(RectInPixels::new(
+                    rect.left() * self.scale,
+                    rect.top() * self.scale,
+                    rect.size.width * self.scale,
+                    rect.size.height * self.scale,
+                )) else {
+                    return;
+                };
+                self.post = PostProcess::Ocr;
+                self.commit_frame(cropped);
                 return;
             }
             B::Done => {
