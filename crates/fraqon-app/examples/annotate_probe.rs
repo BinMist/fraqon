@@ -70,6 +70,7 @@ fn shapes() -> Vec<Shape> {
             points: vec![Point::new(60.0, 290.0), Point::new(520.0, 300.0)],
             stroke: 16.0,
             color: fraqon_core::annotate::DEFAULT_INK,
+            round: false,
         },
         Shape::Mosaic {
             rect: Rect::new(300.0, 200.0, 230.0, 160.0),

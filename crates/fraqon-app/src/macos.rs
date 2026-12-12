@@ -1418,6 +1418,7 @@ impl App {
             color: self.annotator.color(),
             fill: self.annotator.fill(),
             round: self.annotator.round(),
+            highlight_round: self.annotator.highlight_round(),
             style_open: self.style_open,
         });
     }
@@ -1752,7 +1753,8 @@ impl App {
             }
             StyleHit::Color(mut color) => {
                 if self.annotator.tool() == fraqon_core::annotate::Tool::Highlight {
-                    color[3] = 150;
+                    // 换颜色不该把用户刚调好的透明度重置。
+                    color[3] = self.annotator.color()[3];
                 }
                 self.annotator.set_color(color);
             }
@@ -1764,6 +1766,10 @@ impl App {
             StyleHit::ToggleRound => {
                 let round = self.annotator.round();
                 self.annotator.set_round(!round);
+            }
+            StyleHit::ToggleHighlightRound => {
+                let round = self.annotator.highlight_round();
+                self.annotator.set_highlight_round(!round);
             }
         }
     }

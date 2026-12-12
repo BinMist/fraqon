@@ -27,6 +27,7 @@ fn dump(dark: bool, hover: Option<ToolbarButton>, can_redo: bool, path: &str) {
         color: fraqon_core::annotate::DEFAULT_INK,
         fill: false,
         round: false,
+        highlight_round: false,
         style_open: true,
     };
     // 选区只用来定位工具条：宽 620、底边 200，工具条会贴在它下方。

@@ -73,6 +73,8 @@ pub enum Shape {
         points: Vec<Point<Logical>>,
         stroke: f32,
         color: Rgba,
+        /// 笔头是否为椭圆（圆头）；false 是矩形笔头。
+        round: bool,
     },
     /// 马赛克：只记范围与块边长，像素从底图上现取，所以撤销/重做不占内存。
     Mosaic { rect: Rect<Logical>, block: f32 },
@@ -157,6 +159,13 @@ pub struct Annotator {
     text: Option<TextDraft>,
     stroke: f32,
     color: Rgba,
+    /// 普通画笔工具的线宽 / 颜色；切到荧光笔时暂存，切回来恢复。
+    pen_stroke: f32,
+    pen_color: Rgba,
+    /// 荧光笔自己的线宽 / 颜色 / 笔头，和画笔互不串。
+    highlight_stroke: f32,
+    highlight_color: Rgba,
+    highlight_round: bool,
     fill: bool,
     round: bool,
     text_size: f32,
@@ -202,6 +211,11 @@ impl Annotator {
             text: None,
             stroke: 3.0,
             color: DEFAULT_INK,
+            pen_stroke: 3.0,
+            pen_color: DEFAULT_INK,
+            highlight_stroke: HIGHLIGHT_STROKE,
+            highlight_color: DEFAULT_HIGHLIGHT,
+            highlight_round: false,
             fill: false,
             round: false,
             text_size: 14.0,
@@ -225,6 +239,23 @@ impl Annotator {
         self.moving = None;
         self.resizing = None;
         self.selected = None;
+        if self.tool != tool {
+            // 荧光笔和普通画笔各有自己的粗细/颜色，切工具时别互相覆盖。
+            if self.tool == Tool::Highlight {
+                self.highlight_stroke = self.stroke;
+                self.highlight_color = self.color;
+            } else {
+                self.pen_stroke = self.stroke;
+                self.pen_color = self.color;
+            }
+            if tool == Tool::Highlight {
+                self.stroke = self.highlight_stroke;
+                self.color = self.highlight_color;
+            } else {
+                self.stroke = self.pen_stroke;
+                self.color = self.pen_color;
+            }
+        }
         self.tool = tool;
     }
 
@@ -483,8 +514,9 @@ impl Annotator {
             Tool::Highlight => {
                 self.draft = Some(Shape::Highlight {
                     points: vec![at],
-                    stroke: HIGHLIGHT_STROKE,
-                    color: DEFAULT_HIGHLIGHT,
+                    stroke: self.stroke,
+                    color: self.color,
+                    round: self.highlight_round,
                 });
             }
             Tool::Arrow => {
@@ -575,12 +607,14 @@ impl Annotator {
                 mut points,
                 stroke,
                 color,
+                round,
             }) => {
                 push_sample(&mut points, at);
                 self.draft = Some(Shape::Highlight {
                     points,
                     stroke,
                     color,
+                    round,
                 });
             }
             Some(Shape::Arrow {
@@ -867,6 +901,16 @@ impl Annotator {
         self.apply_style_to_selected();
     }
 
+    /// 荧光笔笔头：true 为椭圆（圆头），false 为矩形。
+    pub fn highlight_round(&self) -> bool {
+        self.highlight_round
+    }
+
+    pub fn set_highlight_round(&mut self, round: bool) {
+        self.highlight_round = round;
+        self.apply_style_to_selected();
+    }
+
     /// 选中标注和新标注共用一套样式；改样式时同步到已选中的那条。
     fn apply_style_to_selected(&mut self) {
         let Some(index) = self.selected else {
@@ -901,11 +945,20 @@ impl Annotator {
                 *fill = self.fill;
                 true
             }
-            Shape::Arrow { stroke, color, .. }
-            | Shape::Pen { stroke, color, .. }
-            | Shape::Highlight { stroke, color, .. } => {
+            Shape::Arrow { stroke, color, .. } | Shape::Pen { stroke, color, .. } => {
                 *stroke = self.stroke;
                 *color = self.color;
+                true
+            }
+            Shape::Highlight {
+                stroke,
+                color,
+                round,
+                ..
+            } => {
+                *stroke = self.stroke;
+                *color = self.color;
+                *round = self.highlight_round;
                 true
             }
             Shape::Text { color, .. } => {
@@ -1147,6 +1200,23 @@ fn set_shape_rect(shape: &mut Shape, rect: Rect<Logical>) {
         | Shape::Ellipse { rect: r, .. }
         | Shape::Mosaic { rect: r, .. } => {
             *r = rect;
+        }
+        // 画笔和荧光笔是点集：缩放手柄按外接框等比映射每个点。
+        Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
+            let old = points_bounds(points);
+            if old.size.width < 0.01 || old.size.height < 0.01 {
+                for point in points {
+                    point.x = rect.center().x;
+                    point.y = rect.center().y;
+                }
+                return;
+            }
+            for point in points {
+                let tx = (point.x - old.left()) / old.size.width;
+                let ty = (point.y - old.top()) / old.size.height;
+                point.x = rect.left() + tx * rect.size.width;
+                point.y = rect.top() + ty * rect.size.height;
+            }
         }
         _ => {}
     }
@@ -1717,5 +1787,45 @@ mod tests {
         assert_eq!(text, "一二\n三四\n五");
         let bounds = shape_bounds(&a.shapes()[0]);
         assert!(bounds.size.height > 14.0 * 2.0);
+    }
+
+    #[test]
+    fn highlighter_keeps_its_own_size_color_and_cap() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Highlight);
+        assert_eq!(a.stroke(), HIGHLIGHT_STROKE);
+        assert_eq!(a.color(), DEFAULT_HIGHLIGHT);
+        assert!(!a.highlight_round());
+
+        a.set_stroke(8.0);
+        a.set_color([0, 200, 255, 120]);
+        a.set_highlight_round(true);
+
+        // 切回画笔：画笔的粗细/颜色不被荧光笔覆盖。
+        a.set_tool(Tool::Pen);
+        assert_eq!(a.stroke(), 3.0);
+        assert_eq!(a.color(), DEFAULT_INK);
+
+        // 再切回荧光笔：之前调好的样式还在。
+        a.set_tool(Tool::Highlight);
+        assert_eq!(a.stroke(), 8.0);
+        assert_eq!(a.color(), [0, 200, 255, 120]);
+        assert!(a.highlight_round());
+    }
+
+    #[test]
+    fn resizing_highlight_maps_points_into_new_bounds() {
+        let mut shape = Shape::Highlight {
+            points: vec![p(10.0, 10.0), p(110.0, 30.0)],
+            stroke: 16.0,
+            color: DEFAULT_HIGHLIGHT,
+            round: false,
+        };
+        set_shape_rect(&mut shape, Rect::new(20.0, 40.0, 200.0, 60.0));
+        let Shape::Highlight { points, .. } = shape else {
+            panic!("应是荧光笔");
+        };
+        assert_eq!(points[0], p(20.0, 40.0));
+        assert_eq!(points[1], p(220.0, 100.0));
     }
 }

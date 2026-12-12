@@ -150,6 +150,8 @@ pub struct AnnotateView {
     pub fill: bool,
     /// 矩形是否圆角。
     pub round: bool,
+    /// 荧光笔笔头是否为椭圆。
+    pub highlight_round: bool,
     /// 二级样式菜单是否展开。
     pub style_open: bool,
 }
@@ -165,6 +167,7 @@ pub enum StyleHit {
     ColorPicker,
     ToggleFill,
     ToggleRound,
+    ToggleHighlightRound,
 }
 
 /// 二级菜单里的颜色盘，沿用系统强调色的高饱和版本。
@@ -240,8 +243,13 @@ fn slider_style(row: usize, t: f32, tool: Tool) -> StyleHit {
             StyleHit::Stroke(1.0 + 23.0 * t)
         }
     } else {
-        // 滑杆往右是更透明：透明度 0 完全不透明，100 全透明。
-        StyleHit::Opacity(((1.0 - t) * 255.0).round() as u8)
+        if tool == Tool::Highlight {
+            // 荧光笔显示「不透明度」：往右更实，和参考的习惯一致。
+            StyleHit::Opacity((t * 255.0).round() as u8)
+        } else {
+            // 其它工具显示「透明度」：往右更透明。
+            StyleHit::Opacity(((1.0 - t) * 255.0).round() as u8)
+        }
     }
 }
 
@@ -291,6 +299,16 @@ pub fn hit_style_menu(
             && py <= fill_rect.bottom()
         {
             return Some(StyleHit::ToggleFill);
+        }
+    }
+    if tool == Tool::Highlight {
+        let cap_rect = style_toggle_rect(menu, 0);
+        if px >= cap_rect.left()
+            && px <= cap_rect.right()
+            && py >= cap_rect.top()
+            && py <= cap_rect.bottom()
+        {
+            return Some(StyleHit::ToggleHighlightRound);
         }
     }
     if tool == Tool::Rect {
@@ -551,6 +569,8 @@ fn draw_style_menu(
 
     let label = if view.tool == Tool::Text {
         "字号"
+    } else if view.tool == Tool::Highlight {
+        "大小"
     } else {
         "粗细"
     };
@@ -587,8 +607,11 @@ fn draw_style_menu(
             } else {
                 ((view.stroke - 1.0) / 23.0).clamp(0.0, 1.0)
             }
+        } else if view.tool == Tool::Highlight {
+            // 荧光笔是「不透明度」：alpha 越大，拇指越靠右。
+            f32::from(view.color[3]) / 255.0
         } else {
-            // 透明度：alpha 越大越不透明，拇指越靠左。
+            // 其它工具是「透明度」：alpha 越大越不透明，拇指越靠左。
             1.0 - f32::from(view.color[3]) / 255.0
         };
         let thumb = (track.left() + track.width() * t, track.top() + 1.5);
@@ -599,14 +622,24 @@ fn draw_style_menu(
         }));
         canvas.draw_circle(thumb, 5.5, &p);
     }
+    let opacity_label = if view.tool == Tool::Highlight {
+        "不透明度"
+    } else {
+        "透明度"
+    };
     canvas.draw_str(
-        "透明度",
+        opacity_label,
         (menu.left() + 10.0, menu.top() + 50.0),
         &title,
         &secondary,
     );
+    let opacity_value = if view.tool == Tool::Highlight {
+        f32::from(view.color[3]) / 255.0 * 100.0
+    } else {
+        100.0 - f32::from(view.color[3]) / 255.0 * 100.0
+    };
     canvas.draw_str(
-        &format!("{:.0}", 100.0 - f32::from(view.color[3]) / 255.0 * 100.0),
+        &format!("{opacity_value:.0}"),
         (menu.left() + 140.0, menu.top() + 50.0),
         &font,
         &primary,
@@ -680,6 +713,16 @@ fn draw_style_menu(
     if view.tool == Tool::Rect {
         let r = style_toggle_rect(menu, 1);
         draw_checkbox(canvas, (r.left(), r.top()), "圆角", view.round, theme);
+    }
+    if view.tool == Tool::Highlight {
+        let r = style_toggle_rect(menu, 0);
+        draw_checkbox(
+            canvas,
+            (r.left(), r.top()),
+            "椭圆",
+            view.highlight_round,
+            theme,
+        );
     }
     canvas.restore();
 }
@@ -1366,10 +1409,21 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             points,
             stroke,
             color,
+            round,
         } => {
             // 荧光笔不做黑边：它本来就是「盖一层颜色」，描边反而脏。
             paint.set_stroke_width(*stroke);
             paint.set_color(skia_color(rgba(*color)));
+            paint.set_stroke_cap(if *round {
+                skia_safe::PaintCap::Round
+            } else {
+                skia_safe::PaintCap::Butt
+            });
+            paint.set_stroke_join(if *round {
+                skia_safe::PaintJoin::Round
+            } else {
+                skia_safe::PaintJoin::Miter
+            });
             draw_polyline(canvas, points, &paint);
         }
         Shape::Mosaic { rect, block } => {
@@ -2028,6 +2082,26 @@ mod tests {
                 3.0,
             ),
             Some(StyleHit::ToggleRound)
+        );
+    }
+
+    #[test]
+    fn highlighter_style_menu_has_cap_toggle_in_first_row() {
+        let selection = Rect::from_xywh(200.0, 200.0, 500.0, 300.0);
+        let menu = style_menu_rect(1280.0, 900.0, selection);
+        let local = Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H);
+        let point = (
+            menu.left() + style_toggle_rect(local, 0).center_x() * STYLE_SCALE,
+            menu.top() + style_toggle_rect(local, 0).center_y() * STYLE_SCALE,
+        );
+        assert_eq!(
+            hit_style_menu(1280.0, 900.0, selection, point, Tool::Highlight, 16.0),
+            Some(StyleHit::ToggleHighlightRound)
+        );
+        // 同一个位置给画笔就不是荧光笔的笔头开关。
+        assert_eq!(
+            hit_style_menu(1280.0, 900.0, selection, point, Tool::Pen, 3.0),
+            None
         );
     }
 }

@@ -53,6 +53,7 @@ fn main() {
         color: fraqon_core::annotate::DEFAULT_INK,
         fill: false,
         round: false,
+        highlight_round: false,
         style_open: false,
     };
     draw_annotations(
