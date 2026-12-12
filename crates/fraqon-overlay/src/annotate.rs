@@ -349,9 +349,9 @@ fn buttons() -> [ToolbarButton; 15] {
     [
         ToolbarButton::Select,
         ToolbarButton::Rect,
-        ToolbarButton::Ellipse,
         ToolbarButton::Arrow,
         ToolbarButton::Text,
+        ToolbarButton::Ellipse,
         ToolbarButton::Pen,
         ToolbarButton::Highlight,
         ToolbarButton::Mosaic,
@@ -1825,7 +1825,10 @@ mod tests {
         let bar = toolbar_bar(1512.0, 982.0, sel);
         let bar_center = (bar.left() + bar.right()) / 2.0;
         let sel_center = (sel.left() + sel.right()) / 2.0;
-        assert!((bar_center - sel_center).abs() <= 1.0, "工具条应居中对齐选区");
+        assert!(
+            (bar_center - sel_center).abs() <= 1.0,
+            "工具条应居中对齐选区"
+        );
         assert!(bar.right() <= 1512.0 - 8.0);
     }
 
@@ -1880,6 +1883,16 @@ mod tests {
         assert_eq!(left.left(), 8.0);
         let right = tooltip_rect(btn(620.0, 500.0), 200.0, 60.0, 640.0, 982.0);
         assert_eq!(right.right(), 640.0 - 8.0);
+    }
+
+    #[test]
+    fn toolbar_tools_follow_number_order() {
+        let keys: Vec<String> = buttons()
+            .iter()
+            .filter(|b| b.tool().is_some() && **b != ToolbarButton::Select)
+            .filter_map(|b| b.shortcut(DEFAULT_TOOL_KEYS))
+            .collect();
+        assert_eq!(keys, ["1", "2", "3", "4", "5", "6", "7"]);
     }
 
     #[test]
