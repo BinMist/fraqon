@@ -35,7 +35,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Window, WindowLevel};
+use winit::window::{Window, WindowLevel};
 
 /// 托盘菜单动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1002,7 +1002,9 @@ impl App {
                 )
                 .expect("create overlay window"),
         );
-        window.set_cursor(CursorIcon::Crosshair);
+        // 系统光标在整段截图会话里保持隐藏，只由画布绘制当前状态的光标。
+        // 覆盖层现在会被激活成 key window，`window.set_cursor` 会重新显示
+        // 系统光标，和画布光标叠成两个——这里以及后续交互都不要再调用它。
         cover_screen(&window, size, scale, origin);
         // 记下此刻的前台 App：覆盖层会暂时借用前台，收尾时把焦点还回去。
         self.return_pid = Self::frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32);
@@ -1019,12 +1021,6 @@ impl App {
         self.resize_handle = None;
         self.resize_from = None;
         self.drawing = false;
-        // 系统光标在覆盖层里不会随我们的 set_cursor 变形（窗口刻意不抢前台），
-        // 所以整段截图会话藏掉系统箭头，由画布画当前状态的光标。
-        if !self.cursor_hidden {
-            objc2_app_kit::NSCursor::hide();
-            self.cursor_hidden = true;
-        }
         self.scene.cursor = global_cursor_points()
             .map(|(cx, cy)| {
                 (
@@ -1253,6 +1249,13 @@ impl App {
                 // 遮罩建出来时一直没上屏，这里把冻结画面画进图层后再显示，
                 // 避免露出窗口自带的黑底，也避免透明窗口在抓帧期间穿透鼠标。
                 self.paint();
+                // 覆盖层马上要上屏并成为 key window；这时系统光标再藏，
+                // 否则它会和画布光标同时显示成两个鼠标。抓帧前不藏，
+                // 避免等待冻结帧的几百毫秒里用户看不到光标。
+                if !self.cursor_hidden {
+                    objc2_app_kit::NSCursor::hide();
+                    self.cursor_hidden = true;
+                }
                 if let Some(window) = self.window.as_ref() {
                     // 显示和激活必须同时完成：只显示不激活，前台仍是下面那个
                     // App，鼠标移过去会继续触发它的 hover / 光标效果。窗口
@@ -1384,9 +1387,6 @@ impl App {
                 | fraqon_core::annotate::Tool::Highlight
         );
         self.style_drag = None;
-        if let Some(window) = self.window.as_ref() {
-            window.set_cursor(CursorIcon::Default);
-        }
         self.sync_annotate_view();
         tracing::info!(
             "选区确认 {:.0}×{:.0}，进入标注态",
@@ -1446,8 +1446,9 @@ impl App {
     /// 光标随所在区域实时换形：只有压到选区边线才是缩放箭头，
     /// 工具条是手形，选区内部按当前工具给画笔/抓手，其余保持普通箭头。
     ///
-    /// 除了给 winit 设系统光标，还把形状记到 `scene` 里由覆盖层自己画——
-    /// 覆盖层不抢前台，系统光标不会跟着变。
+    /// 只把形状记到 `scene` 里由覆盖层自己画。系统光标在整个会话里被隐藏，
+    /// 不能再调 `window.set_cursor`——覆盖层已是 key window，那会同时显示
+    /// 系统光标和画布光标，看起来就是两个鼠标。
     fn update_cursor(&mut self, at: PhysicalPosition<f64>) {
         let kind = if let Some(handle) = self.resize_handle.or_else(|| self.resize_hit(at)) {
             match handle {
@@ -1471,18 +1472,6 @@ impl App {
             }
         };
         self.scene.cursor_kind = kind;
-        if let Some(window) = self.window.as_ref() {
-            window.set_cursor(match kind {
-                CursorKind::Arrow => CursorIcon::Default,
-                CursorKind::Crosshair => CursorIcon::Crosshair,
-                CursorKind::Grab => CursorIcon::Grab,
-                CursorKind::Pointer => CursorIcon::Pointer,
-                CursorKind::ResizeEw => CursorIcon::EwResize,
-                CursorKind::ResizeNs => CursorIcon::NsResize,
-                CursorKind::ResizeNwse => CursorIcon::NwseResize,
-                CursorKind::ResizeNesw => CursorIcon::NeswResize,
-            });
-        }
     }
 
     /// 按下控制点：开始调整选区，不再落笔。
@@ -3794,11 +3783,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.redraw();
             }
-            WindowEvent::CursorLeft { .. } => {
-                if let Some(window) = self.window.as_ref() {
-                    window.set_cursor(CursorIcon::Default);
-                }
-            }
+            WindowEvent::CursorLeft { .. } => {}
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
