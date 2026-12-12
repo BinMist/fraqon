@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use fraqon_config::Settings;
-use fraqon_overlay::prefs::{self, PluginInfo, PrefsItem, PrefsScene, PrefsTab};
+use fraqon_overlay::prefs::{self, PluginInfo, PrefsItem, PrefsScene, PrefsTab, UpdateInfo};
 use fraqon_ui::Theme;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
@@ -41,6 +41,8 @@ pub(crate) struct PrefsWindow {
     pub(crate) scroll: f32,
     /// 页内提示条：快捷键冲突之类，不弹系统通知。
     pub(crate) notice: Option<String>,
+    /// 「关于」页检查更新行的状态。app 层查完/下载中往里写，窗口只负责画。
+    pub(crate) update: UpdateInfo,
     size: PhysicalSize<u32>,
     scale: f64,
     /// 最后一次光标位置（物理像素）。`MouseInput` 不带坐标，按下时要靠它。
@@ -58,7 +60,10 @@ impl PrefsWindow {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title(format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::WinPrefs)).as_str())
+                        .with_title(
+                            format!("Fraqon · {}", fraqon_i18n::t(fraqon_i18n::Key::WinPrefs))
+                                .as_str(),
+                        )
                         .with_inner_size(LogicalSize::new(
                             f64::from(prefs::WINDOW_W),
                             f64::from(prefs::WINDOW_H),
@@ -96,6 +101,7 @@ impl PrefsWindow {
             open_select: None,
             scroll: 0.0,
             notice: None,
+            update: UpdateInfo::default(),
             size,
             scale,
             cursor: PhysicalPosition::new(0.0, 0.0),
@@ -156,7 +162,7 @@ impl PrefsWindow {
     ) -> Option<PrefsItem> {
         let (x, y) = self.logical(position);
         prefs::hit_scrolled(
-            &prefs::layout_with_plugins(self.tab, &self.plugins, self.expanded_plugin),
+            &prefs::layout_with_update(self.tab, &self.plugins, self.expanded_plugin, &self.update),
             settings,
             x,
             y,
@@ -168,8 +174,7 @@ impl PrefsWindow {
     ///
     /// 找不到那一行就返回当前值，调用方据此判断「没变化」。
     pub(crate) fn slider_at(&self, item: PrefsItem, x_physical: f64) -> Option<u8> {
-        let layout =
-            prefs::layout_with_plugins(self.tab, &self.plugins, self.expanded_plugin);
+        let layout = prefs::layout_with_plugins(self.tab, &self.plugins, self.expanded_plugin);
         let row = layout.rows.iter().find(|row| row.item == item)?;
         let x = (x_physical / self.scale) as f32;
         Some(prefs::slider_at(item, row.control, x))
@@ -184,6 +189,7 @@ impl PrefsWindow {
             plugins_total: self.plugins.len(),
             plugins_enabled: self.plugins.iter().filter(|plugin| plugin.enabled).count(),
         };
+        let update = self.update.clone();
         let scene = PrefsScene {
             tab: self.tab,
             settings,
@@ -197,6 +203,7 @@ impl PrefsWindow {
             remove_confirm: self.remove_confirm,
             expanded_plugin: self.expanded_plugin,
             about: Some(&about),
+            update: &update,
             scroll: self.scroll,
             notice: self.notice.as_deref(),
         };
@@ -207,6 +214,11 @@ impl PrefsWindow {
             &scene,
         );
         self.presenter.present();
+    }
+
+    /// 外部写入更新状态：存下来并立刻重画，不必等鼠标再动。
+    pub(crate) fn set_update(&mut self, update: UpdateInfo) {
+        self.update = update;
     }
 
     pub(crate) fn resize(&mut self, size: PhysicalSize<u32>, scale: f64) {
@@ -379,7 +391,10 @@ pub(crate) fn choose_save_file(start_dir: Option<&std::path::Path>, name: &str) 
     if panel.runModal() != NSModalResponseOK {
         return None;
     }
-    panel.URL().and_then(|url| url.path()).map(|p| p.to_string())
+    panel
+        .URL()
+        .and_then(|url| url.path())
+        .map(|p| p.to_string())
 }
 
 /// 写/删 LaunchAgent，实现「登录时自动启动」。

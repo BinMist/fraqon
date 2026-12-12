@@ -180,6 +180,8 @@ pub enum PrefsItem {
     ResetPin,
     /// 检查更新（比发布清单的版本号，不自动下载）。
     CheckUpdate,
+    /// 跳过当前提示的新版本。
+    UpdateSkip,
     /// 记录复制的文字。
     ClipText,
     /// 记录复制的图片。
@@ -234,6 +236,8 @@ pub enum RowKind {
     Path,
     Slider,
     Link,
+    /// 检查更新：左侧标题 + 状态/进度，右侧一个或两个动作按钮。
+    Update,
     /// 快捷键表里的一行：左边图标、右边键帽。`editable` 为假时只读。
     KeyChip {
         editable: bool,
@@ -270,6 +274,100 @@ pub struct AboutInfo {
     pub feed: String,
     pub plugins_total: usize,
     pub plugins_enabled: usize,
+}
+
+/// 检查更新行现在处在哪一步。设置页只读这个状态，不再弹确认窗。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateState {
+    /// 还没查过，或窗口刚打开。
+    #[default]
+    Idle,
+    /// 正在拉清单。
+    Checking,
+    /// 已是最新。
+    Latest,
+    /// 发现新版本，等用户点「立即更新」。
+    Available,
+    /// 正在下载 / 校验 / 解包。
+    Downloading,
+    /// 下载完成，脚本正在替换应用。
+    Installing,
+    /// 用户跳过了这一版。
+    Skipped,
+    /// 检查或安装失败。
+    Failed,
+}
+
+/// 检查更新行的全部界面状态。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateInfo {
+    pub state: UpdateState,
+    /// 清单里的新版本号；没有新版本时为空。
+    pub version: String,
+    /// 下载进度 0–100。
+    pub progress: f32,
+    /// 失败原因或失败时的提示。
+    pub message: String,
+}
+
+impl UpdateInfo {
+    /// 状态文字：显示在标题下面一行。
+    pub fn status_text(&self) -> String {
+        match self.state {
+            UpdateState::Idle => fraqon_i18n::tr("点右侧按钮检查新版本").to_owned(),
+            UpdateState::Checking => fraqon_i18n::tr("正在检查更新…").to_owned(),
+            UpdateState::Latest => {
+                format!("{} {}", fraqon_i18n::tr("已是最新版本"), self.version)
+            }
+            UpdateState::Available => {
+                format!("{} v{}", fraqon_i18n::tr("发现新版本"), self.version)
+            }
+            UpdateState::Downloading => format!(
+                "{} v{} · {:.0}%",
+                fraqon_i18n::tr("正在下载"),
+                self.version,
+                self.progress
+            ),
+            UpdateState::Installing => {
+                format!(
+                    "{} v{}，{}",
+                    fraqon_i18n::tr("正在安装"),
+                    self.version,
+                    fraqon_i18n::tr("完成后自动重启")
+                )
+            }
+            UpdateState::Skipped => {
+                format!("{} v{}", fraqon_i18n::tr("已跳过"), self.version)
+            }
+            UpdateState::Failed => {
+                if self.message.trim().is_empty() {
+                    fraqon_i18n::tr("检查失败，请稍后重试").to_owned()
+                } else {
+                    self.message.clone()
+                }
+            }
+        }
+    }
+
+    /// 右侧主按钮文案；`None` 表示这一步没有可点的主按钮。
+    pub fn primary_label(&self) -> Option<&'static str> {
+        match self.state {
+            UpdateState::Available | UpdateState::Skipped => Some(fraqon_i18n::tr("立即更新")),
+            UpdateState::Failed if !self.version.is_empty() => Some(fraqon_i18n::tr("立即更新")),
+            UpdateState::Idle | UpdateState::Latest | UpdateState::Failed => {
+                Some(fraqon_i18n::tr("立即检查"))
+            }
+            UpdateState::Checking | UpdateState::Downloading | UpdateState::Installing => None,
+        }
+    }
+
+    /// 下载中才画进度条。
+    pub fn shows_progress(&self) -> bool {
+        matches!(
+            self.state,
+            UpdateState::Downloading | UpdateState::Installing
+        )
+    }
 }
 
 /// 一行（标签在左、控件在右）。
@@ -346,7 +444,7 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
 }
 
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
-    use RowKind::{Action, Button, KeyChip, Label, Link, Path, Segment, Select, Slider, Toggle};
+    use RowKind::{Action, Button, KeyChip, Label, Path, Segment, Select, Slider, Toggle, Update};
     match tab {
         PrefsTab::General => {
             let mut rows = vec![
@@ -717,7 +815,7 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::CheckUpdate,
                 label: fraqon_i18n::tr("检查更新"),
                 hint: Some(fraqon_i18n::tr("比发布清单的版本号，有新版会提示下载")),
-                kind: Button,
+                kind: Update,
             },
             RowSpec {
                 item: PrefsItem::Tab(PrefsTab::About),
@@ -779,6 +877,8 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         (PrefsTab::General, _) => 48.0,
         (PrefsTab::Capture, _) => 48.0,
         (PrefsTab::Plugins, _) => 48.0,
+        // 检查更新行是「标题 + 状态 + 进度条」三段，给它单独的行高。
+        (PrefsTab::About, PrefsItem::CheckUpdate) => 78.0,
         // 关于页的信息行是「标题 + 一行说明」，44 太挤，放开到 52。
         (
             PrefsTab::About,
@@ -863,6 +963,15 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
             Rect::from_xywh(right - 16.0, cy - 1.0, 0.0, 0.0),
             right - 28.0,
         ),
+        // 真正的位置由 `build_update_row` 按状态重排，这里先放一个主按钮占位。
+        RowKind::Update => {
+            let w = 92.0;
+            let bh = 28.0;
+            (
+                Rect::from_xywh(right - 16.0 - w, row.top() + 12.0, w, bh),
+                right - 16.0 - w - 12.0,
+            )
+        }
         RowKind::KeyChip { .. } => {
             // 整宽行给 92 pt 放得下「Shift+Cmd+Z」；两列排布时收窄到 78，别顶掉标题。
             let w = if row.width() < 300.0 { 78.0 } else { 92.0 };
@@ -888,6 +997,31 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
     }
 }
 
+/// 检查更新行的真实控件排布。
+/// 两枚按钮都在右上：主按钮永远在最右，「跳过」只在发现新版本时出现；
+/// 下载/安装阶段没有按钮，位置让给状态文字和进度条。
+fn build_update_row(row: &mut Row, update: &UpdateInfo, right: f32) {
+    let w = 92.0;
+    let skip_w = 64.0;
+    let bh = 28.0;
+    let py = row.row.top() + 12.0;
+    let primary = Rect::from_xywh(right - 16.0 - w, py, w, bh);
+    // 检查中 / 下载中 / 安装中没有主按钮，命中区也一起收掉：
+    // 否则点右侧空白会再发一次 UpdateInstall，重复下载。
+    row.control = if update.primary_label().is_some() {
+        primary
+    } else {
+        Rect::from_xywh(right - 16.0, py, 0.0, 0.0)
+    };
+    row.value_right = primary.left() - 12.0;
+    row.extra = if update.state == UpdateState::Available {
+        let skip = Rect::from_xywh(primary.left() - 8.0 - skip_w, py, skip_w, bh);
+        Some((skip, PrefsItem::UpdateSkip))
+    } else {
+        None
+    };
+}
+
 /// 让窗口高度贴近当前页内容：卡片底边 + 页脚留白，限制在 [560, 760]。
 /// 侧栏十个页签到 484 pt 结束，560 仍然装得下。
 /// 当前页签需要滚动的最大距离。卡片底边离窗口下沿还有余量时为 0。
@@ -906,6 +1040,16 @@ pub fn layout_with_plugins(
     tab: PrefsTab,
     plugins: &[PluginInfo],
     expanded: Option<usize>,
+) -> Layout {
+    layout_with_update(tab, plugins, expanded, &UpdateInfo::default())
+}
+
+/// 带更新状态的布局：检查更新行会按状态多出「跳过」按钮。
+pub fn layout_with_update(
+    tab: PrefsTab,
+    plugins: &[PluginInfo],
+    expanded: Option<usize>,
+    update: &UpdateInfo,
 ) -> Layout {
     let mut tabs = Vec::with_capacity(PrefsTab::ALL.len());
     for (index, t) in PrefsTab::ALL.iter().enumerate() {
@@ -968,7 +1112,11 @@ pub fn layout_with_plugins(
         for spec in specs.into_iter() {
             let h = row_height(tab, spec.item);
             let row = Rect::from_xywh(CONTENT_X, top, content_right - CONTENT_X, h);
-            rows.push(build_row(spec, row, h, content_right));
+            let mut built = build_row(spec, row, h, content_right);
+            if built.item == PrefsItem::CheckUpdate {
+                build_update_row(&mut built, update, content_right);
+            }
+            rows.push(built);
             top += h;
             rows_end = top;
         }
@@ -1262,6 +1410,8 @@ pub struct PrefsScene<'a> {
     pub expanded_plugin: Option<usize>,
     /// 关于页用：版本、签名、更新清单与插件统计。
     pub about: Option<&'a AboutInfo>,
+    /// 检查更新行的状态（不再弹确认窗）。
+    pub update: &'a UpdateInfo,
     /// 内容卡片向上滚了多远。
     pub scroll: f32,
     /// 页内提示条（快捷键冲突等），为空就不画。
@@ -1305,7 +1455,12 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &PrefsScene) {
         return;
     };
 
-    let mut layout = layout_with_plugins(scene.tab, scene.plugins, scene.expanded_plugin);
+    let mut layout = layout_with_update(
+        scene.tab,
+        scene.plugins,
+        scene.expanded_plugin,
+        scene.update,
+    );
     if let Some(about) = scene.about {
         apply_about(&mut layout, about);
     }
@@ -1623,8 +1778,77 @@ fn draw_hint_tooltip(
     }
 }
 
+/// 检查更新行：标题在上，状态在下一行；有按钮时贴右上，下载时下面走进度条。
+fn draw_update_row(canvas: &Canvas, row: &Row, scene: &PrefsScene) {
+    let theme = scene.theme;
+    let update = scene.update;
+    let label_x = row.row.left() + 18.0;
+    let right = row.row.right() - 16.0;
+
+    text_fit(
+        canvas,
+        &row.label,
+        label_x,
+        row.row.top() + 25.0,
+        13.0,
+        theme.text_primary,
+        (right - label_x).max(60.0),
+    );
+
+    let status = update.status_text();
+    let status_color = match update.state {
+        UpdateState::Available => theme.accent,
+        UpdateState::Failed => Color::from_hex(0xD70015),
+        UpdateState::Latest => Color::from_hex(0x1D8A3A),
+        _ => theme.text_secondary,
+    };
+    text_fit(
+        canvas,
+        &status,
+        label_x,
+        row.row.top() + 45.0,
+        11.0,
+        status_color,
+        (right - label_x).max(60.0),
+    );
+
+    if update.shows_progress() {
+        let track = Rect::from_ltrb(label_x, row.row.top() + 56.0, right, row.row.top() + 61.0);
+        fill_rect(canvas, track, theme.border.with_alpha(140), 2.5);
+        let pct = update.progress.clamp(0.0, 100.0) / 100.0;
+        if pct > 0.0 {
+            let filled = Rect::from_ltrb(
+                track.left(),
+                track.top(),
+                track.left() + track.width() * pct,
+                track.bottom(),
+            );
+            fill_rect(canvas, filled, theme.accent, 2.5);
+        }
+    }
+
+    if let Some(label) = update.primary_label() {
+        let active = scene
+            .pointer
+            .map(|(px, py)| inside(row.control, px, py))
+            .unwrap_or(false);
+        draw_primary_button(canvas, row.control, label, active, theme);
+    }
+    if let Some((skip, _)) = row.extra {
+        let active = scene
+            .pointer
+            .map(|(px, py)| inside(skip, px, py))
+            .unwrap_or(false);
+        draw_button(canvas, skip, fraqon_i18n::tr("跳过"), active, theme);
+    }
+}
+
 fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
     let theme = scene.theme;
+    if matches!(row.kind, RowKind::Update) {
+        draw_update_row(canvas, row, scene);
+        return;
+    }
     let settings = scene.settings;
     let cy = row.row.top() + row.h / 2.0;
     // 快捷键表整列缩进一致，没图标的行（完成/取消）也对齐在同一条线上。
@@ -1858,6 +2082,8 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             );
         }
         RowKind::Label => {}
+        // 检查更新在 `draw_update_row` 里已经整行画完并提前返回。
+        RowKind::Update => {}
         RowKind::Slider => {
             let value = slider_value(row.item, settings);
             let suffix = match row.item {
@@ -2915,6 +3141,79 @@ mod tests {
             hit(&layout, &settings, center.0, center.1),
             Some(PrefsItem::CheckUpdate)
         );
+    }
+
+    /// 发现新版本时行内出现「跳过」；下载阶段没有按钮，进度条接管这一行。
+    #[test]
+    fn update_row_reflects_state_without_popup() {
+        let settings = Settings::default();
+        let available = UpdateInfo {
+            state: UpdateState::Available,
+            version: "0.1.12".into(),
+            progress: 0.0,
+            message: String::new(),
+        };
+        let layout = layout_with_update(PrefsTab::About, &[], None, &available);
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::CheckUpdate)
+            .expect("关于页应该有检查更新行");
+        assert_eq!(row.row.height(), 78.0, "更新行要给状态和进度留高度");
+        assert_eq!(
+            hit(
+                &layout,
+                &settings,
+                row.row.left() + 20.0,
+                row.row.top() + 20.0
+            ),
+            None,
+            "点标题不该触发更新"
+        );
+        let (skip, item) = row.extra.expect("发现新版本时要出现跳过按钮");
+        assert_eq!(item, PrefsItem::UpdateSkip);
+        let center = (
+            (skip.left() + skip.right()) / 2.0,
+            (skip.top() + skip.bottom()) / 2.0,
+        );
+        assert_eq!(hit(&layout, &settings, center.0, center.1), Some(item));
+
+        let downloading = UpdateInfo {
+            state: UpdateState::Downloading,
+            version: "0.1.12".into(),
+            progress: 42.0,
+            message: String::new(),
+        };
+        let layout = layout_with_update(PrefsTab::About, &[], None, &downloading);
+        let row = layout
+            .rows
+            .iter()
+            .find(|row| row.item == PrefsItem::CheckUpdate)
+            .unwrap();
+        assert!(row.extra.is_none(), "下载中不该还能点跳过");
+        assert!(downloading.shows_progress());
+        assert!(downloading.status_text().contains("42%"));
+        assert_eq!(downloading.primary_label(), None);
+        assert_eq!(available.primary_label(), Some(fraqon_i18n::tr("立即更新")));
+        assert_eq!(
+            hit(
+                &layout,
+                &settings,
+                row.row.right() - 40.0,
+                row.row.top() + 26.0
+            ),
+            None,
+            "下载中右侧空白不该再触发下载"
+        );
+        // 下载失败但记得版本：主按钮是「立即更新」（重试），不是重新检查。
+        let failed = UpdateInfo {
+            state: UpdateState::Failed,
+            version: "0.1.12".into(),
+            progress: 0.0,
+            message: "下载失败".into(),
+        };
+        assert_eq!(failed.primary_label(), Some(fraqon_i18n::tr("立即更新")));
+        assert!(failed.status_text().contains("下载失败"));
     }
 
     /// 链接整行可点，不用非得压在那几个字上。

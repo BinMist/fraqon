@@ -777,6 +777,9 @@ pub struct Settings {
     pub market_url: String,
     /// 更新检查地址（返回 `{version, url, notes}`，联调可用 `FRAQON_UPDATE` 覆盖）。
     pub update_url: String,
+    /// 用户点过「跳过」的版本号。自动/手动检查再看到这一版就不再提示；
+    /// 更新清单出现更高的版本时照常提示。
+    pub update_skipped_version: String,
     /// 首启权限引导已经展示过，别每次启动都弹。
     pub perm_hint_shown: bool,
     /// 被停用的插件 id：还在磁盘上，但扫描时跳过、命令面板不列。
@@ -845,6 +848,7 @@ impl Default for Settings {
             shelf_size: ShelfSize::Medium,
             market_url: DEFAULT_MARKET_URL.to_owned(),
             update_url: DEFAULT_UPDATE_URL.to_owned(),
+            update_skipped_version: String::new(),
             perm_hint_shown: false,
             disabled_plugins: Vec::new(),
             plugin_hotkeys: std::collections::BTreeMap::new(),

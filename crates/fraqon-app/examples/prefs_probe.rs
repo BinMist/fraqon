@@ -6,7 +6,7 @@
 //! 运行：`cargo run --release -p fraqon-app --example prefs_probe`
 
 use fraqon_config::{DefaultTool, SaveFormat, Settings, ShadowColor, ThemeMode};
-use fraqon_overlay::prefs::{self, PrefsItem, PrefsScene, PrefsTab, WINDOW_H, WINDOW_W};
+use fraqon_overlay::prefs::{self, AboutInfo, PrefsItem, PrefsScene, PrefsTab, WINDOW_H, WINDOW_W};
 use fraqon_ui::Theme;
 use skia_safe::{AlphaType, ColorType, Data, ImageInfo};
 
@@ -56,6 +56,24 @@ fn main() {
                 PrefsTab::Output => Some(PrefsItem::ChooseDir),
                 _ => None,
             };
+            let update = fraqon_overlay::prefs::UpdateInfo {
+                state: match std::env::var("FRAQON_PROBE_UPDATE").as_deref() {
+                    Ok("available") => fraqon_overlay::prefs::UpdateState::Available,
+                    Ok("downloading") => fraqon_overlay::prefs::UpdateState::Downloading,
+                    Ok("latest") => fraqon_overlay::prefs::UpdateState::Latest,
+                    _ => fraqon_overlay::prefs::UpdateState::Idle,
+                },
+                version: "0.1.12".into(),
+                progress: 62.0,
+                message: String::new(),
+            };
+            let about = (tab == PrefsTab::About).then(|| AboutInfo {
+                version: "0.1.11".into(),
+                bundle_id: "app.fraqon.dev".into(),
+                feed: fraqon_config::DEFAULT_UPDATE_URL.to_owned(),
+                plugins_total: 2,
+                plugins_enabled: 2,
+            });
             prefs::render(
                 &mut buf,
                 w,
@@ -68,18 +86,17 @@ fn main() {
                     open: std::env::var("FRAQON_PROBE_OPEN")
                         .ok()
                         .map(|_| PrefsItem::Lang(0)),
-                    pointer: std::env::var("FRAQON_PROBE_POINTER")
-                        .ok()
-                        .and_then(|v| {
-                            let mut it = v.split(',');
-                            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
-                        }),
+                    pointer: std::env::var("FRAQON_PROBE_POINTER").ok().and_then(|v| {
+                        let mut it = v.split(',');
+                        Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+                    }),
                     theme,
                     scale,
                     plugins: &[],
                     remove_confirm: None,
                     expanded_plugin: None,
-                    about: None,
+                    about: about.as_ref(),
+                    update: &update,
                     notice: std::env::var("FRAQON_PROBE_NOTICE").ok().as_deref(),
                     scroll: std::env::var("FRAQON_PROBE_SCROLL")
                         .ok()

@@ -22,7 +22,7 @@ use fraqon_core::geometry::{DisplaySpace, Global, Logical, Point, Rect, Size};
 use fraqon_core::magnifier;
 use fraqon_core::selection::{Phase, SelectionMachine};
 use fraqon_core::snap;
-use fraqon_overlay::prefs::PrefsTab;
+use fraqon_overlay::prefs::{PrefsTab, UpdateInfo, UpdateState};
 use fraqon_overlay::{Backdrop, CursorKind, OverlayRenderer, OverlayScene};
 use fraqon_platform::{
     Hotkey, Key as PlatformKey, MacSystem, Modifiers, Permission, PermissionState,
@@ -149,8 +149,10 @@ pub(crate) enum AppEvent {
     OpenMarket,
     /// 检查更新（About 页按钮）。
     CheckUpdate,
-    /// 用户确认安装应用更新：下载 + 校验 + 解包。
+    /// 用户点了「立即更新」：下载 + 校验 + 解包。
     UpdateInstall(crate::updates::Release),
+    /// 更新包下载进度 0–100（后台线程每读到一次文件大小就报一次）。
+    UpdateProgress(f32),
     /// 更新包准备好了（`Fraqon.app` 路径 + 版本），主线程做替换并退出。
     UpdateReady(Result<(std::path::PathBuf, String), String>),
     /// 启动后台检查插件更新。
@@ -401,18 +403,13 @@ fn resize_handles(sel: Rect<Logical>) -> [(ResizeHandle, f64, f64); 8] {
 /// 离开边线就回到普通工具光标，不做「整块都能拖」的模糊判断。
 fn resize_hit_rect(sel: Rect<Logical>, p: Point<Logical>) -> Option<ResizeHandle> {
     const TOL: f64 = 6.0;
-    let left = (p.x - sel.left()).abs() <= TOL
-        && p.y >= sel.top() - TOL
-        && p.y <= sel.bottom() + TOL;
-    let right = (p.x - sel.right()).abs() <= TOL
-        && p.y >= sel.top() - TOL
-        && p.y <= sel.bottom() + TOL;
-    let top = (p.y - sel.top()).abs() <= TOL
-        && p.x >= sel.left() - TOL
-        && p.x <= sel.right() + TOL;
-    let bottom = (p.y - sel.bottom()).abs() <= TOL
-        && p.x >= sel.left() - TOL
-        && p.x <= sel.right() + TOL;
+    let left =
+        (p.x - sel.left()).abs() <= TOL && p.y >= sel.top() - TOL && p.y <= sel.bottom() + TOL;
+    let right =
+        (p.x - sel.right()).abs() <= TOL && p.y >= sel.top() - TOL && p.y <= sel.bottom() + TOL;
+    let top = (p.y - sel.top()).abs() <= TOL && p.x >= sel.left() - TOL && p.x <= sel.right() + TOL;
+    let bottom =
+        (p.y - sel.bottom()).abs() <= TOL && p.x >= sel.left() - TOL && p.x <= sel.right() + TOL;
     match (left, right, top, bottom) {
         (true, _, true, _) => Some(ResizeHandle::TopLeft),
         (_, true, true, _) => Some(ResizeHandle::TopRight),
@@ -554,8 +551,8 @@ struct App {
     clip_next: Instant,
     /// 下一次自动检查更新的时间。启动 8 秒后先查一次，之后每 24 小时一次。
     update_next: Instant,
-    /// 这次检查是不是后台自动触发：是的话「已是最新 / 网络失败」不弹通知。
-    update_check_silent: bool,
+    /// 「关于」页检查更新行的界面状态，跨窗存活：关掉设置再打开还能看到进度。
+    update_info: UpdateInfo,
     /// 偏好页点了「选择…」：下一轮 about_to_wait 里把排除窗建出来（那里才有 event_loop）。
     want_exclude_panel: bool,
     /// 关掉最后一个窗口后，隔一小会儿再退回 Accessory。
@@ -651,7 +648,7 @@ impl App {
             plugin_updates: Vec::new(),
             clip_next: Instant::now(),
             update_next: Instant::now() + std::time::Duration::from_secs(8),
-            update_check_silent: true,
+            update_info: UpdateInfo::default(),
             shelf_edge_next: Instant::now(),
             want_exclude_panel: false,
             downgrade_at: None,
@@ -3994,18 +3991,39 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::CheckPluginUpdates => self.check_plugin_updates(),
             AppEvent::UpdateInstall(release) => {
                 tracing::info!("开始下载更新 {}", release.version);
+                self.set_update_ui(UpdateInfo {
+                    state: UpdateState::Downloading,
+                    version: release.version.clone(),
+                    progress: 0.0,
+                    message: String::new(),
+                });
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     let version = release.version.clone();
-                    let result = crate::updates::prepare(&release).map(|app| (app, version));
+                    let progress_proxy = proxy.clone();
+                    let result = crate::updates::prepare_with_progress(&release, move |pct| {
+                        let _ = progress_proxy.send_event(AppEvent::UpdateProgress(pct));
+                    })
+                    .map(|app| (app, version));
                     let _ = proxy.send_event(AppEvent::UpdateReady(result));
                 });
             }
+            AppEvent::UpdateProgress(pct) => {
+                if self.update_info.state == UpdateState::Downloading {
+                    self.update_info.progress = pct.clamp(0.0, 100.0);
+                    self.refresh_update_ui();
+                }
+            }
             AppEvent::UpdateReady(result) => match result {
-                Ok((app, version)) => self.start_update(event_loop, app, version),
+                Ok((app, version)) => {
+                    self.update_info.progress = 100.0;
+                    self.update_info.state = UpdateState::Installing;
+                    self.refresh_update_ui();
+                    self.start_update(event_loop, app, version);
+                }
                 Err(err) => {
                     tracing::error!("更新包准备失败：{err}");
-                    notify("Fraqon", &format!("更新失败：{err}"));
+                    self.update_failed(&format!("更新失败：{err}"));
                 }
             },
             AppEvent::PluginUpdates(list) => {
@@ -4721,66 +4739,6 @@ impl App {
     }
 
     /// 检查更新：线程里拉清单，回事件循环再比版本（网络慢不冻设置窗）。
-    /// 应用更新确认窗：列版本、备注与校验和前缀，点「安装」才下载。
-    fn confirm_update(&mut self, event_loop: &ActiveEventLoop, release: crate::updates::Release) {
-        use fraqon_overlay::clipview;
-        let sha = release.sha256.chars().take(8).collect::<String>();
-        let note = release.notes.lines().next().unwrap_or_default().to_owned();
-        let rows = vec![
-            clipview::Row {
-                text: format!(
-                    "{} v{}",
-                    fraqon_i18n::t(fraqon_i18n::Key::UpdateTitle),
-                    release.version
-                ),
-                when: String::new(),
-                kind: clipview::Kind::Text,
-                thumb: None,
-                index: 0,
-                source: if sha.is_empty() {
-                    note
-                } else {
-                    format!("{note} · SHA-256 {sha}")
-                },
-            },
-            clipview::Row {
-                text: fraqon_i18n::t(fraqon_i18n::Key::ConfirmCancel).to_owned(),
-                when: String::new(),
-                kind: clipview::Kind::Text,
-                thumb: None,
-                index: 1,
-                source: String::new(),
-            },
-        ];
-        if std::env::var("FRAQON_AUTOUPDATEINSTALL").is_ok() {
-            let proxy = self.proxy.clone();
-            let release = release.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(900));
-                let _ = proxy.send_event(AppEvent::UpdateInstall(release));
-            });
-        }
-        self.pending_update = Some(release);
-        // 后台常驻进程在 Accessory 状态下弹窗拿不到焦点，确认窗会压在别的应用
-        // 后面，用户看不到。检查到新版本时先抬成普通进程并主动前置。
-        crate::prefs::set_activation_policy(true);
-        match crate::panels::Panel::new_confirm(
-            event_loop,
-            rows,
-            fraqon_i18n::t(fraqon_i18n::Key::UpdateTitle),
-        ) {
-            Some(panel) => {
-                panel.window.focus_window();
-                self.show_panel(panel);
-                let theme = self.panel_theme();
-                if let Some(panel) = self.panel.as_mut() {
-                    panel.render(theme);
-                }
-            }
-            None => tracing::error!("更新确认窗建不出来"),
-        }
-    }
-
     /// 下载校验完：写一个等本进程退出后替换 .app 的脚本，然后退出让位。
     fn start_update(
         &mut self,
@@ -4789,7 +4747,7 @@ impl App {
         version: String,
     ) {
         let Ok(exe) = std::env::current_exe() else {
-            notify("Fraqon", "拿不到当前程序路径，无法自动更新");
+            self.update_failed("拿不到当前程序路径，无法自动更新");
             return;
         };
         let Some(bundle) = exe
@@ -4797,11 +4755,11 @@ impl App {
             .and_then(|p| p.parent())
             .and_then(|p| p.parent())
         else {
-            notify("Fraqon", "当前不是 .app 运行，无法自动更新");
+            self.update_failed("当前不是 .app 运行，无法自动更新");
             return;
         };
         if bundle.extension().is_none_or(|ext| ext != "app") {
-            notify("Fraqon", "开发环境下不替换应用，请手动安装");
+            self.update_failed("开发环境下不替换应用，请手动安装");
             return;
         }
         let log = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
@@ -4818,7 +4776,7 @@ impl App {
             version = version
         );
         if let Err(err) = std::fs::write(&script, body) {
-            notify("Fraqon", &format!("写更新脚本失败：{err}"));
+            self.update_failed(&format!("写更新脚本失败：{err}"));
             return;
         }
         let spawn = std::process::Command::new("/bin/sh")
@@ -4830,16 +4788,36 @@ impl App {
         match spawn {
             Ok(_) => {
                 tracing::info!("应用更新已排好：{} -> {}", version, bundle.display());
-                notify("Fraqon", &format!("正在安装 {version}，重启后生效"));
                 self.close_panel();
                 event_loop.exit();
             }
-            Err(err) => notify("Fraqon", &format!("启动更新脚本失败：{err}")),
+            Err(err) => self.update_failed(&format!("启动更新脚本失败：{err}")),
         }
     }
 
     fn check_update(&mut self, silent: bool) {
-        self.update_check_silent = silent;
+        if matches!(
+            self.update_info.state,
+            UpdateState::Checking | UpdateState::Downloading | UpdateState::Installing
+        ) {
+            return;
+        }
+        // 后台定时检查只在「还没查过 / 已是最新」时跑：已经摆着更新提示、
+        // 跳过状态或失败结果时再查一次只会把行内状态来回覆盖。
+        if silent
+            && !matches!(
+                self.update_info.state,
+                UpdateState::Idle | UpdateState::Latest
+            )
+        {
+            return;
+        }
+        self.set_update_ui(UpdateInfo {
+            state: UpdateState::Checking,
+            version: self.update_info.version.clone(),
+            progress: 0.0,
+            message: String::new(),
+        });
         let url = crate::updates::index_url(&self.settings.update_url);
         tracing::info!(
             "检查更新：拉清单 {url}（{}）",
@@ -4855,38 +4833,93 @@ impl App {
     /// 清单回来了：比版本，有新版本就开下载页。
     fn show_update(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        _event_loop: &ActiveEventLoop,
         result: Result<crate::updates::Release, String>,
     ) {
         match result {
             Ok(release) => {
                 if crate::updates::is_newer(&release.version, crate::updates::current()) {
-                    tracing::info!("发现新版本 {}，等待确认安装", release.version);
-                    self.confirm_update(event_loop, release);
+                    let skipped = self.settings.update_skipped_version == release.version;
+                    tracing::info!(
+                        "发现新版本 {}{}",
+                        release.version,
+                        if skipped {
+                            "（已跳过，设置页仍可手动更新）"
+                        } else {
+                            ""
+                        }
+                    );
+                    self.pending_update = Some(release.clone());
+                    self.set_update_ui(UpdateInfo {
+                        state: if skipped {
+                            UpdateState::Skipped
+                        } else {
+                            UpdateState::Available
+                        },
+                        version: release.version.clone(),
+                        progress: 0.0,
+                        message: String::new(),
+                    });
+                    // 自动化钩子：确认窗已经去掉，这里直接进入下载。只触发一次。
+                    static AUTO_INSTALL: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if std::env::var("FRAQON_AUTOUPDATEINSTALL").is_ok()
+                        && !AUTO_INSTALL.swap(true, std::sync::atomic::Ordering::Relaxed)
+                    {
+                        let proxy = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(900));
+                            let _ = proxy.send_event(AppEvent::UpdateInstall(release));
+                        });
+                    }
                 } else {
                     tracing::info!("已是最新版本 {}", crate::updates::current());
-                    if !self.update_check_silent {
-                        let msg = format!("已是最新版本 {}", crate::updates::current());
-                        if self.prefs.is_some() {
-                            self.show_prefs_notice(&msg);
-                        } else {
-                            notify("Fraqon", &msg);
-                        }
-                    }
+                    self.pending_update = None;
+                    self.set_update_ui(UpdateInfo {
+                        state: UpdateState::Latest,
+                        version: crate::updates::current().to_owned(),
+                        progress: 0.0,
+                        message: String::new(),
+                    });
                 }
             }
             Err(err) => {
                 tracing::error!("检查更新失败：{err}");
-                if !self.update_check_silent {
-                    let msg = format!("检查更新失败：{err}");
-                    if self.prefs.is_some() {
-                        self.show_prefs_notice(&msg);
-                    } else {
-                        notify("Fraqon", &msg);
-                    }
-                }
+                self.pending_update = None;
+                self.set_update_ui(UpdateInfo {
+                    state: UpdateState::Failed,
+                    version: String::new(),
+                    progress: 0.0,
+                    message: format!("检查更新失败：{err}"),
+                });
             }
         }
+    }
+
+    /// 更新状态变化后同步给设置窗：设置窗开着就立刻重画，不用等鼠标再动。
+    fn set_update_ui(&mut self, info: UpdateInfo) {
+        self.update_info = info;
+        self.refresh_update_ui();
+    }
+
+    fn refresh_update_ui(&mut self) {
+        let theme = self.panel_theme();
+        let info = self.update_info.clone();
+        if let Some(prefs) = self.prefs.as_mut() {
+            prefs.set_update(info);
+            prefs.render(&self.settings, theme);
+        }
+    }
+
+    fn update_failed(&mut self, message: &str) {
+        tracing::error!("更新失败：{message}");
+        let version = self.update_info.version.clone();
+        self.set_update_ui(UpdateInfo {
+            state: UpdateState::Failed,
+            version,
+            progress: self.update_info.progress,
+            message: message.to_owned(),
+        });
     }
 
     /// 安装前确认：列清名字 / 版本 / 下载来源，点「安装」才真下载。
@@ -5652,6 +5685,7 @@ impl App {
             tracing::error!("偏好窗口创建失败");
             return;
         };
+        prefs.set_update(self.update_info.clone());
         // 偏好窗也用同一套材质：否则从面板切过来会一硬一透。
         if self.settings.material {
             crate::vibrancy::install(&prefs.window);
@@ -6218,7 +6252,27 @@ impl App {
                 }
             }
             I::CheckUpdate => {
-                let _ = self.proxy.send_event(AppEvent::CheckUpdate);
+                // 行内主按钮在「有新版本 / 已跳过 / 下载失败」时是「立即更新」，
+                // 不再经过确认窗；只有确实是重新检查时才发 CheckUpdate。
+                if !matches!(
+                    self.update_info.state,
+                    UpdateState::Idle | UpdateState::Latest
+                ) && let Some(release) = self.pending_update.clone()
+                {
+                    let _ = self.proxy.send_event(AppEvent::UpdateInstall(release));
+                } else {
+                    let _ = self.proxy.send_event(AppEvent::CheckUpdate);
+                }
+            }
+            I::UpdateSkip => {
+                if let Some(release) = self.pending_update.as_ref() {
+                    self.settings.update_skipped_version = release.version.clone();
+                    tracing::info!("已跳过版本 {}，设置页仍可手动更新", release.version);
+                }
+                self.update_info.state = UpdateState::Skipped;
+                // 设置窗这会儿被 `take()` 出来了，直接写回它自己的状态；
+                // 在 `apply_prefs_item` 里调 `refresh_update_ui` 会拿到 None。
+                prefs.set_update(self.update_info.clone());
             }
         }
         self.persist();
