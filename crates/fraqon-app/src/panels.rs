@@ -31,6 +31,8 @@ const SHELF_W: f64 = 980.0;
 const SHELF_H: f64 = 268.0;
 /// 晾衣绳滑出的时长（秒）。
 const SLIDE_SECONDS: f64 = 0.7;
+/// 删除后其余卡片重新排位的时长（秒）。
+const SHELF_MOVE_SECONDS: f32 = 0.34;
 const LIBRARY_H: f64 = 520.0;
 const TEXT_W: f64 = 540.0;
 const TEXT_H: f64 = 420.0;
@@ -149,6 +151,12 @@ pub(crate) enum ShelfCard {
     Add,
 }
 
+/// 删除一张后，其余卡片从旧站位平滑移到新站位。
+struct ShelfMove {
+    from: Vec<(f32, f32)>,
+    at: std::time::Instant,
+}
+
 /// 两张卡是不是同一张：用于找出「被新内容挤掉」的那张旧卡。
 fn same_shelf_card(a: &ShelfCard, b: &ShelfCard) -> bool {
     match (a, b) {
@@ -208,6 +216,8 @@ pub(crate) struct Panel {
     shelf_drop_index: usize,
     /// 最后一张也掉完了，等主循环把空绳收起来。
     shelf_close_after_drop: bool,
+    /// 删除一张后，其余卡片的重新排位动画。
+    shelf_move: Option<ShelfMove>,
     /// 网面当前页，10 张一页。
     shelf_page: usize,
     /// 正在拖动网面时，按下位置的窗内 y。
@@ -703,6 +713,7 @@ impl Panel {
             shelf_drop: None,
             shelf_drop_index: 0,
             shelf_close_after_drop: false,
+            shelf_move: None,
             shelf_page: 0,
             shelf_drag: None,
             shelf_drag_dy: 0.0,
@@ -1049,13 +1060,42 @@ impl Panel {
             }
             Kind::Shelf => {
                 if self
+                    .shelf_move
+                    .as_ref()
+                    .is_some_and(|mv| mv.at.elapsed().as_secs_f32() >= SHELF_MOVE_SECONDS)
+                {
+                    self.shelf_move = None;
+                } else if self.shelf_move.is_some() {
+                    // 排位动画期间主动续帧，不能只靠 25fps 的风。
+                    self.window.request_redraw();
+                }
+                if self
                     .shelf_drop
                     .is_some_and(|at| at.elapsed().as_secs_f32() >= 0.9)
                 {
                     // 掉完了就把它从绳上摘掉；如果这是最后一张，等主循环收绳。
                     let index = self.shelf_drop_index;
+                    let page_start = self.shelf_page_start();
+                    let local = index
+                        .checked_sub(page_start)
+                        .filter(|local| *local < self.shelf_visible().len());
+                    // 先记住其余卡片现在的位置，移除后从这个旧位滑向新位。
+                    let from = local.map(|local| {
+                        self.shelf_layout()
+                            .cards
+                            .iter()
+                            .filter(|card| card.index != local)
+                            .map(|card| card.center)
+                            .collect::<Vec<_>>()
+                    });
                     self.remove_shelf(index);
                     self.shelf_drop = None;
+                    if let Some(from) = from {
+                        self.shelf_move = Some(ShelfMove {
+                            from,
+                            at: std::time::Instant::now(),
+                        });
+                    }
                     if self.shelf_empty() {
                         self.shelf_close_after_drop = true;
                     }
@@ -1114,8 +1154,17 @@ impl Panel {
                         },
                     })
                     .collect();
+                // 删除后其余卡片正从旧位往新位滑：把当前帧的插值位置交给场景。
+                let centers = self.shelf_move.as_ref().map(|_| {
+                    self.shelf_layout()
+                        .cards
+                        .iter()
+                        .map(|card| card.center)
+                        .collect::<Vec<_>>()
+                });
                 let scene = fraqon_overlay::shelfview::Scene {
                     items: &items,
+                    centers: centers.as_deref(),
                     hover: self.hover,
                     theme,
                     scale: self.scale as f32,
@@ -1481,6 +1530,7 @@ impl Panel {
         // 网面用整页重排；新内容永远落在第一页，用户停在旧页时不强行跳回。
         self.shelf_cards = cards;
         self.shelf_drop = None;
+        self.shelf_move = None;
         if let Some((index, card)) = falling {
             let index = index.min(self.shelf_cards.len());
             self.shelf_cards.insert(index, card);
@@ -1620,7 +1670,29 @@ impl Panel {
             .iter()
             .map(|card| matches!(card, ShelfCard::Photo { .. }))
             .collect();
-        fraqon_overlay::shelfview::layout_photos(self.lw(), self.lh(), &photos, self.shelf_card)
+        let mut layout = fraqon_overlay::shelfview::layout_photos(
+            self.lw(),
+            self.lh(),
+            &photos,
+            self.shelf_card,
+        );
+        if let Some(mv) = &self.shelf_move {
+            let t = (mv.at.elapsed().as_secs_f32() / SHELF_MOVE_SECONDS).min(1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let centers: Vec<(f32, f32)> = layout
+                .cards
+                .iter()
+                .zip(&mv.from)
+                .map(|(card, from)| {
+                    (
+                        from.0 + (card.center.0 - from.0) * ease,
+                        from.1 + (card.center.1 - from.1) * ease,
+                    )
+                })
+                .collect();
+            fraqon_overlay::shelfview::place_cards(&mut layout, &centers);
+        }
+        layout
     }
 
     /// 换掉剪贴板列表（新记一条 / 删一条 / 清空之后）。

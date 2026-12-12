@@ -53,6 +53,8 @@ pub struct Scene<'a> {
     pub drop: Option<f32>,
     /// 正在下落的是第几张（新卡入绳时是尾巴那张）。
     pub drop_index: usize,
+    /// 卡片当前的中心位置：删除后其余卡片正从旧位置滑向新位置。
+    pub centers: Option<&'a [(f32, f32)]>,
     /// 卡片宽度（逻辑点），跟着偏好里的「小 / 中 / 大」走。
     pub card: f32,
     pub page: usize,
@@ -215,6 +217,15 @@ pub fn layout(lw: f32, lh: f32, count: usize, card_w: f32) -> Layout {
 /// 兼容新入口：横向绳上所有卡同尺寸。
 pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
     layout(lw, lh, photos.len(), card_w)
+}
+
+/// 用外部给的中心替换布局位置；卡片尺寸不变。
+pub fn place_cards(layout: &mut Layout, centers: &[(f32, f32)]) {
+    for (card, center) in layout.cards.iter_mut().zip(centers) {
+        let (w, h) = (card.rect.width(), card.rect.height());
+        card.center = *center;
+        card.rect = Rect::from_xywh(center.0 - w / 2.0, center.1 - h / 2.0, w, h);
+    }
 }
 
 /// 命中判定：按当前的漂移/摆动位置换算，别用静止坐标。
@@ -433,7 +444,10 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         canvas.draw_circle((x, 8.0), 3.0, &hook);
     }
 
-    let layout = layout(lw, lh, scene.items.len(), scene.card);
+    let mut layout = layout(lw, lh, scene.items.len(), scene.card);
+    if let Some(centers) = scene.centers {
+        place_cards(&mut layout, centers);
+    }
 
     if scene.items.is_empty() {
         let mut paint = Paint::default();
