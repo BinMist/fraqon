@@ -831,8 +831,9 @@ impl Panel {
         }
         let (x, y) = self.logical(self.cursor);
         let layout = self.shelf_layout();
-        if fraqon_overlay::shelfview::hit(&layout, x, y).is_some()
-            || fraqon_overlay::shelfview::hit_close(&layout, x, y).is_some()
+        let wind = self.shelf_wind();
+        if fraqon_overlay::shelfview::hit_at(&layout, self.lw(), wind, x, y).is_some()
+            || fraqon_overlay::shelfview::hit_close_at(&layout, self.lw(), wind, x, y).is_some()
         {
             return false;
         }
@@ -1548,12 +1549,15 @@ impl Panel {
             return false;
         }
         let layout = self.shelf_layout();
+        let wind = self.shelf_wind();
         // 光标在菜单栏那一条（窗内 y<0）时不算悬停任何一张。
         let hover = if y >= 0.0 {
             // 叉号现在悬在卡片外侧：光标移上去时也要保持这张卡的悬停态，
             // 否则按钮会先消失，根本点不到。
-            fraqon_overlay::shelfview::hit(&layout, x, y)
-                .or_else(|| fraqon_overlay::shelfview::hit_close(&layout, x, y))
+            fraqon_overlay::shelfview::hit_at(&layout, self.lw(), wind, x, y)
+                .or_else(|| {
+                    fraqon_overlay::shelfview::hit_close_at(&layout, self.lw(), wind, x, y)
+                })
         } else {
             None
         };
@@ -1579,6 +1583,12 @@ impl Panel {
 
     pub(crate) fn is_shelf(&self) -> bool {
         matches!(self.kind, Kind::Shelf)
+    }
+
+    /// 绘制和命中都用同一个风相位，卡片飘到哪就点到哪。
+    fn shelf_wind(&self) -> Option<f32> {
+        self.is_shelf()
+            .then(|| self.opened.elapsed().as_secs_f32())
     }
 
     /// 图片卡大、便签卡小的绳上布局；命中和绘制必须用同一份。
@@ -1678,8 +1688,11 @@ impl Panel {
             }
             Kind::Shelf => {
                 let layout = self.shelf_layout();
-                self.hover = fraqon_overlay::shelfview::hit(&layout, x, y)
-                    .or_else(|| fraqon_overlay::shelfview::hit_close(&layout, x, y));
+                let wind = self.shelf_wind();
+                self.hover = fraqon_overlay::shelfview::hit_at(&layout, self.lw(), wind, x, y)
+                    .or_else(|| {
+                        fraqon_overlay::shelfview::hit_close_at(&layout, self.lw(), wind, x, y)
+                    });
             }
             Kind::Search | Kind::Palette | Kind::Market | Kind::Guide | Kind::Clipboard => {
                 let layout =
@@ -1746,11 +1759,14 @@ impl Panel {
             }
             Kind::Shelf => {
                 let layout = self.shelf_layout();
+                let wind = self.shelf_wind();
                 let base = self
                     .shelf_page
                     .min(self.shelf_page_count().saturating_sub(1))
                     * 10;
-                if let Some(local) = fraqon_overlay::shelfview::hit_close(&layout, x, y) {
+                if let Some(local) =
+                    fraqon_overlay::shelfview::hit_close_at(&layout, self.lw(), wind, x, y)
+                {
                     let index = base + local;
                     // 手写便签的叉号是真删除：绳上和 notes.json 里一起抹掉。
                     return match self.shelf_cards.get(index) {
@@ -1759,7 +1775,9 @@ impl Panel {
                         _ => Action::ShelfRemove(index),
                     };
                 }
-                let Some(local) = fraqon_overlay::shelfview::hit(&layout, x, y) else {
+                let Some(local) =
+                    fraqon_overlay::shelfview::hit_at(&layout, self.lw(), wind, x, y)
+                else {
                     self.selected = None;
                     return Action::None;
                 };

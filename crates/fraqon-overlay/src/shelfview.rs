@@ -92,6 +92,75 @@ pub fn rope_y(lw: f32, x: f32) -> f32 {
     ROPE_TOP + 4.0 * SAG * t * (1.0 - t)
 }
 
+/// 起风后的渐入系数：刚唤出时别让整条绳突然跳一下。
+fn wind_ramp(wind: Option<f32>) -> f32 {
+    wind.map_or(1.0, |wind| (wind / 0.8).min(1.0))
+}
+
+/// 整条绳的横向漂移。
+fn wind_drift(wind: Option<f32>) -> f32 {
+    wind.map_or(0.0, |wind| (wind * 0.9).sin() * 20.0 * wind_ramp(Some(wind)))
+}
+
+/// 低频阵风：控制卡片和绳一起轻微起伏。
+fn wind_gust(wind: Option<f32>) -> f32 {
+    let wind = wind.unwrap_or(0.0);
+    ((wind * 0.27).sin() * 0.6 + (wind * 0.11 + 1.7).sin() * 0.4).clamp(-1.0, 1.0)
+}
+
+/// 每张卡自己的横向位移和摆角；绘制和命中必须用同一份。
+fn sway_at(index: usize, wind: Option<f32>) -> (f32, f32) {
+    if wind.is_none() {
+        return (0.0, 0.0);
+    }
+    let wind = wind.unwrap_or(0.0);
+    let gusty = 1.0 + wind_gust(Some(wind)) * 0.5;
+    let seed = index as f32;
+    // 周期 0.45~0.85 rad/s，越往右越不肯同步。
+    let freq = 0.45 + ((seed * 12.9898).sin().abs()) * 0.4;
+    let phase = (seed * 78.233).sin() * 2.4 + 1.9;
+    // 幅度 0.55~1.3，夹得松的纸片晃得大，夹得紧的几乎不动。
+    let amp = 0.55 + ((seed * 37.719).sin().abs()) * 0.75;
+    // 主摆 + 一个二倍频小摆动，轨迹才不像标准正弦。
+    let base =
+        (wind * freq + phase).sin() * 0.8 + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
+    // 阵风对每张的推法轻重不同，整片草地式的错落感。
+    let extra = wind_gust(Some(wind)) * 0.3 * (seed * 5.13 + 0.7).sin();
+    let swing = (base + extra) * amp * gusty;
+    (wind_drift(Some(wind)) * 0.3 + swing * 2.0, swing * 1.05)
+}
+
+/// 绳上某点的横向漂移：两端钉死，中段摆得最开。
+fn wind_at(lw: f32, x: f32, wind: Option<f32>) -> f32 {
+    let (anchor_l, anchor_r) = anchors(lw);
+    let span = (anchor_r - anchor_l).max(1.0);
+    let u = ((x - anchor_l) / span).clamp(0.0, 1.0);
+    let envelope = (std::f32::consts::PI * u).sin();
+    let travel = wind.map_or(0.0, |wind| {
+        (wind * 1.35 - u * 6.0).sin() * 5.0 * envelope * wind_ramp(Some(wind))
+    });
+    (wind_drift(wind) + travel) * envelope
+}
+
+/// 卡片最终落点：中心加风漂、绳下垂差，以及卡片自己的摆动角。
+fn card_place(card: &Card, lw: f32, wind: Option<f32>) -> (f32, f32, f32) {
+    let (dx, dangle) = sway_at(card.index, wind);
+    let rope_dx = wind_at(lw, card.center.0, wind);
+    let dy = rope_y(lw, card.center.0 + rope_dx) - rope_y(lw, card.center.0);
+    (card.center.0 + rope_dx + dx, card.center.1 + dy, card.angle + dangle)
+}
+
+/// 把屏幕点转回卡片本地坐标，考虑当前风向和摆动。
+fn card_local(card: &Card, lw: f32, wind: Option<f32>, x: f32, y: f32) -> (f32, f32) {
+    let (cx, cy, angle) = card_place(card, lw, wind);
+    let angle = -angle.to_radians();
+    let (dx, dy) = (x - cx, y - cy);
+    (
+        dx * angle.cos() - dy * angle.sin(),
+        dx * angle.sin() + dy * angle.cos(),
+    )
+}
+
 /// 每张卡片的倾角：固定节奏、不随机，重排后也稳定。
 fn tilt(index: usize) -> f32 {
     const ANGLES: [f32; 6] = [-1.6, 1.2, -0.9, 1.8, -1.3, 0.7];
@@ -148,13 +217,10 @@ pub fn layout_photos(lw: f32, lh: f32, photos: &[bool], card_w: f32) -> Layout {
     layout(lw, lh, photos.len(), card_w)
 }
 
-/// 命中判定：先把点转回卡片本地坐标，再比矩形。
-pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+/// 命中判定：按当前的漂移/摆动位置换算，别用静止坐标。
+pub fn hit_at(layout: &Layout, lw: f32, wind: Option<f32>, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
-        let angle = -card.angle.to_radians();
-        let (dx, dy) = (x - card.center.0, y - card.center.1);
-        let lx = dx * angle.cos() - dy * angle.sin();
-        let ly = dx * angle.sin() + dy * angle.cos();
+        let (lx, ly) = card_local(card, lw, wind, x, y);
         let (w, h) = (card.rect.width(), card.rect.height());
         if lx.abs() <= w / 2.0 + 2.0 && ly.abs() <= h / 2.0 + 6.0 {
             Some(card.index)
@@ -164,21 +230,29 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     })
 }
 
-/// 命中叉号：只在卡片悬停时才画，所以点它也必须落在悬停的那张上。
-pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+/// 静止状态下的兼容入口（测试和预览用）。
+pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+    hit_at(layout, 0.0, None, x, y)
+}
+
+/// 命中叉号：同样跟着风走，否则会差十几像素，点上去变成点卡片。
+pub fn hit_close_at(layout: &Layout, lw: f32, wind: Option<f32>, x: f32, y: f32) -> Option<usize> {
     layout.cards.iter().find_map(|card| {
-        let angle = -card.angle.to_radians();
-        let (dx, dy) = (x - card.center.0, y - card.center.1);
-        let lx = dx * angle.cos() - dy * angle.sin();
-        let ly = dx * angle.sin() + dy * angle.cos();
+        let (lx, ly) = card_local(card, lw, wind, x, y);
         let (w, h) = (card.rect.width(), card.rect.height());
         let (cxx, cyy) = (-w / 2.0 + CLOSE_INSET, -h / 2.0 + CLOSE_INSET);
-        if (lx - cxx).hypot(ly - cyy) <= CLOSE_R + 3.0 {
+        // 多给一点余量：绘制和点击之间风还在继续吹。
+        if (lx - cxx).hypot(ly - cyy) <= CLOSE_R + 6.0 {
             Some(card.index)
         } else {
             None
         }
     })
+}
+
+/// 静止状态下的兼容入口。
+pub fn hit_close(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+    hit_close_at(layout, 0.0, None, x, y)
 }
 
 /// `draw_str` 的 y 是基线，直接给个方便点的封装。
@@ -303,52 +377,11 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
 
     // 风：鼠标在面板里时绳子左右缓慢漂，像被一阵风推着走。
     // 0.9 rad/s ≈ 7 秒一个来回；前 0.8 秒把幅度渐入，避免一到就跳。
-    let wind = scene.wind.unwrap_or(0.0);
-    let ramp = if scene.wind.is_some() {
-        (wind / 0.8).min(1.0)
-    } else {
-        1.0
-    };
-    let drift = if scene.wind.is_some() {
-        (wind * 0.9).sin() * 20.0 * ramp
-    } else {
-        0.0
-    };
-    // 阵风：低频起伏（0.27 / 0.11 两个周期叠加），让整条绳一会儿起一会儿落。
-    let gust = ((wind * 0.27).sin() * 0.6 + (wind * 0.11 + 1.7).sin() * 0.4).clamp(-1.0, 1.0);
-    let gusty = 1.0 + gust * 0.5;
-    // 每张卡各有自己的周期、相位和幅度：同一条绳上的纸片不会被同一阵风吹成一个整体。
-    let sway = |index: usize| -> (f32, f32) {
-        if scene.wind.is_none() {
-            return (0.0, 0.0);
-        }
-        let seed = index as f32;
-        // 周期 0.45~0.85 rad/s，越往右越不肯同步。
-        let freq = 0.45 + ((seed * 12.9898).sin().abs()) * 0.4;
-        let phase = (seed * 78.233).sin() * 2.4 + 1.9;
-        // 幅度 0.55~1.3，夹得松的纸片晃得大，夹得紧的几乎不动。
-        let amp = 0.55 + ((seed * 37.719).sin().abs()) * 0.75;
-        // 主摆 + 一个二倍频小摆动，轨迹才不像标准正弦。
-        let base =
-            (wind * freq + phase).sin() * 0.8 + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
-        // 阵风对每张的推法轻重不同，整片草地式的错落感。
-        let extra = gust * 0.3 * (seed * 5.13 + 0.7).sin();
-        let swing = (base + extra) * amp * gusty;
-        (drift * 0.3 + swing * 2.0, swing * 1.05)
-    };
-    // 绳子两端钉在菜单栏下沿：挂钩处不动，中段随风漂，越靠中间摆得越开。
+    let wind = scene.wind;
+    let ramp = wind_ramp(wind);
+    let gust = wind_gust(wind);
     let (anchor_l, anchor_r) = anchors(lw);
     let span = (anchor_r - anchor_l).max(1.0);
-    let wind_at = |x: f32| -> f32 {
-        let u = ((x - anchor_l) / span).clamp(0.0, 1.0);
-        let envelope = (std::f32::consts::PI * u).sin();
-        let travel = if scene.wind.is_some() {
-            (wind * 1.35 - u * 6.0).sin() * 5.0 * envelope * ramp
-        } else {
-            0.0
-        };
-        (drift + travel) * envelope
-    };
     // 绳子：一条从导航栏垂下来、中段下坠的线，带一点投影。
     let rope: Vec<(f32, f32)> = (0..=64)
         .map(|i| {
@@ -359,7 +392,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             } else {
                 0.0
             };
-            (x + wind_at(x), rope_y(lw, x) - lift)
+            (x + wind_at(lw, x, wind), rope_y(lw, x) - lift)
         })
         .collect();
     let mut shadow = Paint::default();
@@ -419,7 +452,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         let ch = card.rect.height();
         canvas.save();
         // 悬停只改投影和叉号，不动位置：照片永远沿着绳左右慢慢摇，不会上下跳。
-        let (dx, dangle) = sway(card.index);
+        let (dx, dangle) = sway_at(card.index, wind);
         // 被挤掉的第一张：绕夹子往下翻，边掉边淡出。
         let drop = if card.index == scene.drop_index {
             scene.drop.map(|t| t.clamp(0.0, 1.0))
@@ -431,7 +464,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
             canvas.save_layer_alpha(None, ((1.0 - t) * 255.0) as u32);
         }
         // 卡片跟着绳的横漂一起上下微调，夹子才不会脱绳。
-        let rope_dx = wind_at(card.center.0);
+        let rope_dx = wind_at(lw, card.center.0, wind);
         let dy = rope_y(lw, card.center.0 + rope_dx) - rope_y(lw, card.center.0);
         let pivot_y = -ch / 2.0 - 10.0;
         if let Some(t) = drop {
@@ -781,6 +814,25 @@ fn ellipsize(text: &str, font: &skia_safe::Font, limit: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hits_follow_the_wind() {
+        let lw = 980.0;
+        let wind = Some(1.5);
+        let layout = layout(lw, 300.0, 1, CARD_W);
+        let card = &layout.cards[0];
+        let (w, h) = (card.rect.width(), card.rect.height());
+        let (cx, cy, angle) = card_place(card, lw, wind);
+        // 叉号在卡片本地坐标的左上角，按当前风相位转回屏幕。
+        let (lx, ly) = (-w / 2.0 + CLOSE_INSET, -h / 2.0 + CLOSE_INSET);
+        let rad = angle.to_radians();
+        let (sx, sy) = (
+            cx + lx * rad.cos() - ly * rad.sin(),
+            cy + lx * rad.sin() + ly * rad.cos(),
+        );
+        assert_eq!(hit_close_at(&layout, lw, wind, sx, sy), Some(0));
+        assert_eq!(hit_at(&layout, lw, wind, cx, cy), Some(0));
+    }
 
     #[test]
     fn cards_fit_inside_the_strip() {
