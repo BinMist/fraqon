@@ -433,12 +433,22 @@ impl Annotator {
     }
 
     /// 按下：矩形/箭头开始拉，文字开始输入。
+    /// 选择工具按下：点到已有标注就缩放/平移它，返回 true；点到空白
+    /// 返回 false，调用方可以据此改成拖动选区框。
+    pub fn select_press(&mut self, at: Point<Logical>) -> bool {
+        if self.tool != Tool::Select {
+            return false;
+        }
+        if self.begin_resize(at) {
+            return true;
+        }
+        self.begin_move(at)
+    }
+
     pub fn press(&mut self, at: Point<Logical>) {
         match self.tool {
             Tool::Select => {
-                if !self.begin_resize(at) {
-                    self.begin_move(at);
-                }
+                self.select_press(at);
             }
             Tool::Rect => {
                 self.draft = Some(Shape::Rect {
@@ -1506,6 +1516,13 @@ mod tests {
             panic!("应是箭头");
         };
         assert_eq!(to.x, 60.0);
+    }
+
+    #[test]
+    fn select_press_on_blank_returns_false_for_frame_move() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Select);
+        assert!(!a.select_press(p(10.0, 10.0)));
     }
 
     #[test]

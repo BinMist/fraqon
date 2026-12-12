@@ -475,6 +475,8 @@ struct App {
     /// 正在拖哪个控制点，以及按下时的原始选区。
     resize_handle: Option<ResizeHandle>,
     resize_from: Option<fraqon_core::Rect<Logical>>,
+    /// 正在拖动整个选区框：按下点 + 按下时的原始框。选择工具点空白处开始。
+    frame_move: Option<(Point<Logical>, Rect<Logical>)>,
     annotator: Annotator,
     modifiers: ModifiersState,
     /// 是否正在拖一条标注（鼠标按下且没松）。
@@ -610,6 +612,7 @@ impl App {
             selection_logical: None,
             resize_handle: None,
             resize_from: None,
+            frame_move: None,
             annotator: Annotator::new(),
             modifiers: ModifiersState::empty(),
             drawing: false,
@@ -1021,6 +1024,7 @@ impl App {
         self.selection_logical = None;
         self.resize_handle = None;
         self.resize_from = None;
+        self.frame_move = None;
         self.drawing = false;
         self.scene.cursor = global_cursor_points()
             .map(|(cx, cy)| {
@@ -1368,8 +1372,9 @@ impl App {
         self.scene.snap = None;
         self.scene.magnifier = None;
         self.snap_rect = None;
-        self.annotator
-            .set_tool(tool_for(self.settings.default_tool));
+        // 先进入“选择”态：框内空白处可以直接拖动整框，点到已有标注
+        // 则是移动标注。要画东西再点工具条上的对应工具。
+        self.annotator.set_tool(Tool::Select);
         // 带样式的工具一进标注态就把二级菜单摆出来，省得再点一次当前工具。
         self.style_open = matches!(
             self.annotator.tool(),
@@ -1621,6 +1626,18 @@ impl App {
         }
         self.finish_typing();
         let local = Point::new(p.x - sel.left(), p.y - sel.top());
+        // 选择工具：先让标注器认领已有标注；空白处则拖动整框。
+        if self.annotator.tool() == Tool::Select {
+            if self.annotator.select_press(local) {
+                self.drawing = true;
+            } else {
+                self.drawing = false;
+                self.frame_move = Some((p, sel));
+            }
+            self.sync_annotate_view();
+            self.redraw();
+            return;
+        }
         // 文字只铺到选区右边，超出自动折行。
         self.annotator
             .set_text_limit((sel.size.width - local.x - 6.0).max(14.0));
@@ -3757,6 +3774,20 @@ impl ApplicationHandler<AppEvent> for App {
                         return;
                     }
                     self.update_cursor(position);
+                    if let Some((start, base)) = self.frame_move {
+                        let vw = (self.size.width as f64 / self.scale).max(1.0);
+                        let vh = (self.size.height as f64 / self.scale).max(1.0);
+                        let x = (base.origin.x + p.x - start.x)
+                            .clamp(0.0, (vw - base.size.width).max(0.0));
+                        let y = (base.origin.y + p.y - start.y)
+                            .clamp(0.0, (vh - base.size.height).max(0.0));
+                        let rect = Rect::new(x, y, base.size.width, base.size.height);
+                        self.selection_logical = Some(rect);
+                        self.scene.selection = self.to_skia(rect);
+                        self.sync_annotate_view();
+                        self.redraw();
+                        return;
+                    }
                     if self.drawing
                         && let Some(sel) = self.selection_logical
                     {
@@ -3829,6 +3860,16 @@ impl ApplicationHandler<AppEvent> for App {
                 ElementState::Released => {
                     if self.editing() {
                         self.style_drag = None;
+                        if self.frame_move.take().is_some() {
+                            self.drawing = false;
+                            self.persist_region();
+                            self.update_cursor(PhysicalPosition::new(
+                                f64::from(self.scene.cursor.0),
+                                f64::from(self.scene.cursor.1),
+                            ));
+                            self.redraw();
+                            return;
+                        }
                         if self.resize_handle.take().is_some() {
                             self.resize_from = None;
                             self.update_cursor(PhysicalPosition::new(
@@ -6709,14 +6750,6 @@ fn tool_button_for_key(keys: &str, ch: &str) -> Option<fraqon_overlay::ToolbarBu
     }
     let index = keys.chars().position(|c| c == first)?;
     order.get(index).copied()
-}
-
-fn tool_for(tool: DefaultTool) -> Tool {
-    match tool {
-        DefaultTool::Rect => Tool::Rect,
-        DefaultTool::Arrow => Tool::Arrow,
-        DefaultTool::Text => Tool::Text,
-    }
 }
 
 /// 系统当前是否深色。用 AppKit 的 effectiveAppearance，而不是某个窗口的
