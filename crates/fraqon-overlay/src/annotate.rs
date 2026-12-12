@@ -32,6 +32,17 @@ pub enum ToolbarButton {
     Cancel,
 }
 
+/// 绘图工具的数字键顺序：1 矩形、2 椭圆、3 文字、4 箭头、5 画笔、6 荧光笔、7 马赛克。
+pub const TOOL_ORDER: [ToolbarButton; 7] = [
+    ToolbarButton::Rect,
+    ToolbarButton::Ellipse,
+    ToolbarButton::Text,
+    ToolbarButton::Arrow,
+    ToolbarButton::Pen,
+    ToolbarButton::Highlight,
+    ToolbarButton::Mosaic,
+];
+
 impl ToolbarButton {
     /// 这个按钮代表哪个工具；动作类按钮返回 `None`。
     pub fn tool(self) -> Option<Tool> {
@@ -85,9 +96,9 @@ impl ToolbarButton {
         match self {
             ToolbarButton::Select => Some("V".to_owned()),
             ToolbarButton::Rect => digit(0),
-            ToolbarButton::Arrow => digit(1),
+            ToolbarButton::Ellipse => digit(1),
             ToolbarButton::Text => digit(2),
-            ToolbarButton::Ellipse => digit(3),
+            ToolbarButton::Arrow => digit(3),
             ToolbarButton::Pen => digit(4),
             ToolbarButton::Highlight => digit(5),
             ToolbarButton::Mosaic => digit(6),
@@ -105,9 +116,9 @@ impl ToolbarButton {
     pub fn key_index(self) -> Option<usize> {
         match self {
             ToolbarButton::Rect => Some(0),
-            ToolbarButton::Arrow => Some(1),
+            ToolbarButton::Ellipse => Some(1),
             ToolbarButton::Text => Some(2),
-            ToolbarButton::Ellipse => Some(3),
+            ToolbarButton::Arrow => Some(3),
             ToolbarButton::Pen => Some(4),
             ToolbarButton::Highlight => Some(5),
             ToolbarButton::Mosaic => Some(6),
@@ -349,9 +360,9 @@ fn buttons() -> [ToolbarButton; 15] {
     [
         ToolbarButton::Select,
         ToolbarButton::Rect,
-        ToolbarButton::Arrow,
-        ToolbarButton::Text,
         ToolbarButton::Ellipse,
+        ToolbarButton::Text,
+        ToolbarButton::Arrow,
         ToolbarButton::Pen,
         ToolbarButton::Highlight,
         ToolbarButton::Mosaic,
@@ -1899,9 +1910,9 @@ mod tests {
     fn every_tool_button_names_its_real_shortcut() {
         let pairs = [
             (ToolbarButton::Rect, "1"),
-            (ToolbarButton::Ellipse, "4"),
-            (ToolbarButton::Arrow, "2"),
+            (ToolbarButton::Ellipse, "2"),
             (ToolbarButton::Text, "3"),
+            (ToolbarButton::Arrow, "4"),
             (ToolbarButton::Pen, "5"),
             (ToolbarButton::Highlight, "6"),
             (ToolbarButton::Mosaic, "7"),

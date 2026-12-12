@@ -6734,15 +6734,7 @@ fn physical_char(key: &winit::keyboard::PhysicalKey) -> Option<char> {
 /// 数字键 → 工具栏按钮。键位表来自偏好，改键后这里自动跟着变。
 fn tool_button_for_key(keys: &str, ch: &str) -> Option<fraqon_overlay::ToolbarButton> {
     use fraqon_overlay::ToolbarButton as B;
-    let order = [
-        B::Rect,
-        B::Arrow,
-        B::Text,
-        B::Ellipse,
-        B::Pen,
-        B::Highlight,
-        B::Mosaic,
-    ];
+    let order = fraqon_overlay::TOOL_ORDER;
     let mut chars = ch.chars();
     let first = chars.next()?;
     if chars.next().is_some() {
@@ -7160,6 +7152,15 @@ fn is_image_path(path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn digit_two_selects_ellipse() {
+        use fraqon_overlay::ToolbarButton as B;
+        assert_eq!(super::tool_button_for_key("1234567", "2"), Some(B::Ellipse));
+        assert_eq!(super::tool_button_for_key("1234567", "1"), Some(B::Rect));
+        assert_eq!(super::tool_button_for_key("1234567", "3"), Some(B::Text));
+        assert_eq!(super::tool_button_for_key("1234567", "4"), Some(B::Arrow));
+    }
+
     #[test]
     fn hotkey_recording_restores_physical_key() {
         use super::recorded_combo;

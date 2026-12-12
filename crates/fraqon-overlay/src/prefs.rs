@@ -830,9 +830,9 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
 /// 标注页的快捷键表：前七个是可改键的绘图工具，后面是写死组合键的动作。
 pub const KEY_ROWS: [ToolbarButton; 12] = [
     ToolbarButton::Rect,
-    ToolbarButton::Arrow,
-    ToolbarButton::Text,
     ToolbarButton::Ellipse,
+    ToolbarButton::Text,
+    ToolbarButton::Arrow,
     ToolbarButton::Pen,
     ToolbarButton::Highlight,
     ToolbarButton::Mosaic,
