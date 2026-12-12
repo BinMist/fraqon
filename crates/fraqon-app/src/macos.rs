@@ -35,7 +35,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowLevel};
+use winit::window::{CursorIcon, Window, WindowLevel};
 
 /// 托盘菜单动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,8 +438,9 @@ struct App {
     presenter: Option<Presenter>,
     renderer: Option<OverlayRenderer>,
     scene: OverlayScene,
-    /// 截图覆盖层会隐藏系统光标，改由画布自绘；退出时恢复。
-    cursor_hidden: bool,
+    /// 最近一次设给窗口的系统光标，只在类型变化时才重新设，避免每次
+    /// 鼠标移动都触碰 Cocoa 光标状态。
+    last_cursor: Option<CursorKind>,
     selection: SelectionMachine,
     size: PhysicalSize<u32>,
     scale: f64,
@@ -572,7 +573,7 @@ impl App {
             window: None,
             presenter: None,
             renderer: None,
-            cursor_hidden: false,
+            last_cursor: None,
             menu: None,
             scene: OverlayScene {
                 marks: Vec::new(),
@@ -1003,7 +1004,7 @@ impl App {
                 .expect("create overlay window"),
         );
         // 系统光标在整段截图会话里保持隐藏，只由画布绘制当前状态的光标。
-        // 覆盖层现在会被激活成 key window，`window.set_cursor` 会重新显示
+        // 光标只由系统绘制；这里不要再画布自绘，否则会看到两个鼠标。
         // 系统光标，和画布光标叠成两个——这里以及后续交互都不要再调用它。
         cover_screen(&window, size, scale, origin);
         // 记下此刻的前台 App：覆盖层会暂时借用前台，收尾时把焦点还回去。
@@ -1116,10 +1117,7 @@ impl App {
 
     /// 挂掉窗口，回到待机。
     fn end_capture(&mut self) {
-        if self.cursor_hidden {
-            objc2_app_kit::NSCursor::unhide();
-            self.cursor_hidden = false;
-        }
+        self.last_cursor = None;
         if let Some(window) = self.window.as_ref() {
             window.set_visible(false);
         }
@@ -1249,13 +1247,6 @@ impl App {
                 // 遮罩建出来时一直没上屏，这里把冻结画面画进图层后再显示，
                 // 避免露出窗口自带的黑底，也避免透明窗口在抓帧期间穿透鼠标。
                 self.paint();
-                // 覆盖层马上要上屏并成为 key window；这时系统光标再藏，
-                // 否则它会和画布光标同时显示成两个鼠标。抓帧前不藏，
-                // 避免等待冻结帧的几百毫秒里用户看不到光标。
-                if !self.cursor_hidden {
-                    objc2_app_kit::NSCursor::hide();
-                    self.cursor_hidden = true;
-                }
                 if let Some(window) = self.window.as_ref() {
                     // 显示和激活必须同时完成：只显示不激活，前台仍是下面那个
                     // App，鼠标移过去会继续触发它的 hover / 光标效果。窗口
@@ -1264,6 +1255,9 @@ impl App {
                     window.set_visible(true);
                     activate_app();
                     focus_overlay(window);
+                    // 激活可能让系统光标回到默认箭头，这里把准星重新设回来。
+                    window.set_cursor(CursorIcon::Crosshair);
+                    self.last_cursor = Some(CursorKind::Crosshair);
                     tracing::info!("窗口上屏并激活 visible={:?}", window.is_visible());
                 }
                 if self.settings.sound {
@@ -1387,6 +1381,10 @@ impl App {
                 | fraqon_core::annotate::Tool::Highlight
         );
         self.style_drag = None;
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor(CursorIcon::Default);
+            self.last_cursor = Some(CursorKind::Arrow);
+        }
         self.sync_annotate_view();
         tracing::info!(
             "选区确认 {:.0}×{:.0}，进入标注态",
@@ -1472,6 +1470,22 @@ impl App {
             }
         };
         self.scene.cursor_kind = kind;
+        if self.last_cursor == Some(kind) {
+            return;
+        }
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor(match kind {
+                CursorKind::Arrow => CursorIcon::Default,
+                CursorKind::Crosshair => CursorIcon::Crosshair,
+                CursorKind::Grab => CursorIcon::Grab,
+                CursorKind::Pointer => CursorIcon::Pointer,
+                CursorKind::ResizeEw => CursorIcon::EwResize,
+                CursorKind::ResizeNs => CursorIcon::NsResize,
+                CursorKind::ResizeNwse => CursorIcon::NwseResize,
+                CursorKind::ResizeNesw => CursorIcon::NeswResize,
+            });
+        }
+        self.last_cursor = Some(kind);
     }
 
     /// 按下控制点：开始调整选区，不再落笔。
@@ -3783,7 +3797,13 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.redraw();
             }
-            WindowEvent::CursorLeft { .. } => {}
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(window) = self.window.as_ref() {
+                    window.set_cursor(CursorIcon::Default);
+                }
+                self.last_cursor = Some(CursorKind::Arrow);
+                self.scene.cursor_kind = CursorKind::Arrow;
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,

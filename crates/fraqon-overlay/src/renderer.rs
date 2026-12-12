@@ -17,7 +17,7 @@ use crate::annotate::{
 use fraqon_core::magnifier::Magnifier;
 use skia_safe::{
     AlphaType, Canvas, ClipOp, ColorType, Data, FilterMode, Image, ImageInfo, Paint, PaintStyle,
-    PathBuilder, Rect, SamplingOptions,
+    Rect, SamplingOptions,
 };
 
 /// 抓到的屏幕帧，作为覆盖层底图。渲染器负责把它包成 Skia 图像并缓存，
@@ -223,7 +223,6 @@ impl OverlayRenderer {
                 view,
                 scene.hover,
             );
-            draw_cursor(canvas, scene);
             return;
         }
 
@@ -253,182 +252,6 @@ impl OverlayRenderer {
         if scene.show_toolbar {
             draw_toolbar_placeholder(canvas, w, scene);
         }
-        draw_cursor(canvas, scene);
-    }
-}
-
-/// 画覆盖层自己的光标。尺寸按物理像素缩放，热点精确落在鼠标坐标上。
-fn draw_cursor(canvas: &Canvas, scene: &OverlayScene) {
-    let (x, y) = scene.cursor;
-    let s = scene.scale.max(1.0);
-    match scene.cursor_kind {
-        CursorKind::Arrow => draw_arrow_cursor(canvas, x, y, s),
-        CursorKind::Crosshair => draw_crosshair_cursor(canvas, x, y, s),
-        CursorKind::Grab => draw_hand_cursor(canvas, x, y, s, false),
-        CursorKind::Pointer => draw_hand_cursor(canvas, x, y, s, true),
-        CursorKind::ResizeEw => draw_resize_cursor(canvas, x, y, s, (1.0, 0.0)),
-        CursorKind::ResizeNs => draw_resize_cursor(canvas, x, y, s, (0.0, 1.0)),
-        CursorKind::ResizeNwse => draw_resize_cursor(canvas, x, y, s, (0.7071, 0.7071)),
-        CursorKind::ResizeNesw => draw_resize_cursor(canvas, x, y, s, (0.7071, -0.7071)),
-    }
-}
-
-fn cursor_paints() -> (Paint, Paint) {
-    let mut ink = Paint::default();
-    ink.set_anti_alias(true);
-    ink.set_style(PaintStyle::Fill);
-    ink.set_color(skia_color(Color::rgb(17, 17, 17)));
-    let mut halo = Paint::default();
-    halo.set_anti_alias(true);
-    halo.set_style(PaintStyle::Stroke);
-    halo.set_color(skia_color(Color::rgb(255, 255, 255)));
-    (ink, halo)
-}
-
-fn draw_arrow_cursor(canvas: &Canvas, x: f32, y: f32, s: f32) {
-    let pts = [
-        (0.0, 0.0),
-        (0.0, 17.5),
-        (4.6, 13.2),
-        (7.2, 19.2),
-        (9.9, 18.0),
-        (7.3, 12.1),
-        (12.6, 11.6),
-    ];
-    let mut builder = PathBuilder::new();
-    for (i, (px, py)) in pts.iter().enumerate() {
-        let at = (x + px * s, y + py * s);
-        if i == 0 {
-            builder.move_to(at);
-        } else {
-            builder.line_to(at);
-        }
-    }
-    builder.close();
-    let path = builder.detach();
-    let (ink, mut halo) = cursor_paints();
-    halo.set_stroke_width(2.6 * s);
-    canvas.draw_path(&path, &halo);
-    canvas.draw_path(&path, &ink);
-}
-
-fn draw_crosshair_cursor(canvas: &Canvas, x: f32, y: f32, s: f32) {
-    let gap = 4.0 * s;
-    let arm = 13.0 * s;
-    let mut builder = PathBuilder::new();
-    for (x1, y1, x2, y2) in [
-        (-arm, 0.0, -gap, 0.0),
-        (gap, 0.0, arm, 0.0),
-        (0.0, -arm, 0.0, -gap),
-        (0.0, gap, 0.0, arm),
-    ] {
-        builder.move_to((x + x1, y + y1));
-        builder.line_to((x + x2, y + y2));
-    }
-    let path = builder.detach();
-    let (mut ink, mut halo) = cursor_paints();
-    halo.set_stroke_width(2.2 * s);
-    canvas.draw_path(&path, &halo);
-    ink.set_style(PaintStyle::Stroke);
-    ink.set_stroke_width(1.0 * s);
-    canvas.draw_path(&path, &ink);
-}
-
-/// 手形：`pointing=true` 是工具栏上的点击手，否则是选区里的拖拽手。
-fn draw_hand_cursor(canvas: &Canvas, x: f32, y: f32, s: f32, pointing: bool) {
-    let pts: &[(f32, f32)] = if pointing {
-        &[
-            (6.4, 0.0),
-            (8.6, 0.0),
-            (8.9, 8.0),
-            (11.6, 8.4),
-            (14.4, 11.2),
-            (15.0, 15.2),
-            (13.4, 18.0),
-            (5.2, 18.0),
-            (3.6, 15.0),
-            (3.8, 10.2),
-            (6.4, 8.4),
-        ]
-    } else {
-        &[
-            (2.2, 8.4),
-            (2.0, 12.6),
-            (4.8, 17.0),
-            (12.8, 17.0),
-            (14.8, 13.0),
-            (14.8, 7.0),
-            (13.4, 7.0),
-            (13.4, 4.0),
-            (11.9, 4.0),
-            (11.9, 7.0),
-            (10.4, 7.0),
-            (10.4, 2.8),
-            (8.9, 2.8),
-            (8.9, 7.0),
-            (7.4, 7.0),
-            (7.4, 3.2),
-            (5.9, 3.2),
-            (5.9, 7.0),
-            (4.4, 7.0),
-            (4.4, 4.6),
-            (2.9, 4.6),
-            (2.9, 8.4),
-        ]
-    };
-    let mut builder = PathBuilder::new();
-    for (i, (px, py)) in pts.iter().enumerate() {
-        let at = (x + px * s, y + py * s);
-        if i == 0 {
-            builder.move_to(at);
-        } else {
-            builder.line_to(at);
-        }
-    }
-    builder.close();
-    let path = builder.detach();
-    let (ink, mut halo) = cursor_paints();
-    halo.set_stroke_width(2.4 * s);
-    canvas.draw_path(&path, &halo);
-    canvas.draw_path(&path, &ink);
-}
-
-fn draw_resize_cursor(canvas: &Canvas, x: f32, y: f32, s: f32, dir: (f32, f32)) {
-    let len = 12.0 * s;
-    let tip_a = (x + dir.0 * len, y + dir.1 * len);
-    let tip_b = (x - dir.0 * len, y - dir.1 * len);
-    let mut shaft = PathBuilder::new();
-    shaft.move_to(tip_b);
-    shaft.line_to(tip_a);
-    let path = shaft.detach();
-    let (mut ink, mut halo) = cursor_paints();
-    halo.set_stroke_width(3.2 * s);
-    canvas.draw_path(&path, &halo);
-    ink.set_style(PaintStyle::Stroke);
-    ink.set_stroke_width(1.2 * s);
-    canvas.draw_path(&path, &ink);
-
-    let mut fill = ink.clone();
-    fill.set_style(PaintStyle::Fill);
-    for (tip, d) in [(tip_a, (-dir.0, -dir.1)), (tip_b, dir)] {
-        let base = (tip.0 + d.0 * 5.2 * s, tip.1 + d.1 * 5.2 * s);
-        let perp = (-d.1, d.0);
-        let mut head = PathBuilder::new();
-        head.move_to(tip);
-        head.line_to((
-            base.0 + perp.0 * 4.0 * s,
-            base.1 + perp.1 * 4.0 * s,
-        ));
-        head.line_to((
-            base.0 - perp.0 * 4.0 * s,
-            base.1 - perp.1 * 4.0 * s,
-        ));
-        head.close();
-        let path = head.detach();
-        let mut h = halo.clone();
-        h.set_stroke_width(2.4 * s);
-        canvas.draw_path(&path, &h);
-        canvas.draw_path(&path, &fill);
     }
 }
 
