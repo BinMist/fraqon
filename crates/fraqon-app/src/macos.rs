@@ -1042,18 +1042,18 @@ impl App {
         self.interactive_logged = false;
         self.window = Some(window);
 
-        // 先把空遮罩铺上屏，别等抓帧：抓帧要 100–250 ms，等它回来再上屏
-        // 用户看到的是「屏幕卡一下、然后整屏闪一下变暗」。现在按下就变暗，
-        // 帧到了只是把背景从透明换成冻结画面，亮度不再跳。
+        // 先画进图层，但不要在上屏之前把窗口显示出来。
         //
-        // 这里只 order front，不 activate、不抢 key：否则前台 App 会在抓帧前
-        // 就收到 resign active，弹出菜单 / 气泡这类“点空白就关”的窗口会先消失，
-        // 冻结帧里根本拍不到它。等帧回来再激活并成为 key window。
+        // 抓帧要 100–250 ms。这段时间里窗口还是透明的，鼠标事件会穿透到下面
+        // 的 App，用户能看到别人的 hover / 光标效果在动——这正是「唤出截图后
+        // 鼠标移入其他软件还能操作它」的来源。等帧回来、冻结画面铺满后再
+        // 一次上屏并激活，透明穿透的窗口期就是零。
+        //
+        // 也不能为了这段空窗期先去 activate：前台 App 会在抓帧前收到 resign
+        // active，弹出菜单 / 气泡这类“点空白就关”的窗口会先消失，冻结帧里
+        // 根本拍不到它。
         if self.mode != CaptureMode::Full {
             self.paint();
-            if let Some(window) = self.window.as_ref() {
-                window.set_visible(true);
-            }
         }
         // 覆盖层刚建出来，本进程窗口列表变了：清掉缓存，让这次抓帧
         // 只排覆盖层、保留设置窗等要入镜的窗口。
@@ -1250,17 +1250,18 @@ impl App {
                     self.commit(rect);
                     return;
                 }
-                // 遮罩已经在建窗时铺好了，这里只把背景换成刚抓到的冻结画面。
-                // （万一窗口还没上屏——比如帧比建窗还快——才补一次 order front，
-                // 同样先把画面画进图层再显示，免得露出窗口自带的黑底。）
+                // 遮罩建出来时一直没上屏，这里把冻结画面画进图层后再显示，
+                // 避免露出窗口自带的黑底，也避免透明窗口在抓帧期间穿透鼠标。
                 self.paint();
-                if let Some(window) = self.window.as_ref()
-                    && !window.is_visible().unwrap_or(false)
-                {
-                    activate_app();
+                if let Some(window) = self.window.as_ref() {
+                    // 显示和激活必须同时完成：只显示不激活，前台仍是下面那个
+                    // App，鼠标移过去会继续触发它的 hover / 光标效果。窗口
+                    // 不透明与否不影响 AppKit 的 NSTrackingArea，别指望
+                    // setOpaque 能拦住底层的跟踪。
                     window.set_visible(true);
+                    activate_app();
                     focus_overlay(window);
-                    tracing::info!("窗口上屏 visible={:?}", window.is_visible());
+                    tracing::info!("窗口上屏并激活 visible={:?}", window.is_visible());
                 }
                 if self.settings.sound {
                     crate::output::play_capture_sound();
@@ -6803,8 +6804,9 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64, origin: (f
         let Some(ns_window) = view.window() else {
             return;
         };
-        // 遮罩是先于抓帧上屏的，这时候图层里只有半透明黑——窗口要是不透明，
-        // 透明部分会露出窗口自己的底色（一片死灰），盖住整个桌面。
+        // 覆盖层只在冻结帧铺满后才上屏，但窗口本身仍保持 transparent：
+        // 标注态要露出底图，贴图/工具栏周围也可能有圆角透明区域，窗口若不透明
+        // 会把这些地方填成死灰。鼠标命中和 hover 由激活状态决定，不靠 opaque。
         ns_window.setOpaque(false);
         ns_window.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
         // 遮罩要贴到屏幕物理边缘；系统投影会在窗口四周留 1px 透明边，
