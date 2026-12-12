@@ -1338,6 +1338,10 @@ pub fn draw_annotations(
 
 /// 选中标注的控制点：只画四角小圆点，不画外框。
 fn draw_selection(canvas: &Canvas, shape: &Shape, theme: Theme) {
+    // 步骤点靠标题输入和直接拖动操作，不需要八个缩放点；画出来反而挡住标题。
+    if matches!(shape, Shape::Step { .. }) {
+        return;
+    }
     let bounds = fraqon_core::annotate::shape_bounds(shape);
     let rect = Rect::from_xywh(
         bounds.left() as f32 - 3.0,
@@ -1490,6 +1494,8 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                     cx,
                     cy - radius - 8.0,
                     *color,
+                    theme,
+                    false,
                 );
             }
         }
@@ -1742,7 +1748,8 @@ fn draw_text(
     );
 }
 
-/// 步骤标题：居中、压在圆点上方，深色描边保证在深浅背景上都读得清。
+/// 步骤标题：居中、压在圆点上方。
+/// `editing` 为真时画一个输入框：空标题显示占位提示，末尾带光标，用户一眼就知道能打字。
 fn draw_step_caption(
     canvas: &Canvas,
     text: &str,
@@ -1750,24 +1757,85 @@ fn draw_step_caption(
     center_x: f32,
     bottom_y: f32,
     color: fraqon_core::annotate::Rgba,
+    theme: Theme,
+    editing: bool,
 ) {
     let font = ui_font(size, true);
     let line_height = size * 1.35;
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut halo = Paint::default();
-    halo.set_anti_alias(true);
-    halo.set_color(skia_color(rgba([0, 0, 0, 170])));
+    let placeholder = "输入说明，回车完成";
+    let shown = if editing && text.is_empty() {
+        placeholder
+    } else {
+        text
+    };
+    let lines: Vec<&str> = shown.split('\n').collect();
+    let text_width = lines
+        .iter()
+        .map(|line| font.measure_str(line, None).0)
+        .fold(0.0, f32::max);
+    let block_height = line_height * lines.len() as f32;
+
+    if editing {
+        let pad_x = 7.0;
+        let pad_y = 5.0;
+        let box_width = text_width.max(96.0) + pad_x * 2.0;
+        let box_rect = Rect::from_xywh(
+            center_x - box_width / 2.0,
+            bottom_y - block_height - pad_y,
+            box_width,
+            block_height + pad_y * 2.0,
+        );
+        let mut bg = Paint::default();
+        bg.set_anti_alias(true);
+        bg.set_color(skia_color(theme.surface_raised.with_alpha(235)));
+        canvas.draw_round_rect(box_rect, 6.0, 6.0, &bg);
+        let mut edge = Paint::default();
+        edge.set_anti_alias(true);
+        edge.set_style(PaintStyle::Stroke);
+        edge.set_stroke_width(1.0);
+        edge.set_color(skia_color(rgba(color).with_alpha(150)));
+        canvas.draw_round_rect(box_rect, 6.0, 6.0, &edge);
+    }
+
+    let text_color = if editing && text.is_empty() {
+        theme.text_secondary
+    } else {
+        rgba(color)
+    };
     let mut fill = Paint::default();
     fill.set_anti_alias(true);
-    fill.set_color(skia_color(rgba(color)));
+    fill.set_color(skia_color(text_color));
+    let mut halo = Paint::default();
+    halo.set_anti_alias(true);
+    halo.set_color(skia_color(rgba([0, 0, 0, 90])));
     for (i, line) in lines.iter().enumerate() {
         let (w, _) = font.measure_str(line, None);
-        let x = center_x - w / 2.0;
+        let x = center_x - text_width / 2.0 + (text_width - w) / 2.0;
         let y = bottom_y - (lines.len() - 1 - i) as f32 * line_height;
-        for (dx, dy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
-            canvas.draw_str(line, (x + dx, y + dy), &font, &halo);
+        if !editing {
+            for (dx, dy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                canvas.draw_str(line, (x + dx, y + dy), &font, &halo);
+            }
         }
         canvas.draw_str(line, (x, y), &font, &fill);
+    }
+
+    if editing {
+        let (last_width, _) = font.measure_str(lines.last().copied().unwrap_or(""), None);
+        let caret_x = if text.is_empty() {
+            center_x - text_width / 2.0 - 1.0
+        } else {
+            center_x - text_width / 2.0 + (text_width - last_width) / 2.0 + last_width + 1.0
+        };
+        let mut caret = Paint::default();
+        caret.set_anti_alias(true);
+        caret.set_color(skia_color(rgba(color)));
+        let baseline = bottom_y - (lines.len() - 1) as f32 * line_height;
+        canvas.draw_line(
+            (caret_x, baseline - size * 0.8),
+            (caret_x, baseline + 2.0),
+            &caret,
+        );
     }
 }
 
@@ -1791,6 +1859,8 @@ fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
             draft.origin.x as f32,
             draft.origin.y as f32,
             draft.color,
+            _theme,
+            true,
         );
         return;
     }

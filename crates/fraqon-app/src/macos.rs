@@ -1880,7 +1880,11 @@ impl App {
     }
 
     fn finish_typing(&mut self) {
-        if self.annotator.finish_text() {
+        // 空标题提交不会产生历史记录，但输入态同样结束了；IME 必须一起关，
+        // 否则下一次点步骤时会带着上一次的输入法焦点。
+        let was_typing = self.annotator.is_typing();
+        self.annotator.finish_text();
+        if was_typing {
             self.set_ime(false, Point::new(0.0, 0.0));
         }
     }
