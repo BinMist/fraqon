@@ -149,6 +149,20 @@ pub(crate) enum ShelfCard {
     Add,
 }
 
+/// 两张卡是不是同一张：用于找出「被新内容挤掉」的那张旧卡。
+fn same_shelf_card(a: &ShelfCard, b: &ShelfCard) -> bool {
+    match (a, b) {
+        (
+            ShelfCard::Photo { bytes: ab, .. },
+            ShelfCard::Photo { bytes: bb, .. },
+        ) => ab == bb,
+        (ShelfCard::Note { index: ai, .. }, ShelfCard::Note { index: bi, .. }) => ai == bi,
+        (ShelfCard::Manual { id: ai, .. }, ShelfCard::Manual { id: bi, .. }) => ai == bi,
+        (ShelfCard::Add, ShelfCard::Add) => true,
+        _ => false,
+    }
+}
+
 pub(crate) struct Panel {
     pub(crate) window: Arc<Window>,
     presenter: Presenter,
@@ -190,6 +204,8 @@ pub(crate) struct Panel {
     note_editing: Option<u64>,
     /// 绳上第一张被挤掉的那次下落动画的起点。
     shelf_drop: Option<std::time::Instant>,
+    /// `shelf_drop` 对应的卡片下标：新内容挤进来时，尾巴那张往下掉。
+    shelf_drop_index: usize,
     /// 网面当前页，10 张一页。
     shelf_page: usize,
     /// 正在拖动网面时，按下位置的窗内 y。
@@ -683,6 +699,7 @@ impl Panel {
             confirm_title: None,
             note_editing: None,
             shelf_drop: None,
+            shelf_drop_index: 0,
             shelf_page: 0,
             shelf_drag: None,
             shelf_drag_dy: 0.0,
@@ -1032,7 +1049,8 @@ impl Panel {
                     .is_some_and(|at| at.elapsed().as_secs_f32() >= 0.9)
                 {
                     // 掉完了就把它从绳上摘掉。
-                    self.remove_shelf(0);
+                    let index = self.shelf_drop_index;
+                    self.remove_shelf(index);
                     self.shelf_drop = None;
                 }
                 let drop = self
@@ -1101,6 +1119,7 @@ impl Panel {
                     wind: Some(self.opened.elapsed().as_secs_f32()),
                     card: self.shelf_card,
                     drop,
+                    drop_index: self.shelf_drop_index,
                     page,
                     pages,
                     page_shift,
@@ -1437,9 +1456,29 @@ impl Panel {
         if !self.is_shelf() {
             return;
         }
+        // 绳子原本已经挂满：先找出新列表里不再有的那张旧卡，
+        // 让它在原来的槽位单独往下掉；其余新卡照常重排。
+        // 不能简单留下尾巴：便签和照片的排序不同，尾巴可能仍在新列表里，会短暂重影。
+        let falling = if self.shelf_cards.len() >= cards.len() && !cards.is_empty() {
+            let index = (0..self.shelf_cards.len())
+                .rev()
+                .find(|index| {
+                    let old = &self.shelf_cards[*index];
+                    !cards.iter().any(|new| same_shelf_card(old, new))
+                });
+            index.map(|index| (index, self.shelf_cards.remove(index)))
+        } else {
+            None
+        };
         // 网面用整页重排；新内容永远落在第一页，用户停在旧页时不强行跳回。
         self.shelf_cards = cards;
         self.shelf_drop = None;
+        if let Some((index, card)) = falling {
+            let index = index.min(self.shelf_cards.len());
+            self.shelf_cards.insert(index, card);
+            self.shelf_drop_index = index;
+            self.shelf_drop = Some(std::time::Instant::now());
+        }
         if self.shelf_page == 0 {
             self.shelf_capture = Some(std::time::Instant::now());
         }

@@ -49,8 +49,10 @@ pub struct Scene<'a> {
     pub hint: &'a str,
     /// 悬停时为 `Some(秒数)`：绳子按这个相位轻轻摆动，像有风。
     pub wind: Option<f32>,
-    /// 第一张被挤掉时的下落进度 0.0→1.0；`None` 表示正在稳定挂着的状态。
+    /// 被挤掉的那张的下落进度 0.0→1.0；`None` 表示正在稳定挂着的状态。
     pub drop: Option<f32>,
+    /// 正在下落的是第几张（新卡入绳时是尾巴那张）。
+    pub drop_index: usize,
     /// 卡片宽度（逻辑点），跟着偏好里的「小 / 中 / 大」走。
     pub card: f32,
     pub page: usize,
@@ -419,7 +421,7 @@ pub fn render(buffer: &mut [u8], width: usize, height: usize, scale: f32, scene:
         // 悬停只改投影和叉号，不动位置：照片永远沿着绳左右慢慢摇，不会上下跳。
         let (dx, dangle) = sway(card.index);
         // 被挤掉的第一张：绕夹子往下翻，边掉边淡出。
-        let drop = if card.index == 0 {
+        let drop = if card.index == scene.drop_index {
             scene.drop.map(|t| t.clamp(0.0, 1.0))
         } else {
             None

@@ -81,6 +81,7 @@ fn main() {
                     None
                 },
                 drop: None,
+                drop_index: 0,
                 page: 0,
                 pages: 1,
                 page_shift: 0.0,
@@ -111,6 +112,7 @@ fn main() {
         card: 150.0,
         wind: None,
         drop: None,
+        drop_index: 0,
         page: 0,
         pages: 1,
         page_shift: 0.0,
