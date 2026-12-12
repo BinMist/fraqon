@@ -204,8 +204,10 @@ pub(crate) struct Panel {
     note_editing: Option<u64>,
     /// 绳上第一张被挤掉的那次下落动画的起点。
     shelf_drop: Option<std::time::Instant>,
-    /// `shelf_drop` 对应的卡片下标：新内容挤进来时，尾巴那张往下掉。
+    /// `shelf_drop` 对应的卡片下标：被挤掉或被删除的那张往下掉。
     shelf_drop_index: usize,
+    /// 最后一张也掉完了，等主循环把空绳收起来。
+    shelf_close_after_drop: bool,
     /// 网面当前页，10 张一页。
     shelf_page: usize,
     /// 正在拖动网面时，按下位置的窗内 y。
@@ -700,6 +702,7 @@ impl Panel {
             note_editing: None,
             shelf_drop: None,
             shelf_drop_index: 0,
+            shelf_close_after_drop: false,
             shelf_page: 0,
             shelf_drag: None,
             shelf_drag_dy: 0.0,
@@ -1049,10 +1052,13 @@ impl Panel {
                     .shelf_drop
                     .is_some_and(|at| at.elapsed().as_secs_f32() >= 0.9)
                 {
-                    // 掉完了就把它从绳上摘掉。
+                    // 掉完了就把它从绳上摘掉；如果这是最后一张，等主循环收绳。
                     let index = self.shelf_drop_index;
                     self.remove_shelf(index);
                     self.shelf_drop = None;
+                    if self.shelf_empty() {
+                        self.shelf_close_after_drop = true;
+                    }
                 }
                 let drop = self
                     .shelf_drop
@@ -1120,7 +1126,8 @@ impl Panel {
                     wind: Some(self.opened.elapsed().as_secs_f32()),
                     card: self.shelf_card,
                     drop,
-                    drop_index: self.shelf_drop_index,
+                    // 场景只能看到当前页，全局下标要先换成本页下标。
+                    drop_index: self.shelf_drop_index.saturating_sub(start),
                     page,
                     pages,
                     page_shift,
@@ -1524,11 +1531,26 @@ impl Panel {
         self.window.request_redraw();
     }
 
+    /// 删除时先让这张卡绕夹子掉下去，0.9 秒后 `render` 再真正摘掉。
+    pub(crate) fn drop_shelf(&mut self, index: usize) {
+        if !self.is_shelf() || index >= self.shelf_cards.len() || self.shelf_drop.is_some() {
+            return;
+        }
+        self.shelf_drop_index = index;
+        self.shelf_drop = Some(std::time::Instant::now());
+        self.hover = None;
+        self.selected = None;
+        self.window.request_redraw();
+    }
+
     /// 主线程轮询喂进来的光标位置（屏幕逻辑点）。返回 `true` 表示光标已经
     /// 往下走出面板，该收起来了。
     pub(crate) fn shelf_pointer(&mut self, x: f32, y: f32) -> bool {
         if !self.is_shelf() {
             return false;
+        }
+        if self.shelf_close_after_drop {
+            return true;
         }
         // 传进来的是主屏坐标（y 从屏幕顶端往下），窗口从菜单栏下面开始，先换成窗内坐标。
         let y = y - top_inset() as f32;
