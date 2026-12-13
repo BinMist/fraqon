@@ -1248,6 +1248,15 @@ impl App {
                     self.commit(rect);
                     return;
                 }
+                // 覆盖层出现前光标可能一直没动，不会产生 CursorMoved；这里主动
+                // 按当前光标预取一次窗口，保证「唤醒后直接点窗口」也能选中。
+                if let Some((cx, cy)) = global_cursor_points() {
+                    let at = fraqon_core::geometry::Point::new(
+                        cx - self.display_origin.0,
+                        cy - self.display_origin.1,
+                    );
+                    self.refresh_pick(at);
+                }
                 // 遮罩建出来时一直没上屏，这里把冻结画面画进图层后再显示，
                 // 避免露出窗口自带的黑底，也避免透明窗口在抓帧期间穿透鼠标。
                 self.paint();
@@ -2079,7 +2088,8 @@ impl App {
 
     /// 点一下窗口：没选就加进来，已选就摘掉。
     fn toggle_multi(&mut self) {
-        let Some(rect) = self.snap_rect else {
+        let rect = self.snap_rect.or_else(|| self.window_under_cursor());
+        let Some(rect) = rect else {
             tracing::debug!("这里没有可选的窗口");
             return;
         };
@@ -3926,6 +3936,12 @@ impl ApplicationHandler<AppEvent> for App {
                         } else {
                             self.enter_edit(rect);
                         }
+                    } else if self.settings.snap_windows
+                        && let Some(rect) = self.window_under_cursor()
+                    {
+                        // 唤醒后没产生 CursorMoved 时 snap 可能还空着；点击再按
+                        // 光标位置补一次，别把「点窗口选中」退化成取消。
+                        self.enter_edit(rect);
                     } else {
                         // 单击不拖拽：当作取消，别留一个 0 尺寸选区挂着。
                         self.end_capture();
