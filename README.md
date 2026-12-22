@@ -8,7 +8,7 @@
 
 ## 开源与分发
 
-- 源码主仓：[github.com/binsail/fraqon](https://github.com/binsail/fraqon)（MIT）
+- 源码主仓：[github.com/BinMist/fraqon](https://github.com/BinMist/fraqon)（MIT）
 - 国内镜像：[gitee.com/binsail/fraqon](https://gitee.com/binsail/fraqon)
 - 欢迎提 Issue / PR；构建方式见下方「从源码构建」
 
@@ -57,7 +57,7 @@ cargo run --release -p fraqon-capture-mac --example legacy_cg_probe    # 抓帧�
 需要 macOS 14+（Apple Silicon）、Xcode Command Line Tools 与 Rust 1.90+（`rust-toolchain.toml` 里已钉好版本，装了 rustup 会自动切换）。
 
 ```bash
-git clone https://github.com/binsail/fraqon.git
+git clone https://github.com/BinMist/fraqon.git
 cd fraqon
 ./scripts/bundle.sh          # 编译二进制 + Swift 小工具，产出 dist/Fraqon.app
 open dist/Fraqon.app

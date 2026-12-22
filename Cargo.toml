@@ -20,7 +20,7 @@ version = "0.1.13"
 edition = "2024"
 license = "MIT"
 rust-version = "1.90"
-repository = "https://github.com/<your-account>/fraqon"
+repository = "https://github.com/BinMist/fraqon"
 
 [workspace.dependencies]
 fraqon-capture = { path = "crates/fraqon-capture" }
