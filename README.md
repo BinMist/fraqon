@@ -14,9 +14,10 @@
 
 ## 下载
 
-没有独立官网，安装包与更新清单都放在 Gitee：
+没有独立官网，安装包同时发在 GitHub Releases 与 Gitee Releases，两边的包字节一致（比对 `.sha256` 即可）。
 
-- 下载页：[gitee.com/binsail/fraqon/releases](https://gitee.com/binsail/fraqon/releases)
+- GitHub 下载页：[github.com/BinMist/fraqon/releases](https://github.com/BinMist/fraqon/releases)（海外推荐）
+- Gitee 下载页：[gitee.com/binsail/fraqon/releases](https://gitee.com/binsail/fraqon/releases)（国内推荐，自动更新的清单也挂在这里）
 - 新安装：`Fraqon-<版本>-arm64.dmg`，打开后把 Fraqon 拖进「应用程序」
 - 自动更新：`Fraqon-<版本>-arm64.zip`
 - 更新清单：[updates.json](https://gitee.com/binsail/fraqon/raw/main/updates.json)

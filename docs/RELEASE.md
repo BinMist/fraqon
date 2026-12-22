@@ -58,6 +58,25 @@ Fraqon 没有独立官网。下载页、更新清单和插件索引都挂在同�
 5. `FRAQON_VERIFY_REMOTE=1 ./scripts/check-gitee-release.sh`。
 6. 提交 `updates.json` 并推送。
 
+## GitHub 镜像发布
+
+同一份包同时发到 GitHub Releases，给海外用户和 `brew`/直链下载用。包必须与 Gitee 侧字节一致，所以**不要单独重新打包**，直接用 `dist/release/` 里的同一批文件：
+
+```bash
+gh release create v0.1.13 -R BinMist/fraqon \
+  --title "Fraqon 0.1.13" \
+  --notes-file docs/releases/0.1.13.md \
+  dist/release/Fraqon-0.1.13-arm64.dmg \
+  dist/release/Fraqon-0.1.13-arm64.zip \
+  dist/release/Fraqon-0.1.13-arm64.zip.sha256 \
+  dist/release/Fraqon-0.1.13-arm64.dmg.sha256
+```
+
+- GitHub 只做**安装包镜像**；自动更新清单 `updates.json` 仍只托管在 Gitee，应用内的更新检查也只读这一份，避免出现两个版本的「最新版」。
+- 直链格式：`https://github.com/BinMist/fraqon/releases/download/v<版本>/Fraqon-<版本>-arm64.dmg`。
+- 两边一致性用 sha256 自查：`curl -L <GitHub 直链> | shasum -a 256` 与 `dist/release/*.sha256` 比对。
+- `github.com` 在国内常被阻断，`git push` / 上传附件需要走代理（本机为 `127.0.0.1:7897`）。
+
 ## 用户安装说明
 
 1. 从发行版页下载 `Fraqon-<版本>-arm64.dmg` 并双击打开。
