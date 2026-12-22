@@ -2,8 +2,15 @@
 
 截图工具。纯 Rust 原生实现，不使用 WebView，全部界面自绘。
 
+一台 macOS 上的截图、标注、贴图、OCR、滚动长截图、录屏与剪贴板工具，全程 Rust + Skia 自绘界面，没有 Electron、没有 WebView。
 
 要求 macOS 14+、Apple Silicon。Apple Development 稳定签名（未公证），首次打开需在 Finder 里右键选择「打开」。
+
+## 开源与分发
+
+- 源码主仓：[github.com/binsail/fraqon](https://github.com/binsail/fraqon)（MIT）
+- 国内镜像：[gitee.com/binsail/fraqon](https://gitee.com/binsail/fraqon)
+- 欢迎提 Issue / PR；构建方式见下方「从源码构建」
 
 ## 下载
 
@@ -45,6 +52,25 @@ cargo run --release -p fraqon-capture-mac --example capture_probe      # 抓帧�
 cargo run --release -p fraqon-capture-mac --example legacy_cg_probe    # 抓帧对照（旧 CG 接口）
 ```
 
+## 从源码构建
+
+需要 macOS 14+（Apple Silicon）、Xcode Command Line Tools 与 Rust 1.90+（`rust-toolchain.toml` 里已钉好版本，装了 rustup 会自动切换）。
+
+```bash
+git clone https://github.com/binsail/fraqon.git
+cd fraqon
+./scripts/bundle.sh          # 编译二进制 + Swift 小工具，产出 dist/Fraqon.app
+open dist/Fraqon.app
+```
+
+首次构建会拉 Skia 预编译包（`skia-safe`），需要网络通 `release-assets.githubusercontent.com`；国内网络不通时请走代理。
+
+**所有构建和测试都要带 `--release`**：不带会走 Skia 源码编译，单次十几分钟，还容易在 SSL 上下文中失败。
+
+```bash
+cargo test --release --workspace
+```
+
 ## 结构
 
 | 目录 | 职责 |
@@ -69,4 +95,4 @@ cargo run --release -p fraqon-capture-mac --example legacy_cg_probe    # 抓帧�
 
 ## 许可
 
-MIT
+MIT，见 [LICENSE](LICENSE)。仓库里的 Swift 小工具（OCR、翻译、录音、截图、摄像头）同样按 MIT 分发，调用的是系统框架，不随包分发第三方二进制。
