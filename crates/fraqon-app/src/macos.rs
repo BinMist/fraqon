@@ -566,6 +566,19 @@ fn annotate_resize_cursor(corner: fraqon_core::annotate::ResizeCorner) -> Cursor
     }
 }
 
+/// 屏幕全局逻辑坐标 → 标注器坐标系里的缩放控制点。
+///
+/// 标注一律存在「选区内的相对坐标」里（落笔前要减选区原点），
+/// 光标探测也必须走同一套换算，否则永远算不到框线上、光标一直是抓手。
+fn annotate_corner_at(
+    annotator: &fraqon_core::annotate::Annotator,
+    selection: Rect<Logical>,
+    at: Point<Logical>,
+) -> Option<fraqon_core::annotate::ResizeCorner> {
+    let local = Point::new(at.x - selection.left(), at.y - selection.top());
+    annotator.resize_corner_at(local)
+}
+
 /// 一次进行中的录屏。helper 用哨兵文件停，`screencapture` 用 SIGINT 停。
 struct Recording {
     child: std::process::Child,
@@ -2174,19 +2187,18 @@ impl App {
             CursorKind::Grab
         } else {
             let p = self.to_logical(at);
-            if self.selection_logical.is_some_and(|sel| sel.contains(p)) {
-                if self.annotator.tool() == fraqon_core::annotate::Tool::Select {
-                    // 压在已选中标注的控制点或框线上时给缩放光标；
-                    // 只有框内空白处才是抓手（拖动整条标注）。
-                    match self.annotator.resize_corner_at(p) {
-                        Some(corner) => annotate_resize_cursor(corner),
-                        None => CursorKind::Grab,
+            match self.selection_logical.filter(|sel| sel.contains(p)) {
+                Some(sel) => {
+                    if self.annotator.tool() == fraqon_core::annotate::Tool::Select {
+                        match annotate_corner_at(&self.annotator, sel, p) {
+                            Some(corner) => annotate_resize_cursor(corner),
+                            None => CursorKind::Grab,
+                        }
+                    } else {
+                        CursorKind::Crosshair
                     }
-                } else {
-                    CursorKind::Crosshair
                 }
-            } else {
-                CursorKind::Arrow
+                None => CursorKind::Arrow,
             }
         };
         self.scene.cursor_kind = kind;
@@ -10368,6 +10380,45 @@ mod tests {
             style_open,
         });
         scene
+    }
+
+    #[test]
+    fn cursor_probe_reads_annotations_in_selection_space() {
+        use fraqon_core::annotate::{Annotator, ResizeCorner, Tool};
+        use fraqon_core::geometry::{Point, Rect};
+
+        // 标注器内部一律用「选区局部坐标」：这里画一条 (100,100)-(300,220) 的框。
+        let mut annotator = Annotator::new();
+        annotator.press(Point::new(100.0, 100.0));
+        annotator.drag(Point::new(300.0, 220.0));
+        assert!(annotator.release());
+        annotator.set_tool(Tool::Select);
+
+        // 选区在屏幕上从 (600,450) 开始，尺寸比框大一圈。
+        let selection = Rect::new(600.0, 450.0, 500.0, 400.0);
+
+        // 全局坐标压在框线上：必须换算出缩放方向，而不是抓手。
+        assert_eq!(
+            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 302.0, 450.0 + 160.0)),
+            Some(ResizeCorner::Right)
+        );
+        assert_eq!(
+            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 200.0, 450.0 + 222.0)),
+            Some(ResizeCorner::Bottom)
+        );
+        assert_eq!(
+            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 301.0, 450.0 + 221.0)),
+            Some(ResizeCorner::BottomRight)
+        );
+        // 框内空白、以及离框很远的地方仍然是抓手 / 无缩放。
+        assert_eq!(
+            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 200.0, 450.0 + 150.0)),
+            None
+        );
+        assert_eq!(
+            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 20.0, 450.0 + 20.0)),
+            None
+        );
     }
 
     #[test]

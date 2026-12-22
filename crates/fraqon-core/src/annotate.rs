@@ -495,16 +495,30 @@ impl Annotator {
         self.selected
     }
 
-    /// 光标压在已选中标注的哪个缩放控制点上。
+    /// 光标压在哪个标注的缩放控制点上。
     ///
-    /// 界面每次移动都问一次，据此把抓手换成对应方向的缩放光标；
-    /// 没选中、或选中的是步骤点（用滚轮改大小、也不画控制点）时返回 `None`。
+    /// 界面每次移动都问一次，据此把抓手换成对应方向的缩放光标。
+    /// 先看已选中的那条；没选中时退一步看光标下最上面的一条——
+    /// 用户悬停到任何一个框线上都该看到缩放箭头，而不是必须先点中它。
     pub fn resize_corner_at(&self, at: Point<Logical>) -> Option<ResizeCorner> {
-        let shape = self.shapes.get(self.selected?)?;
-        if matches!(shape, Shape::Step { .. }) {
-            return None;
+        if let Some(shape) = self.selected.and_then(|index| self.shapes.get(index)) {
+            if matches!(shape, Shape::Step { .. }) {
+                return None;
+            }
+            if let Some(corner) = resize_handle(shape, at) {
+                return Some(corner);
+            }
         }
-        resize_handle(shape, at)
+        self.frame_corner_at(at)
+    }
+
+    /// 光标下最上面那条标注的框线控制点。步骤点用滚轮改大小、也不画控制点，跳过。
+    fn frame_corner_at(&self, at: Point<Logical>) -> Option<ResizeCorner> {
+        self.shapes
+            .iter()
+            .rev()
+            .filter(|shape| !matches!(shape, Shape::Step { .. }))
+            .find_map(|shape| resize_handle(shape, at))
     }
 
     /// 选中光标下最上面的一条。点空白处清空选择。
@@ -893,6 +907,20 @@ impl Annotator {
     pub fn select_press(&mut self, at: Point<Logical>) -> bool {
         if self.tool != Tool::Select {
             return false;
+        }
+        // 压在任意一条的框线上就直接认领它并开始缩放：光标早已换成缩放箭头，
+        // 按下却去拖动另一条，手感会对不上。
+        if let Some(index) = self
+            .shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, shape)| {
+                !matches!(shape, Shape::Step { .. }) && resize_handle(shape, at).is_some()
+            })
+            .map(|(index, _)| index)
+        {
+            self.selected = Some(index);
         }
         if self.begin_resize(at) {
             return true;
@@ -2691,8 +2719,11 @@ mod tests {
         assert!(a.release());
 
         a.set_tool(Tool::Select);
-        // 没选中时不提供缩放，界面应当还是抓手。
-        assert_eq!(a.resize_corner_at(p(302.0, 160.0)), None);
+        // 还没选中也能先在框线上看到缩放箭头：悬停不该先要求点中。
+        assert_eq!(
+            a.resize_corner_at(p(302.0, 160.0)),
+            Some(ResizeCorner::Right)
+        );
 
         assert_eq!(a.select_at(p(200.0, 150.0)), Some(0));
         // 右边线：压线上给「左右」缩放。
