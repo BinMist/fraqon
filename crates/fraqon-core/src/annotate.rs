@@ -212,9 +212,9 @@ pub struct TextDraft {
     pub step: Option<usize>,
 }
 
-/// 缩放已有框时抓住的角。
+/// 缩放已有框时抓住的角或边。界面据此换光标：角是斜向箭头，边是单向箭头。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResizeCorner {
+pub enum ResizeCorner {
     TopLeft,
     Top,
     TopRight,
@@ -223,6 +223,23 @@ enum ResizeCorner {
     Bottom,
     BottomLeft,
     Left,
+}
+
+impl ResizeCorner {
+    /// 这个控制点只改一个方向吗（边）？角同时改两个方向。
+    pub fn is_edge(self) -> bool {
+        matches!(self, Self::Top | Self::Right | Self::Bottom | Self::Left)
+    }
+
+    /// 缩放方向：`(横向, 纵向)`。界面拿它挑「左右 / 上下 / 斜向」光标，
+    /// 不用在界面里再抄一份八个分支。
+    pub fn axes(self) -> (bool, bool) {
+        match self {
+            Self::Left | Self::Right => (true, false),
+            Self::Top | Self::Bottom => (false, true),
+            Self::TopLeft | Self::TopRight | Self::BottomLeft | Self::BottomRight => (true, true),
+        }
+    }
 }
 
 /// 一次缩放：缩放前形状 + 原始矩形，松手时记一步撤销。
@@ -476,6 +493,18 @@ impl Annotator {
 
     pub fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// 光标压在已选中标注的哪个缩放控制点上。
+    ///
+    /// 界面每次移动都问一次，据此把抓手换成对应方向的缩放光标；
+    /// 没选中、或选中的是步骤点（用滚轮改大小、也不画控制点）时返回 `None`。
+    pub fn resize_corner_at(&self, at: Point<Logical>) -> Option<ResizeCorner> {
+        let shape = self.shapes.get(self.selected?)?;
+        if matches!(shape, Shape::Step { .. }) {
+            return None;
+        }
+        resize_handle(shape, at)
     }
 
     /// 选中光标下最上面的一条。点空白处清空选择。
@@ -1790,7 +1819,10 @@ fn distance_to_segment(p: Point<Logical>, a: Point<Logical>, b: Point<Logical>) 
     p.distance_to(Point::new(a.x + t * dx, a.y + t * dy))
 }
 
-/// 光标是否落在可缩放框的八个控制点附近。只对矩形 / 椭圆 / 马赛克生效。
+/// 光标是否落在可缩放框的控制点上。只对矩形 / 椭圆 / 马赛克等框类生效。
+///
+/// 八个圆点优先命中；四条边线也认，且容差和选区边框一致——
+/// 用户看到的是「一个框」，压在框线上就该能拉，不必精确点到直径几像素的圆点。
 fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
     let rect = match shape {
         Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
@@ -1800,7 +1832,10 @@ fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
         Shape::Step { .. } => shape_bounds(shape),
         _ => return None,
     };
-    let d = 8.0;
+    // 圆点命中区：控制点画在框外 3pt 处、半径 3pt，9 足够覆盖。
+    const POINT_TOL: f64 = 9.0;
+    // 边线命中区，和 `resize_hit_rect` 的选区边框同一个容差。
+    const EDGE_TOL: f64 = 6.0;
     let center = rect.center();
     let cx = center.x;
     let cy = center.y;
@@ -1814,9 +1849,30 @@ fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
         (ResizeCorner::BottomLeft, rect.left(), rect.bottom()),
         (ResizeCorner::Left, rect.left(), cy),
     ];
-    candidates.into_iter().find_map(|(corner, x, y)| {
-        ((at.x - x).abs() <= d && (at.y - y).abs() <= d).then_some(corner)
-    })
+    if let Some(corner) = candidates.into_iter().find_map(|(corner, x, y)| {
+        ((at.x - x).abs() <= POINT_TOL && (at.y - y).abs() <= POINT_TOL).then_some(corner)
+    }) {
+        return Some(corner);
+    }
+    let left = (at.x - rect.left()).abs() <= EDGE_TOL
+        && at.y >= rect.top() - EDGE_TOL
+        && at.y <= rect.bottom() + EDGE_TOL;
+    let right = (at.x - rect.right()).abs() <= EDGE_TOL
+        && at.y >= rect.top() - EDGE_TOL
+        && at.y <= rect.bottom() + EDGE_TOL;
+    let top = (at.y - rect.top()).abs() <= EDGE_TOL
+        && at.x >= rect.left() - EDGE_TOL
+        && at.x <= rect.right() + EDGE_TOL;
+    let bottom = (at.y - rect.bottom()).abs() <= EDGE_TOL
+        && at.x >= rect.left() - EDGE_TOL
+        && at.x <= rect.right() + EDGE_TOL;
+    match (left, right, top, bottom) {
+        (true, _, _, _) => Some(ResizeCorner::Left),
+        (_, true, _, _) => Some(ResizeCorner::Right),
+        (_, _, true, _) => Some(ResizeCorner::Top),
+        (_, _, _, true) => Some(ResizeCorner::Bottom),
+        _ => None,
+    }
 }
 
 /// 按抓到的控制点重建矩形：角拖两个方向，边只改一个方向。
@@ -2625,6 +2681,59 @@ mod tests {
         a.move_to(p(30.0, 30.0));
         assert!(!a.finish_move());
         assert_eq!(a.history.len(), steps);
+    }
+
+    #[test]
+    fn resize_corner_follows_frame_line_and_empty_inside() {
+        let mut a = Annotator::new();
+        a.press(p(100.0, 100.0));
+        a.drag(p(300.0, 220.0));
+        assert!(a.release());
+
+        a.set_tool(Tool::Select);
+        // 没选中时不提供缩放，界面应当还是抓手。
+        assert_eq!(a.resize_corner_at(p(302.0, 160.0)), None);
+
+        assert_eq!(a.select_at(p(200.0, 150.0)), Some(0));
+        // 右边线：压线上给「左右」缩放。
+        assert_eq!(
+            a.resize_corner_at(p(302.0, 160.0)),
+            Some(ResizeCorner::Right)
+        );
+        // 下边线给「上下」缩放。
+        assert_eq!(
+            a.resize_corner_at(p(200.0, 222.0)),
+            Some(ResizeCorner::Bottom)
+        );
+        // 右下角给斜向缩放。
+        assert_eq!(
+            a.resize_corner_at(p(301.0, 221.0)),
+            Some(ResizeCorner::BottomRight)
+        );
+        // 框内空白：抓手，拖动整条标注。
+        assert_eq!(a.resize_corner_at(p(200.0, 150.0)), None);
+        // 离框线足够远也回到抓手。
+        assert_eq!(a.resize_corner_at(p(220.0, 150.0)), None);
+    }
+
+    #[test]
+    fn dragging_frame_line_resizes_instead_of_moving() {
+        let mut a = Annotator::new();
+        a.press(p(100.0, 100.0));
+        a.drag(p(300.0, 220.0));
+        assert!(a.release());
+
+        a.set_tool(Tool::Select);
+        a.select_at(p(200.0, 150.0));
+        // 压在右边线上按下：应当进入缩放，而不是拖动整条。
+        assert!(a.select_press(p(302.0, 160.0)));
+        a.drag(p(360.0, 160.0));
+        a.release();
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!((rect.left(), rect.top()), (100.0, 100.0), "左边不该动");
+        assert!((rect.right() - 360.0).abs() < 1.0, "右边跟到指针处");
     }
 
     #[test]

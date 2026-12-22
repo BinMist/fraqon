@@ -555,6 +555,17 @@ fn resize_hit_rect(sel: Rect<Logical>, p: Point<Logical>) -> Option<ResizeHandle
     }
 }
 
+/// 标注框的缩放方向 → 覆盖层自绘光标。角是斜向双箭头，边是单向箭头。
+fn annotate_resize_cursor(corner: fraqon_core::annotate::ResizeCorner) -> CursorKind {
+    use fraqon_core::annotate::ResizeCorner as C;
+    match corner {
+        C::Left | C::Right => CursorKind::ResizeEw,
+        C::Top | C::Bottom => CursorKind::ResizeNs,
+        C::TopLeft | C::BottomRight => CursorKind::ResizeNwse,
+        C::TopRight | C::BottomLeft => CursorKind::ResizeNesw,
+    }
+}
+
 /// 一次进行中的录屏。helper 用哨兵文件停，`screencapture` 用 SIGINT 停。
 struct Recording {
     child: std::process::Child,
@@ -2165,7 +2176,12 @@ impl App {
             let p = self.to_logical(at);
             if self.selection_logical.is_some_and(|sel| sel.contains(p)) {
                 if self.annotator.tool() == fraqon_core::annotate::Tool::Select {
-                    CursorKind::Grab
+                    // 压在已选中标注的控制点或框线上时给缩放光标；
+                    // 只有框内空白处才是抓手（拖动整条标注）。
+                    match self.annotator.resize_corner_at(p) {
+                        Some(corner) => annotate_resize_cursor(corner),
+                        None => CursorKind::Grab,
+                    }
                 } else {
                     CursorKind::Crosshair
                 }
