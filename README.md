@@ -1,5 +1,8 @@
 # Fraqon
 
+[![CI](https://github.com/BinMist/fraqon/actions/workflows/ci.yml/badge.svg)](https://github.com/BinMist/fraqon/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 截图工具。纯 Rust 原生实现，不使用 WebView，全部界面自绘。
 
 一台 macOS 上的截图、标注、贴图、OCR、滚动长截图、录屏与剪贴板工具，全程 Rust + Skia 自绘界面，没有 Electron、没有 WebView。
