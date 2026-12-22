@@ -23,7 +23,7 @@ fn dump(dark: bool, hover: Option<ToolbarButton>, can_redo: bool, path: &str) {
         can_redo,
         selected: None,
         tool_keys: fraqon_config::DEFAULT_TOOL_KEYS.to_owned(),
-        stroke: 3.0,
+        stroke: fraqon_core::annotate::INK_STROKE,
         color: fraqon_core::annotate::DEFAULT_INK,
         fill: false,
         round: false,

@@ -79,8 +79,10 @@ impl Tool {
 
 /// 标注颜色，RGBA 四通道。
 pub type Rgba = [u8; 4];
-/// 默认墨色，与界面强调色一致。
-pub const DEFAULT_INK: Rgba = [0, 113, 227, 255];
+/// 默认墨色：系统红，和二级菜单颜色盘的第一格一致。
+pub const DEFAULT_INK: Rgba = [255, 59, 48, 255];
+/// 默认线宽。标注是给截图「点一句」，细一点不压画面内容。
+pub const INK_STROKE: f32 = 2.0;
 /// 荧光笔默认颜色，半透明才有覆盖感。
 pub const DEFAULT_HIGHLIGHT: Rgba = [255, 214, 10, 150];
 
@@ -303,9 +305,9 @@ impl Annotator {
             shapes: Vec::new(),
             draft: None,
             text: None,
-            stroke: 3.0,
+            stroke: INK_STROKE,
             color: DEFAULT_INK,
-            pen_stroke: 3.0,
+            pen_stroke: INK_STROKE,
             pen_color: DEFAULT_INK,
             highlight_stroke: HIGHLIGHT_STROKE,
             highlight_color: DEFAULT_HIGHLIGHT,
@@ -2268,7 +2270,7 @@ mod tests {
             (40.0, 60.0, 60.0, 40.0),
             "选区原点没变，标注不应移动"
         );
-        assert_eq!(*stroke, 3.0, "缩放系数为 1 时线宽不变");
+        assert_eq!(*stroke, INK_STROKE, "缩放系数为 1 时线宽不变");
 
         // 原点也变了：标注应抵消原点位移，继续压在原屏幕像素上。
         assert!(a.reframe_selection(
@@ -2324,7 +2326,7 @@ mod tests {
             (rect.left(), rect.top(), rect.size.width, rect.size.height),
             (40.0, 60.0, 60.0, 40.0)
         );
-        assert_eq!(*stroke, 3.0, "线宽不随选区缩放");
+        assert_eq!(*stroke, INK_STROKE, "线宽不随选区缩放");
 
         assert!(a.undo());
         assert!(a.shapes().is_empty());
@@ -2786,7 +2788,7 @@ mod tests {
 
         // 切回画笔：画笔的粗细/颜色不被荧光笔覆盖。
         a.set_tool(Tool::Pen);
-        assert_eq!(a.stroke(), 3.0);
+        assert_eq!(a.stroke(), INK_STROKE);
         assert_eq!(a.color(), DEFAULT_INK);
 
         // 再切回荧光笔：之前调好的样式还在。
@@ -2878,7 +2880,7 @@ mod tests {
         assert!(matches!(a.shapes()[0], Shape::Step { size: 40.0, .. }));
         // 切到画笔不应把步骤的大小/颜色带走。
         a.set_tool(Tool::Pen);
-        assert_eq!(a.stroke(), 3.0);
+        assert_eq!(a.stroke(), INK_STROKE);
         a.set_tool(Tool::Step);
         assert_eq!(a.stroke(), 40.0);
     }
