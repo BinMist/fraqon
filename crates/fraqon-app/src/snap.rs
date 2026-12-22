@@ -12,7 +12,7 @@ use fraqon_core::geometry::{Logical, Rect};
 use objc2_core_foundation::CFString;
 use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowAlpha, kCGWindowBounds,
-    kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 
 /// `kCFNumberDoubleType`：让 CFNumber 自己把整数也转成 double。
@@ -24,7 +24,17 @@ unsafe extern "C" {
     fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
     fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
     fn CFNumberGetValue(number: *const c_void, kind: i32, out: *mut c_void) -> bool;
+    fn CFStringGetLength(string: *const c_void) -> isize;
+    fn CFStringGetCString(
+        string: *const c_void,
+        buffer: *mut std::ffi::c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> bool;
 }
+
+/// `kCFStringEncodingUTF8`。
+const CF_STRING_UTF8: u32 = 0x0800_0100;
 
 fn key_ptr(key: &CFString) -> *const c_void {
     (key as *const CFString).cast()
@@ -43,10 +53,57 @@ unsafe fn number(dict: *const c_void, key: &CFString) -> Option<f64> {
     ok.then_some(out)
 }
 
-/// 当前屏上所有窗口的矩形（全局逻辑点、左上角原点，从前到后）。
+/// 从字典里读一个字符串。窗口名可能包含任意语言的标题，统一按 UTF-8 取出。
+unsafe fn text(dict: *const c_void, key: &CFString) -> Option<String> {
+    // SAFETY: `dict` 来自 CGWindowListCopyWindowInfo，`key` 是静态 CFString。
+    let value = unsafe { CFDictionaryGetValue(dict, key_ptr(key)) };
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: 取到的是 CFString；先按 UTF-16 长度保守估一个 UTF-8 缓冲。
+    let len = unsafe { CFStringGetLength(value) };
+    if len <= 0 {
+        return Some(String::new());
+    }
+    let mut buf = vec![0u8; len as usize * 4 + 4];
+    // SAFETY: 缓冲区长度按 UTF-16 最大 4 字节/码元预留，写入不会越界。
+    let ok = unsafe {
+        CFStringGetCString(
+            value,
+            buf.as_mut_ptr().cast(),
+            buf.len() as isize,
+            CF_STRING_UTF8,
+        )
+    };
+    if !ok {
+        return None;
+    }
+    // SAFETY: CFStringGetCString 成功时会写 NUL 结尾的 UTF-8。
+    let s = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr().cast()) };
+    Some(s.to_string_lossy().into_owned())
+}
+
+/// Chromium 等浏览器会为渲染进程挂一个无标题的 Helper 宿主窗口。
+/// 它也是 layer 0、不透明且常铺满整屏，却没有任何可识别的应用窗口内容，
+/// 不能进入「光标下窗口」候选；否则每个位置都会命中整屏。
+fn is_render_host(owner: &str, title: &str) -> bool {
+    title.trim().is_empty() && owner.to_ascii_lowercase().contains("helper")
+}
+
+/// 一个可命中的窗口：几何、窗口号、所属进程。
+///
+/// 窗口截图需要窗口号去单独抓内容；长截图需要 PID 定向投递滚轮事件。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowHit {
+    pub rect: Rect<Logical>,
+    pub id: u32,
+    pub pid: i32,
+}
+
+/// 当前屏上所有窗口（全局逻辑点、左上角原点，从前到后）。
 ///
 /// `exclude_pid` 排掉自己：覆盖层本身也是一个大窗口，不排掉会永远吸附自己。
-pub(crate) fn window_rects(exclude_pid: i32) -> Vec<Rect<Logical>> {
+pub(crate) fn window_hits(exclude_pid: i32) -> Vec<WindowHit> {
     let options =
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
     let Some(list) = CGWindowListCopyWindowInfo(options, 0) else {
@@ -66,6 +123,12 @@ pub(crate) fn window_rects(exclude_pid: i32) -> Vec<Rect<Logical>> {
             if number(dict, kCGWindowOwnerPID).map(|pid| pid as i32) == Some(exclude_pid) {
                 continue;
             }
+            let Some(pid) = number(dict, kCGWindowOwnerPID).map(|pid| pid as i32) else {
+                continue;
+            };
+            let Some(id) = number(dict, kCGWindowNumber).map(|id| id as u32) else {
+                continue;
+            };
             // 正常窗口层级是 0；菜单栏、Dock、浮层都不参与吸附。
             if number(dict, kCGWindowLayer).unwrap_or(0.0) != 0.0 {
                 continue;
@@ -73,6 +136,15 @@ pub(crate) fn window_rects(exclude_pid: i32) -> Vec<Rect<Logical>> {
             // 半透明的全屏浮层（别的截图工具、录屏提示）不是「窗口」本身，
             // 让它们参与吸附会选中整屏遮罩，截出来一片灰。
             if number(dict, kCGWindowAlpha).unwrap_or(1.0) < 0.9 {
+                continue;
+            }
+            // Chromium 系的渲染宿主进程名通常带 `Helper`（部分还带 `(Renderer)`），
+            // 会挂一个无标题、铺满整屏的窗口，且层级也是 0。它在窗口栈里常压
+            // 在所有真实窗口前面，窗口截图就会永远选中「整屏」。这类无标题
+            // 的辅助进程窗口不是用户点选的应用窗口，直接跳过。
+            let owner = text(dict, kCGWindowOwnerName).unwrap_or_default();
+            let title = text(dict, kCGWindowName).unwrap_or_default();
+            if is_render_host(&owner, &title) {
                 continue;
             }
 
@@ -95,10 +167,22 @@ pub(crate) fn window_rects(exclude_pid: i32) -> Vec<Rect<Logical>> {
             if w <= 0.0 || h <= 0.0 {
                 continue;
             }
-            out.push(Rect::new(x, y, w, h));
+            out.push(WindowHit {
+                rect: Rect::new(x, y, w, h),
+                id,
+                pid,
+            });
         }
     }
     out
+}
+
+/// 只要矩形列表（给吸附用，不关心窗口号和进程）。
+pub(crate) fn window_rects(exclude_pid: i32) -> Vec<Rect<Logical>> {
+    window_hits(exclude_pid)
+        .into_iter()
+        .map(|hit| hit.rect)
+        .collect()
 }
 
 /// 当前屏上「铺满整屏的半透明/浮层窗口」的窗口号。
@@ -142,7 +226,8 @@ pub(crate) fn full_screen_overlay_ids(screen_w: f64, screen_h: f64) -> Vec<u32> 
             ) else {
                 continue;
             };
-            if w >= screen_w * 0.9 && h >= screen_h * 0.9
+            if w >= screen_w * 0.9
+                && h >= screen_h * 0.9
                 && let Some(id) = number(dict, kCGWindowNumber)
             {
                 out.push(id as u32);
@@ -155,4 +240,22 @@ pub(crate) fn full_screen_overlay_ids(screen_w: f64, screen_h: f64) -> Vec<u32> 
 /// 把全局矩形换算成覆盖层窗口坐标（减去显示器原点）。
 pub(crate) fn to_local(rect: Rect<Logical>, origin: (f64, f64)) -> Rect<Logical> {
     rect.translate(-origin.0, -origin.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_render_host;
+
+    #[test]
+    fn untitled_browser_helper_windows_are_not_pickable() {
+        assert!(is_render_host("Doubao Browser Helper", ""));
+        assert!(is_render_host("Google Chrome Helper (Renderer)", "   "));
+    }
+
+    #[test]
+    fn normal_windows_stay_pickable() {
+        assert!(!is_render_host("Feron", ""));
+        assert!(!is_render_host("Safari", "Apple 开发者"));
+        assert!(!is_render_host("Doubao Browser", "豆包"));
+    }
 }

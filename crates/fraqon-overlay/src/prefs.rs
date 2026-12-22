@@ -49,6 +49,8 @@ pub enum PrefsTab {
     Effects,
     Output,
     Annotate,
+    /// OCR 后处理与截图翻译。
+    Text,
     Pin,
     Clipboard,
     Shelf,
@@ -57,12 +59,13 @@ pub enum PrefsTab {
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 10] = [
+    pub const ALL: [PrefsTab; 11] = [
         PrefsTab::General,
         PrefsTab::Capture,
         PrefsTab::Effects,
         PrefsTab::Output,
         PrefsTab::Annotate,
+        PrefsTab::Text,
         PrefsTab::Pin,
         PrefsTab::Clipboard,
         PrefsTab::Shelf,
@@ -78,6 +81,7 @@ impl PrefsTab {
             PrefsTab::Effects => t(Key::TabEffects),
             PrefsTab::Output => t(Key::TabOutput),
             PrefsTab::Annotate => t(Key::TabAnnotate),
+            PrefsTab::Text => fraqon_i18n::tr("文字"),
             PrefsTab::Pin => t(Key::TabPin),
             PrefsTab::Clipboard => t(Key::TabClipboard),
             PrefsTab::Shelf => fraqon_i18n::tr("晾衣绳"),
@@ -94,6 +98,7 @@ impl PrefsTab {
             PrefsTab::Effects => t(Key::TitleEffects),
             PrefsTab::Output => t(Key::TitleOutput),
             PrefsTab::Annotate => t(Key::TitleAnnotate),
+            PrefsTab::Text => fraqon_i18n::tr("文字"),
             PrefsTab::Pin => t(Key::TitlePin),
             PrefsTab::Clipboard => t(Key::TitleClipboard),
             PrefsTab::Shelf => fraqon_i18n::tr("晾衣绳"),
@@ -110,6 +115,7 @@ impl PrefsTab {
             PrefsTab::Effects => t(Key::HintEffects),
             PrefsTab::Output => t(Key::HintOutput),
             PrefsTab::Annotate => t(Key::HintAnnotate),
+            PrefsTab::Text => fraqon_i18n::tr("OCR 后处理、二维码与翻译目标语言"),
             PrefsTab::Pin => t(Key::HintPin),
             PrefsTab::Clipboard => t(Key::HintClipboard),
             PrefsTab::Shelf => fraqon_i18n::tr("挂在桌面顶部的那条绳"),
@@ -142,8 +148,36 @@ pub enum PrefsItem {
     Magnifier,
     Crosshair,
     CaptureCursor,
+    /// 框选内键位说明（只读）。
+    KeyGuide,
+    /// 选区确认后工具条的弹出延迟，参数是 TOOLBAR_DELAYS 的下标。
+    ToolbarDelay(usize),
+    /// 把工具条拖出来的偏移恢复默认。
+    ResetToolbarPos,
+    /// 取色键位说明（只读）。
+    ColorGuide,
+    /// 取色输出色彩空间，参数是 ColorSpace::ALL 的下标。
+    ColorSpace(usize),
+    /// 取色快捷输出格式，参数是 ColorPreset::ALL 的下标。
+    ColorPreset(usize),
+    /// 数值输出时追加色名。
+    ColorIncludeName,
+    /// 编辑自定义格式模板。
+    ColorTemplate,
     /// 录屏时收麦克风。
     RecordMic,
+    /// 录屏时叠摄像头浮窗。
+    RecordCamera,
+    /// 录屏时显示鼠标点击涟漪。
+    RecordClicks,
+    /// OCR 后处理：把识别出的每行拼成一段。
+    OcrJoinLines,
+    /// OCR 后处理：整理标点与空格。
+    OcrTidyPunct,
+    /// OCR 时同时识别二维码 / 条形码。
+    OcrQr,
+    /// 截图翻译的目标语言，参数是 TranslateLang::ALL 的下标。
+    TranslateTarget(usize),
     /// 录屏时收系统声音。
     RecordSystemAudio,
     /// 录屏格式：参数是 `fraqon_config::RecordFormat::ALL` 的下标。
@@ -152,6 +186,8 @@ pub enum PrefsItem {
     RecordFps(usize),
     /// 录屏尺寸百分比：参数是 `fraqon_config::RECORD_SCALES` 的下标。
     RecordScale(usize),
+    /// 带壳机型：参数是 `fraqon_config::ShellModel::ALL` 的下标。
+    ShellModel(usize),
     /// 延时装截：参数是 `fraqon_config::CAPTURE_DELAYS` 的下标。
     Delay(usize),
     /// 预设区域尺寸：参数是 `fraqon_config::PRESET_SIZES` 的下标。
@@ -161,11 +197,15 @@ pub enum PrefsItem {
     ShadowSize,
     ShadowColor(usize),
     Corner,
+    /// 效果页底部的实时预览，只画不交互。
+    EffectsPreview,
     AutoSave,
     ChooseDir,
     Format(usize),
     Quality,
     Tool(usize),
+    /// 标注文字的默认字体：参数是 `TextFont::ALL` 的下标。
+    AnnotateFont(usize),
     /// 标注页的快捷键表：参数是 `KEY_ROWS` 的下标。
     KeyRow(usize),
     ResetKeys,
@@ -246,6 +286,8 @@ pub enum RowKind {
     Action,
     /// 纯文字行：没有控件，点了也不做事（插件命令清单用）。
     Label,
+    /// 效果页预览块：整行一张画布，不参与命中。
+    Preview,
 }
 
 /// 插件页要显示的一个插件（由 app 层扫描结果转换而来）。
@@ -440,11 +482,14 @@ fn slot_label(slot: fraqon_config::HotkeySlot) -> &'static str {
         S::NewNote => t(Key::NewNote),
         S::Search => t(Key::TraySearch),
         S::Palette => t(Key::TrayPalette),
+        S::RecordPause => fraqon_i18n::tr("暂停 / 继续录屏"),
     }
 }
 
 fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
-    use RowKind::{Action, Button, KeyChip, Label, Path, Segment, Select, Slider, Toggle, Update};
+    use RowKind::{
+        Action, Button, KeyChip, Label, Path, Preview, Segment, Select, Slider, Toggle, Update,
+    };
     match tab {
         PrefsTab::General => {
             let mut rows = vec![
@@ -533,6 +578,64 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 kind: Toggle,
             },
             RowSpec {
+                item: PrefsItem::ToolbarDelay(0),
+                label: fraqon_i18n::tr("工具条弹出延迟"),
+                hint: Some(fraqon_i18n::tr(
+                    "选区确认后等一会儿再出现，避免打断框选节奏",
+                )),
+                kind: Select { count: 4 },
+            },
+            RowSpec {
+                item: PrefsItem::ResetToolbarPos,
+                label: fraqon_i18n::tr("工具条位置"),
+                hint: Some(fraqon_i18n::tr(
+                    "可直接拖动工具条背景移动，这里恢复默认位置",
+                )),
+                kind: Action,
+            },
+            RowSpec {
+                item: PrefsItem::KeyGuide,
+                label: fraqon_i18n::tr(
+                    "框选键位：D 上次区域 · F 全屏 · 0 自由 · 1–9 锁定比例 · Option+数字 选区后改比例",
+                ),
+                hint: None,
+                kind: Label,
+            },
+            RowSpec {
+                item: PrefsItem::ColorGuide,
+                label: fraqon_i18n::tr(
+                    "取色键位：R 复制 rgb · H/C 复制 HEX · Z 复制十进制 · T 按取色格式 · Control 收起工具栏",
+                ),
+                hint: None,
+                kind: Label,
+            },
+            RowSpec {
+                item: PrefsItem::ColorSpace(0),
+                label: fraqon_i18n::tr("取色色彩空间"),
+                hint: Some(fraqon_i18n::tr("数值按所选色域换算；原生值保留抓帧字节")),
+                kind: Select { count: 4 },
+            },
+            RowSpec {
+                item: PrefsItem::ColorPreset(0),
+                label: fraqon_i18n::tr("取色格式"),
+                hint: Some(fraqon_i18n::tr(
+                    "T 键按此格式复制；H/C/R/Z 仍保留各自快捷格式",
+                )),
+                kind: Select { count: 5 },
+            },
+            RowSpec {
+                item: PrefsItem::ColorIncludeName,
+                label: fraqon_i18n::tr("同时输出色名"),
+                hint: Some(fraqon_i18n::tr("例如 #FF0000 · 红色")),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::ColorTemplate,
+                label: fraqon_i18n::tr("自定义格式模板"),
+                hint: Some(fraqon_i18n::tr("格式选“自定义模板”后可编辑，占位符见提示")),
+                kind: Action,
+            },
+            RowSpec {
                 item: PrefsItem::RecordSystemAudio,
                 label: fraqon_i18n::tr("录屏收录系统声音"),
                 hint: Some(fraqon_i18n::tr(
@@ -546,6 +649,20 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 hint: Some(fraqon_i18n::tr(
                     "用系统默认输入设备录声音，适合边操作边讲解",
                 )),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::RecordCamera,
+                label: fraqon_i18n::tr("录屏摄像头浮窗"),
+                hint: Some(fraqon_i18n::tr(
+                    "在画面右下角叠一个可拖动的摄像头圆圈，会一起录进成片",
+                )),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::RecordClicks,
+                label: fraqon_i18n::tr("显示鼠标点击"),
+                hint: Some(fraqon_i18n::tr("每次点击画一圈涟漪，讲操作时更清楚")),
                 kind: Toggle,
             },
             RowSpec {
@@ -593,6 +710,16 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
         ],
         PrefsTab::Effects => vec![
             RowSpec {
+                item: PrefsItem::ShellModel(0),
+                label: fraqon_i18n::tr("带壳机型"),
+                hint: Some(fraqon_i18n::tr(
+                    "按截图比例自动匹配，也可以指定 iPhone / iPad / Mac",
+                )),
+                kind: Select {
+                    count: fraqon_config::ShellModel::ALL.len(),
+                },
+            },
+            RowSpec {
                 item: PrefsItem::Material,
                 label: fraqon_i18n::t(fraqon_i18n::Key::SetMaterial),
                 hint: Some(fraqon_i18n::tr("面板背景改用系统材质，透过窗口能看到桌面")),
@@ -622,6 +749,44 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 hint: Some(fraqon_i18n::tr("0 pt 就是直角，最多 40 pt")),
                 kind: Slider,
             },
+            RowSpec {
+                item: PrefsItem::EffectsPreview,
+                label: "",
+                hint: None,
+                kind: Preview,
+            },
+        ],
+        PrefsTab::Text => vec![
+            RowSpec {
+                item: PrefsItem::OcrJoinLines,
+                label: fraqon_i18n::tr("取消识别换行"),
+                hint: Some(fraqon_i18n::tr("中文行直接拼在一起，英文行补一个空格")),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::OcrTidyPunct,
+                label: fraqon_i18n::tr("整理标点"),
+                hint: Some(fraqon_i18n::tr(
+                    "中文语境下的半角标点转全角，顺手清掉多余空格",
+                )),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::OcrQr,
+                label: fraqon_i18n::tr("识别二维码"),
+                hint: Some(fraqon_i18n::tr("OCR 时一并读出二维码 / 条形码里的文字")),
+                kind: Toggle,
+            },
+            RowSpec {
+                item: PrefsItem::TranslateTarget(0),
+                label: fraqon_i18n::tr("翻译目标语言"),
+                hint: Some(fraqon_i18n::tr(
+                    "源语言由系统自动判断，语言包在系统设置里下载",
+                )),
+                kind: Select {
+                    count: fraqon_config::TranslateLang::ALL.len(),
+                },
+            },
         ],
         PrefsTab::Output => vec![
             RowSpec {
@@ -640,22 +805,36 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
                 item: PrefsItem::Format(0),
                 label: fraqon_i18n::tr("图片格式"),
                 hint: None,
-                kind: Select { count: 3 },
+                kind: Select {
+                    count: SaveFormat::ALL.len(),
+                },
             },
             RowSpec {
                 item: PrefsItem::Quality,
                 label: fraqon_i18n::tr("图片质量"),
-                hint: Some(fraqon_i18n::tr("仅 JPEG 生效，PNG 与 WebP 都是无损")),
+                hint: Some(fraqon_i18n::tr("仅 JPEG 生效，PNG / TIFF / WebP 都是无损")),
                 kind: Slider,
             },
         ],
         PrefsTab::Annotate => {
-            let mut rows = vec![RowSpec {
-                item: PrefsItem::Tool(0),
-                label: fraqon_i18n::tr("默认工具"),
-                hint: None,
-                kind: Select { count: 3 },
-            }];
+            let mut rows = vec![
+                RowSpec {
+                    item: PrefsItem::AnnotateFont(0),
+                    label: fraqon_i18n::tr("标注文字字体"),
+                    hint: Some(fraqon_i18n::tr(
+                        "只影响文字标注与步骤标题；已有文字保留当时的字体",
+                    )),
+                    kind: Select {
+                        count: fraqon_core::annotate::TextFont::ALL.len(),
+                    },
+                },
+                RowSpec {
+                    item: PrefsItem::Tool(0),
+                    label: fraqon_i18n::tr("默认工具"),
+                    hint: None,
+                    kind: Select { count: 3 },
+                },
+            ];
             for (index, button) in KEY_ROWS.iter().enumerate() {
                 rows.push(RowSpec {
                     item: PrefsItem::KeyRow(index),
@@ -827,8 +1006,8 @@ fn rows_for(tab: PrefsTab) -> Vec<RowSpec> {
     }
 }
 
-/// 标注页的快捷键表：前七个是可改键的绘图工具，后面是写死组合键的动作。
-pub const KEY_ROWS: [ToolbarButton; 12] = [
+/// 标注页的快捷键表：前八个是可改键的绘图工具，后面是写死组合键的动作。
+pub const KEY_ROWS: [ToolbarButton; 13] = [
     ToolbarButton::Rect,
     ToolbarButton::Ellipse,
     ToolbarButton::Text,
@@ -836,6 +1015,7 @@ pub const KEY_ROWS: [ToolbarButton; 12] = [
     ToolbarButton::Pen,
     ToolbarButton::Highlight,
     ToolbarButton::Mosaic,
+    ToolbarButton::Zoom,
     ToolbarButton::Undo,
     ToolbarButton::Redo,
     ToolbarButton::Pin,
@@ -853,6 +1033,7 @@ fn key_row_label(button: ToolbarButton) -> &'static str {
         ToolbarButton::Pen => fraqon_i18n::tr("画笔"),
         ToolbarButton::Highlight => fraqon_i18n::tr("荧光笔"),
         ToolbarButton::Mosaic => fraqon_i18n::tr("马赛克"),
+        ToolbarButton::Zoom => fraqon_i18n::tr("局部放大"),
         other => fraqon_i18n::tr(other.label()),
     }
 }
@@ -876,6 +1057,7 @@ fn row_height(tab: PrefsTab, item: PrefsItem) -> f32 {
         // 「标题 + 说明」两行按关于页的 48 留白，长页交给滚动，不再压扁。
         (PrefsTab::General, _) => 48.0,
         (PrefsTab::Capture, _) => 48.0,
+        (PrefsTab::Effects, PrefsItem::EffectsPreview) => 238.0,
         (PrefsTab::Plugins, _) => 48.0,
         // 检查更新行是「标题 + 状态 + 进度条」三段，给它单独的行高。
         (PrefsTab::About, PrefsItem::CheckUpdate) => 78.0,
@@ -961,6 +1143,15 @@ fn build_row(spec: RowSpec, row: Rect, h: f32, right: f32) -> Row {
         }
         RowKind::Label => (
             Rect::from_xywh(right - 16.0, cy - 1.0, 0.0, 0.0),
+            right - 28.0,
+        ),
+        RowKind::Preview => (
+            Rect::from_xywh(
+                row.left() + 16.0,
+                row.top() + 8.0,
+                row.width() - 32.0,
+                h - 16.0,
+            ),
             right - 28.0,
         ),
         // 真正的位置由 `build_update_row` 按状态重排，这里先放一个主按钮占位。
@@ -1250,7 +1441,7 @@ pub fn hit_scrolled(
                 return Some(item);
             }
         }
-        if matches!(row.kind, RowKind::Label) {
+        if matches!(row.kind, RowKind::Label | RowKind::Preview) {
             continue;
         }
         // 置灰的行点了也没意义，直接不给命中。
@@ -1308,12 +1499,17 @@ pub fn with_index(item: PrefsItem, index: usize) -> PrefsItem {
         PrefsItem::RecordFormat(_) => PrefsItem::RecordFormat(index),
         PrefsItem::RecordFps(_) => PrefsItem::RecordFps(index),
         PrefsItem::RecordScale(_) => PrefsItem::RecordScale(index),
+        PrefsItem::ShellModel(_) => PrefsItem::ShellModel(index),
         PrefsItem::Tool(_) => PrefsItem::Tool(index),
         PrefsItem::ShadowColor(_) => PrefsItem::ShadowColor(index),
         PrefsItem::Delay(_) => PrefsItem::Delay(index),
         PrefsItem::PresetSize(_) => PrefsItem::PresetSize(index),
         PrefsItem::ShelfEdge(_) => PrefsItem::ShelfEdge(index),
         PrefsItem::ShelfKeep(_) => PrefsItem::ShelfKeep(index),
+        PrefsItem::ColorSpace(_) => PrefsItem::ColorSpace(index),
+        PrefsItem::ColorPreset(_) => PrefsItem::ColorPreset(index),
+        PrefsItem::ToolbarDelay(_) => PrefsItem::ToolbarDelay(index),
+        PrefsItem::AnnotateFont(_) => PrefsItem::AnnotateFont(index),
         PrefsItem::ShelfSize(_) => PrefsItem::ShelfSize(index),
         other => other,
     }
@@ -1384,6 +1580,10 @@ pub fn is_disabled(item: PrefsItem, settings: &Settings) -> bool {
     match item {
         PrefsItem::Quality => !settings.format.is_lossy(),
         PrefsItem::ShadowSize | PrefsItem::ShadowColor(_) => !settings.shadow,
+        PrefsItem::ColorTemplate => !matches!(
+            settings.color_preset,
+            fraqon_core::color::ColorPreset::Custom
+        ),
         _ => false,
     }
 }
@@ -1843,10 +2043,319 @@ fn draw_update_row(canvas: &Canvas, row: &Row, scene: &PrefsScene) {
     }
 }
 
+fn draw_effects_preview(canvas: &Canvas, row: &Row, settings: &Settings, theme: Theme) {
+    // 这张预览不追求像素级还原成品，而是把「当前这几档参数组合起来是什么感觉」
+    // 直给：壳/阴影/圆角/材质都按设置缩放成缩略图。所有参数变化都走同一条重绘链路。
+    let stage = row.control;
+    let body = fraqon_config::ShellModel::ALL
+        .iter()
+        .copied()
+        .find(|m| *m == settings.shell_model)
+        .unwrap_or(fraqon_config::ShellModel::Auto);
+    let resolved = body.resolve(16, 10);
+    let shell_on = body != fraqon_config::ShellModel::Auto;
+
+    // 预览区跟随当前主题：浅色下是一块浅灰画布，深色下才用深色舞台。
+    // 之前写死深色，在浅色设置页里像贴了一张黑胶带。
+    let dark = theme.background.r < 128;
+    let stage_bg = if dark {
+        skia_safe::Color::from_argb(255, 28, 32, 40)
+    } else {
+        skia_safe::Color::from_argb(255, 244, 246, 250)
+    };
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(stage_bg);
+    canvas.draw_round_rect(stage, 12.0, 12.0, &paint);
+
+    // 浅色下一道内描边界定画布，深色下用一条极淡的顶部高光。
+    let shine = Rect::from_xywh(
+        stage.left() + 1.0,
+        stage.top() + 1.0,
+        stage.width() - 2.0,
+        54.0,
+    );
+    if dark {
+        paint.set_color(skia_safe::Color::from_argb(18, 255, 255, 255));
+        canvas.draw_round_rect(shine, 11.0, 11.0, &paint);
+    } else {
+        paint.set_style(PaintStyle::Stroke);
+        paint.set_stroke_width(1.0);
+        paint.set_color(skia_color(theme.border.with_alpha(150)));
+        canvas.draw_round_rect(stage, 12.0, 12.0, &paint);
+        paint.set_style(PaintStyle::Fill);
+    }
+
+    let title_color = if dark {
+        Color::rgba(244, 246, 250, 255)
+    } else {
+        theme.text_primary
+    };
+    text(
+        canvas,
+        fraqon_i18n::tr("成品预览"),
+        stage.left() + 18.0,
+        stage.top() + 25.0,
+        12.0,
+        true,
+        title_color,
+    );
+
+    // 画布内部的安全区：上下留标题与参数摘要，左右留阴影余量。
+    let content = Rect::from_ltrb(
+        stage.left() + 30.0,
+        stage.top() + 58.0,
+        stage.right() - 30.0,
+        stage.bottom() - 46.0,
+    );
+    let aspect = resolved.aspect().unwrap_or(1.6).max(0.2);
+    // 机身和投影都算进占位里，按外壳而不是屏幕来缩，避免壳或阴影探出画布。
+    let shell_pad = if shell_on { 16.0 } else { 0.0 };
+    let shadow_pad = if settings.shadow {
+        (settings.shadow_size as f32 * 0.26 + 8.0).min(26.0)
+    } else {
+        0.0
+    };
+    let max_w = (stage.width() * 0.54)
+        .min((content.width() - shell_pad * 2.0 - shadow_pad * 2.0).max(40.0));
+    let max_h = (content.height() - shell_pad * 2.0 - shadow_pad * 2.0).max(40.0);
+    let mut sw = max_w;
+    let mut sh = sw / aspect;
+    if sh > max_h {
+        sh = max_h;
+        sw = sh * aspect;
+    }
+    let cx = content.center_x();
+    let cy = content.center_y();
+    let screen = Rect::from_xywh(cx - sw / 2.0, cy - sh / 2.0, sw, sh);
+
+    // 所有预览笔触裁在画布圆角内，阴影或机身即使贴边也不会漏到卡片外面。
+    canvas.save();
+    canvas.clip_rrect(
+        RRect::new_rect_xy(stage, 12.0, 12.0),
+        skia_safe::ClipOp::Intersect,
+        true,
+    );
+
+    // 阴影：用几层递进圆角矩形近似 blur，参数越大越散。
+    if settings.shadow {
+        let base = settings.shadow_size as f32 * 0.16 + 2.0;
+        let rgb = settings.shadow_color.rgb();
+        for layer in 0..4 {
+            let grow = base * (0.45 + layer as f32 * 0.34);
+            let alpha = (36 - layer * 7).max(10) as u8;
+            paint.set_color(skia_safe::Color::from_argb(alpha, rgb.0, rgb.1, rgb.2));
+            let r = screen.left() - grow;
+            let t = screen.top() + 2.0 + grow * 0.45;
+            let w = screen.width() + grow * 2.0;
+            let h = screen.height() + grow * 2.0;
+            canvas.draw_round_rect(
+                Rect::from_xywh(r, t, w, h),
+                12.0 + grow * 0.4,
+                12.0 + grow * 0.4,
+                &paint,
+            );
+        }
+    }
+
+    // 带壳：先画机身，再把屏幕内容压上去。
+    if shell_on {
+        let pad = (screen.width() * 0.022).clamp(6.0, 12.0);
+        let body_rect = Rect::from_xywh(
+            screen.left() - pad,
+            screen.top() - pad * 0.8,
+            screen.width() + pad * 2.0,
+            screen.height() + pad * 1.7,
+        );
+        let phone = matches!(
+            resolved,
+            fraqon_config::ShellModel::IPhone15Pro
+                | fraqon_config::ShellModel::IPhone16ProMax
+                | fraqon_config::ShellModel::IPhone17ProMax
+                | fraqon_config::ShellModel::IPadPro11
+                | fraqon_config::ShellModel::IPadPro13
+        );
+        paint.set_color(if phone {
+            skia_safe::Color::from_argb(255, 42, 44, 48)
+        } else {
+            skia_safe::Color::from_argb(255, 208, 212, 218)
+        });
+        canvas.draw_round_rect(body_rect, 13.0, 13.0, &paint);
+        paint.set_color(skia_safe::Color::from_argb(255, 8, 9, 11));
+        let bezel = Rect::from_xywh(
+            body_rect.left() + pad * 0.65,
+            body_rect.top() + pad * 0.65,
+            body_rect.width() - pad * 1.3,
+            body_rect.height() - pad * 1.3,
+        );
+        canvas.draw_round_rect(bezel, 9.0, 9.0, &paint);
+
+        // 笔记本刘海 / 手机灵动岛。
+        let notch_w = if phone {
+            body_rect.width() * 0.26
+        } else {
+            body_rect.width() * 0.13
+        };
+        let notch_h = (body_rect.height() * 0.026).clamp(4.0, 7.0);
+        paint.set_color(skia_safe::Color::from_argb(255, 5, 6, 8));
+        canvas.draw_round_rect(
+            Rect::from_xywh(
+                body_rect.left() + (body_rect.width() - notch_w) / 2.0,
+                bezel.top(),
+                notch_w,
+                notch_h,
+            ),
+            4.0,
+            4.0,
+            &paint,
+        );
+    }
+
+    // 屏幕里的截图内容：浅色卡片 + 标题栏圆点 + 几行占位文字。
+    let radius = (settings.corner_radius as f32 * 0.42).clamp(0.0, 18.0);
+    let paper = if settings.material {
+        skia_safe::Color::from_argb(246, 252, 253, 255)
+    } else {
+        skia_safe::Color::from_argb(255, 255, 255, 255)
+    };
+    paint.set_color(paper);
+    canvas.draw_round_rect(screen, radius, radius, &paint);
+    if !dark {
+        paint.set_style(PaintStyle::Stroke);
+        paint.set_stroke_width(1.0);
+        paint.set_color(skia_color(theme.border.with_alpha(120)));
+        canvas.draw_round_rect(screen, radius, radius, &paint);
+        paint.set_style(PaintStyle::Fill);
+    }
+
+    let bar_h = (screen.height() * 0.12).clamp(9.0, 18.0);
+    paint.set_color(skia_safe::Color::from_argb(255, 238, 240, 245));
+    canvas.draw_rect(
+        Rect::from_xywh(screen.left(), screen.top(), screen.width(), bar_h),
+        &paint,
+    );
+    let dot_r = (bar_h * 0.20).max(1.4);
+    for (index, color) in [(255, 96, 92), (255, 190, 70), (70, 190, 100)]
+        .into_iter()
+        .enumerate()
+    {
+        paint.set_color(skia_safe::Color::from_argb(255, color.0, color.1, color.2));
+        canvas.draw_circle(
+            (
+                screen.left() + 8.0 + index as f32 * dot_r * 3.6,
+                screen.top() + bar_h * 0.5,
+            ),
+            dot_r,
+            &paint,
+        );
+    }
+
+    // 内容骨架：左侧一条强调色竖条，右侧标题和段落线。
+    let content_x = screen.left() + screen.width() * 0.12;
+    let content_w = screen.width() * 0.76;
+    let top = screen.top() + bar_h + screen.height() * 0.10;
+    paint.set_color(skia_safe::Color::from_argb(255, 0, 113, 227));
+    canvas.draw_round_rect(
+        Rect::from_xywh(
+            content_x,
+            top,
+            (content_w * 0.08).max(3.0),
+            (screen.height() * 0.10).max(4.0),
+        ),
+        2.0,
+        2.0,
+        &paint,
+    );
+    paint.set_color(skia_safe::Color::from_argb(255, 210, 214, 222));
+    for line in 0..4 {
+        let y = top + line as f32 * (screen.height() * 0.095);
+        let w = content_w
+            * if line == 0 {
+                0.44
+            } else {
+                0.68 - line as f32 * 0.04
+            };
+        canvas.draw_round_rect(Rect::from_xywh(content_x, y, w, 2.0), 1.0, 1.0, &paint);
+    }
+    // 右下角一小块渐变色的示意图，不要让预览看起来像纯文字稿。
+    paint.set_color(skia_safe::Color::from_argb(255, 225, 234, 247));
+    canvas.draw_round_rect(
+        Rect::from_xywh(
+            content_x + content_w * 0.58,
+            top + screen.height() * 0.24,
+            content_w * 0.26,
+            screen.height() * 0.18,
+        ),
+        3.0,
+        3.0,
+        &paint,
+    );
+
+    // 底部参数摘要。
+    let caption = if shell_on {
+        format!(
+            "{}  ·  阴影 {} pt  ·  圆角 {} pt{}",
+            resolved.label(),
+            settings.shadow_size,
+            settings.corner_radius,
+            if settings.material {
+                "  ·  毛玻璃"
+            } else {
+                ""
+            }
+        )
+    } else {
+        format!(
+            "无壳  ·  阴影 {} pt  ·  圆角 {} pt{}",
+            settings.shadow_size,
+            settings.corner_radius,
+            if settings.material {
+                "  ·  毛玻璃"
+            } else {
+                ""
+            }
+        )
+    };
+    text_fit(
+        canvas,
+        &caption,
+        stage.left() + 18.0,
+        stage.bottom() - 16.0,
+        11.0,
+        Color::rgba(190, 198, 210, 230),
+        stage.width() - 72.0,
+    );
+
+    // 右上角显示当前是否是自动匹配。
+    let mode = if body == fraqon_config::ShellModel::Auto {
+        fraqon_i18n::tr("自动匹配")
+    } else {
+        fraqon_i18n::tr("指定机型")
+    };
+    text(
+        canvas,
+        mode,
+        stage.right() - 18.0 - ui_font(10.5, false).measure_str(mode, None).0,
+        stage.top() + 25.0,
+        10.5,
+        false,
+        if dark {
+            Color::rgba(190, 198, 210, 210)
+        } else {
+            theme.text_secondary
+        },
+    );
+    canvas.restore();
+}
+
 fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
     let theme = scene.theme;
     if matches!(row.kind, RowKind::Update) {
         draw_update_row(canvas, row, scene);
+        return;
+    }
+    if matches!(row.kind, RowKind::Preview) {
+        draw_effects_preview(canvas, row, scene.settings, theme);
         return;
     }
     let settings = scene.settings;
@@ -2038,6 +2547,25 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             );
         }
         RowKind::Action => {
+            if matches!(row.item, PrefsItem::ColorTemplate) {
+                // 模板行：按钮左边显示当前模板，省得用户点开才知道里面是什么。
+                let label_w = ui_font(13.0, false).measure_str(&row.label, None).0;
+                let text_x = (row.row.left() + 18.0 + label_w + 16.0).max(row.row.left() + 96.0);
+                let shown = elide_middle(
+                    &settings.color_template,
+                    (row.control.left() - text_x - 8.0).max(40.0),
+                    11.0,
+                );
+                text(
+                    canvas,
+                    &shown,
+                    text_x,
+                    cy + 4.0,
+                    11.0,
+                    false,
+                    theme.text_secondary,
+                );
+            }
             // 紧凑行里的按钮：描边胶囊，文字居中。
             let mut paint = Paint::default();
             paint.set_anti_alias(true);
@@ -2054,6 +2582,8 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
             let label = match row.item {
                 PrefsItem::ClipExclude => fraqon_i18n::t(fraqon_i18n::Key::ClipPickShort),
                 PrefsItem::OpenPluginsDir => fraqon_i18n::tr("打开"),
+                PrefsItem::ColorTemplate => fraqon_i18n::tr("编辑…"),
+                PrefsItem::ResetToolbarPos => fraqon_i18n::tr("重置"),
                 _ => fraqon_i18n::tr("恢复默认"),
             };
             let font = ui_font(12.5, false);
@@ -2084,6 +2614,7 @@ fn draw_row(canvas: &Canvas, row: &Row, scene: &PrefsScene, hovered: bool) {
         RowKind::Label => {}
         // 检查更新在 `draw_update_row` 里已经整行画完并提前返回。
         RowKind::Update => {}
+        RowKind::Preview => {}
         RowKind::Slider => {
             let value = slider_value(row.item, settings);
             let suffix = match row.item {
@@ -2168,7 +2699,13 @@ fn toggle_value(item: PrefsItem, settings: &Settings, plugins: &[PluginInfo]) ->
         PrefsItem::Crosshair => settings.crosshair,
         PrefsItem::CaptureCursor => settings.capture_cursor,
         PrefsItem::RecordMic => settings.record_mic,
+        PrefsItem::RecordCamera => settings.record_camera,
+        PrefsItem::RecordClicks => settings.record_clicks,
         PrefsItem::RecordSystemAudio => settings.record_system_audio,
+        PrefsItem::ColorIncludeName => settings.color_include_name,
+        PrefsItem::OcrJoinLines => settings.ocr_join_lines,
+        PrefsItem::OcrTidyPunct => settings.ocr_tidy_punct,
+        PrefsItem::OcrQr => settings.ocr_qr,
         PrefsItem::Sound => settings.sound,
         PrefsItem::Shadow => settings.shadow,
         PrefsItem::Material => settings.material,
@@ -2189,6 +2726,11 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
         PrefsItem::Theme(_) => pick(ThemeMode::ALL.iter().position(|t| *t == settings.theme)),
         PrefsItem::Lang(_) => pick(Lang::ALL.iter().position(|l| *l == settings.lang)),
         PrefsItem::Format(_) => pick(SaveFormat::ALL.iter().position(|f| *f == settings.format)),
+        PrefsItem::ToolbarDelay(_) => pick(
+            fraqon_config::TOOLBAR_DELAYS
+                .iter()
+                .position(|ms| *ms == settings.toolbar_delay_ms),
+        ),
         PrefsItem::RecordFormat(_) => pick(
             fraqon_config::RecordFormat::ALL
                 .iter()
@@ -2199,6 +2741,26 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
                 .iter()
                 .position(|f| *f == settings.record_fps),
         ),
+        PrefsItem::ShellModel(_) => pick(
+            fraqon_config::ShellModel::ALL
+                .iter()
+                .position(|m| *m == settings.shell_model),
+        ),
+        PrefsItem::TranslateTarget(_) => pick(
+            fraqon_config::TranslateLang::ALL
+                .iter()
+                .position(|l| *l == settings.translate_target),
+        ),
+        PrefsItem::ColorSpace(_) => pick(
+            fraqon_core::color::ColorSpace::ALL
+                .iter()
+                .position(|space| *space == settings.color_space),
+        ),
+        PrefsItem::ColorPreset(_) => pick(
+            fraqon_core::color::ColorPreset::ALL
+                .iter()
+                .position(|preset| *preset == settings.color_preset),
+        ),
         PrefsItem::RecordScale(_) => pick(
             fraqon_config::RECORD_SCALES
                 .iter()
@@ -2208,6 +2770,11 @@ fn segment_value(item: PrefsItem, settings: &Settings) -> usize {
             DefaultTool::ALL
                 .iter()
                 .position(|t| *t == settings.default_tool),
+        ),
+        PrefsItem::AnnotateFont(_) => pick(
+            fraqon_core::annotate::TextFont::ALL
+                .iter()
+                .position(|f| *f == settings.text_font),
         ),
         PrefsItem::ShadowColor(_) => pick(
             ShadowColor::ALL
@@ -2252,6 +2819,10 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
             .collect(),
         PrefsItem::Lang(_) => Lang::ALL.iter().map(|l| l.code()).collect(),
         PrefsItem::Format(_) => SaveFormat::ALL.iter().map(|f| f.label()).collect(),
+        PrefsItem::ToolbarDelay(_) => ["关闭", "0.2 秒", "0.5 秒", "1 秒"]
+            .iter()
+            .map(|label| fraqon_i18n::tr(*label))
+            .collect(),
         PrefsItem::RecordFormat(_) => fraqon_config::RecordFormat::ALL
             .iter()
             .map(|f| f.label())
@@ -2264,6 +2835,22 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
                 _ => "30",
             })
             .collect(),
+        PrefsItem::ShellModel(_) => fraqon_config::ShellModel::ALL
+            .iter()
+            .map(|m| m.label())
+            .collect(),
+        PrefsItem::TranslateTarget(_) => fraqon_config::TranslateLang::ALL
+            .iter()
+            .map(|l| fraqon_i18n::tr(l.label()))
+            .collect(),
+        PrefsItem::ColorSpace(_) => fraqon_core::color::ColorSpace::ALL
+            .iter()
+            .map(|space| fraqon_i18n::tr(space.label()))
+            .collect(),
+        PrefsItem::ColorPreset(_) => fraqon_core::color::ColorPreset::ALL
+            .iter()
+            .map(|preset| fraqon_i18n::tr(preset.label()))
+            .collect(),
         PrefsItem::RecordScale(_) => fraqon_config::RECORD_SCALES
             .iter()
             .map(|s| match s {
@@ -2275,6 +2862,10 @@ fn segment_labels(item: PrefsItem) -> Vec<&'static str> {
         PrefsItem::Tool(_) => DefaultTool::ALL
             .iter()
             .map(|t| fraqon_i18n::tr(t.label()))
+            .collect(),
+        PrefsItem::AnnotateFont(_) => fraqon_core::annotate::TextFont::ALL
+            .iter()
+            .map(|f| fraqon_i18n::tr(f.label()))
             .collect(),
         PrefsItem::ShadowColor(_) => ShadowColor::ALL
             .iter()
@@ -2421,7 +3012,7 @@ fn draw_select_popup(canvas: &Canvas, layout: &Layout, open: PrefsItem, scene: &
     // 阴影做一点点，浮起感靠层次而不是描边。
     let mut shadow = Paint::default();
     shadow.set_anti_alias(true);
-    shadow.set_color(skia_safe::Color::from_argb(56, 0, 0, 0));
+    shadow.set_color(skia_safe::Color::from_argb(0, 0, 0, 56));
     canvas.draw_round_rect(
         Rect::from_xywh(
             rect.left() + 1.0,
@@ -2980,7 +3571,7 @@ mod tests {
                     continue;
                 }
                 // 纯文字行（关于页的发布信息、插件命令清单）也不接受点击。
-                if matches!(row.kind, RowKind::Label) {
+                if matches!(row.kind, RowKind::Label | RowKind::Preview) {
                     continue;
                 }
                 let max = max_scroll(tab, &[], None);

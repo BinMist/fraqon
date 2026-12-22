@@ -5,9 +5,7 @@
 //! 视觉对齐参考图：分组之间一条细线、行高 34 pt、快捷键提示右对齐浅灰。
 
 use fraqon_ui::Theme;
-use skia_safe::{
-    AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, RRect, Rect,
-};
+use skia_safe::{AlphaType, Canvas, ColorType, ImageInfo, Paint, PaintStyle, RRect, Rect};
 
 use crate::annotate::{latin_font, ui_font};
 
@@ -52,15 +50,21 @@ pub struct Entry {
 }
 
 /// 当前菜单内容。预设尺寸随偏好变化，所以每次打开都重新拼一遍。
-pub fn entries(keys: &fraqon_config::Hotkeys, recording: bool) -> Vec<Entry> {
+pub fn entries(keys: &fraqon_config::Hotkeys, recording: bool, paused: bool) -> Vec<Entry> {
     use fraqon_config::HotkeySlot;
-    use fraqon_i18n::{t, Key};
+    use fraqon_i18n::{Key, t};
     let hint = |slot: HotkeySlot| Some(keys_slot(keys, slot));
-    vec![
+    let mut entries = vec![
         Entry {
             label: t(Key::TrayPrefs).into(),
             hint: None,
             id: "prefs",
+            section: true,
+        },
+        Entry {
+            label: "打开标注文档…".into(),
+            hint: None,
+            id: "opendoc",
             section: true,
         },
         Entry {
@@ -175,7 +179,27 @@ pub fn entries(keys: &fraqon_config::Hotkeys, recording: bool) -> Vec<Entry> {
             id: "quit",
             section: true,
         },
-    ]
+    ];
+    if recording {
+        let at = entries
+            .iter()
+            .position(|entry| entry.id == "recordarea")
+            .unwrap_or(entries.len());
+        entries.insert(
+            at,
+            Entry {
+                label: if paused {
+                    fraqon_i18n::tr("继续录屏").to_owned()
+                } else {
+                    fraqon_i18n::tr("暂停录屏").to_owned()
+                },
+                hint: hint(HotkeySlot::RecordPause),
+                id: "recordpause",
+                section: false,
+            },
+        );
+    }
+    entries
 }
 
 /// 面板本体高度（不含阴影边距）。
@@ -186,10 +210,7 @@ pub fn panel_height(entries: &[Entry]) -> f32 {
 
 /// 整窗尺寸：面板 + 阴影边距。
 pub fn window_size(entries: &[Entry]) -> (f32, f32) {
-    (
-        PANEL_W + OUTER * 2.0,
-        panel_height(entries) + OUTER * 2.0,
-    )
+    (PANEL_W + OUTER * 2.0, panel_height(entries) + OUTER * 2.0)
 }
 
 /// 每条菜单项在窗口坐标下的矩形（已含阴影边距的平移）。
@@ -200,12 +221,7 @@ pub fn rows(entries: &[Entry]) -> Vec<Rect> {
         if entry.section {
             y += SECTION_GAP;
         }
-        list.push(Rect::from_xywh(
-            OUTER + 6.0,
-            y,
-            PANEL_W - 12.0,
-            ROW_H,
-        ));
+        list.push(Rect::from_xywh(OUTER + 6.0, y, PANEL_W - 12.0, ROW_H));
         y += ROW_H;
     }
     list
@@ -216,7 +232,9 @@ pub fn hit(entries: &[Entry], x: f32, y: f32) -> Option<&'static str> {
     rows(entries)
         .into_iter()
         .zip(entries)
-        .find(|(rect, _)| x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom())
+        .find(|(rect, _)| {
+            x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom()
+        })
         .map(|(_, entry)| entry.id)
 }
 
@@ -242,7 +260,9 @@ pub fn render(
     // SAFETY: `u32` 无填充、对齐高于 `u8`，按字节视图重解释安全；长度固定。
     let bytes =
         unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), dst.len() * 4) };
-    let Some(mut surface) = skia_safe::surfaces::wrap_pixels(&info, bytes, width as usize * 4, None) else {
+    let Some(mut surface) =
+        skia_safe::surfaces::wrap_pixels(&info, bytes, width as usize * 4, None)
+    else {
         return;
     };
 
@@ -304,11 +324,7 @@ pub fn render(
     for (index, (entry, rect)) in entries.iter().zip(&row_rects).enumerate() {
         if entry.section {
             let y = rect.top() - SECTION_GAP * 0.5;
-            canvas.draw_line(
-                (OUTER + PAD_X, y),
-                (OUTER + PANEL_W - PAD_X, y),
-                &divider,
-            );
+            canvas.draw_line((OUTER + PAD_X, y), (OUTER + PANEL_W - PAD_X, y), &divider);
         }
         if hover == Some(index) {
             let mut hot = Paint::default();
@@ -320,10 +336,7 @@ pub fn render(
                 theme.surface_raised.g,
                 theme.surface_raised.b,
             ));
-            canvas.draw_rrect(
-                RRect::new_rect_xy(*rect, 7.0, 7.0),
-                &hot,
-            );
+            canvas.draw_rrect(RRect::new_rect_xy(*rect, 7.0, 7.0), &hot);
         }
         text(
             canvas,
@@ -344,21 +357,20 @@ pub fn render(
                 theme.text_secondary.g,
                 theme.text_secondary.b,
             ));
-            canvas.draw_str(hint, (rect.right() - 10.0 - width, rect.top() + ROW_H * 0.5 + 4.5), &font, &paint);
+            canvas.draw_str(
+                hint,
+                (rect.right() - 10.0 - width, rect.top() + ROW_H * 0.5 + 4.5),
+                &font,
+                &paint,
+            );
         }
     }
-
 }
 
 fn text(canvas: &Canvas, value: &str, x: f32, baseline: f32, size: f32, color: fraqon_ui::Color) {
     let font = ui_font(size, false);
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
-    paint.set_color(skia_safe::Color::from_argb(
-        255,
-        color.r,
-        color.g,
-        color.b,
-    ));
+    paint.set_color(skia_safe::Color::from_argb(255, color.r, color.g, color.b));
     canvas.draw_str(value, (x, baseline), &font, &paint);
 }

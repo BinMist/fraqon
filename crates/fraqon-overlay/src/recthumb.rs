@@ -3,7 +3,7 @@
 //! 对齐 macOS 原生录屏：录完不抢前台，只在屏幕右下角浮一张小预览；
 //! 点它才进入后处理，几秒不点就自己收回。这里只画，不建窗。
 
-use skia_safe::{Image, ImageInfo, Paint, Rect, RRect};
+use skia_safe::{Image, ImageInfo, Paint, RRect, Rect};
 
 use fraqon_ui::Color;
 
@@ -88,10 +88,7 @@ pub fn render(dst: &mut [u32], width: usize, height: usize, scale: f32, scene: &
         fill.set_anti_alias(true);
         fill.set_color(skia_color(Color::rgba(20, 20, 22, 150)));
         canvas.draw_rrect(
-            RRect::new_rect_radii(
-                close,
-                &[skia_safe::Point::new(CLOSE / 2.0, CLOSE / 2.0); 4],
-            ),
+            RRect::new_rect_radii(close, &[skia_safe::Point::new(CLOSE / 2.0, CLOSE / 2.0); 4]),
             &fill,
         );
         let center = close.center();

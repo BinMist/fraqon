@@ -254,7 +254,13 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     }
 
     if scene.close {
-        stroke_round(canvas, layout.close, layout.close.height() / 2.0, scene.theme.border, 1.0);
+        stroke_round(
+            canvas,
+            layout.close,
+            layout.close.height() / 2.0,
+            scene.theme.border,
+            1.0,
+        );
         let cx = layout.close.left() + layout.close.width() / 2.0;
         let cy = layout.close.top() + layout.close.height() / 2.0;
         let mut paint = Paint::default();

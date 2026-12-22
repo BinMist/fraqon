@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use fraqon_core::color::{ColorPreset, ColorSpace};
+
 /// 界面明暗。默认跟随系统。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,7 +101,7 @@ impl Lang {
     }
 }
 
-/// 图片格式。`Png` 无损，另外两种按质量参数编码。
+/// 图片格式。PNG 与 TIFF 无损，JPEG 按质量编码；WebP 走 VP8L 无损。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SaveFormat {
@@ -107,6 +109,93 @@ pub enum SaveFormat {
     Png,
     Jpeg,
     Webp,
+    /// 印刷与排版流程常用的无损位图；用 LZW 压缩，体积远小于未压缩 TIFF。
+    Tiff,
+}
+
+/// 带壳截图的机型。`Auto` 按成品宽高比挑最接近的一台；具体外形参数在
+/// `fraqon-overlay::shell` 里，配置层只存名字和屏幕比例。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellModel {
+    #[default]
+    Auto,
+    MacBookAir13,
+    MacBookPro14,
+    MacBookPro16,
+    Imac24,
+    StudioDisplay,
+    IPhone15Pro,
+    IPhone16ProMax,
+    IPhone17ProMax,
+    IPadPro11,
+    IPadPro13,
+}
+
+impl ShellModel {
+    pub const ALL: [ShellModel; 11] = [
+        ShellModel::Auto,
+        ShellModel::MacBookAir13,
+        ShellModel::MacBookPro14,
+        ShellModel::MacBookPro16,
+        ShellModel::Imac24,
+        ShellModel::StudioDisplay,
+        ShellModel::IPhone15Pro,
+        ShellModel::IPhone16ProMax,
+        ShellModel::IPhone17ProMax,
+        ShellModel::IPadPro11,
+        ShellModel::IPadPro13,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ShellModel::Auto => "自动匹配",
+            ShellModel::MacBookAir13 => "MacBook Air 13″",
+            ShellModel::MacBookPro14 => "MacBook Pro 14″",
+            ShellModel::MacBookPro16 => "MacBook Pro 16″",
+            ShellModel::Imac24 => "iMac 24″",
+            ShellModel::StudioDisplay => "Studio Display",
+            ShellModel::IPhone15Pro => "iPhone 15 Pro",
+            ShellModel::IPhone16ProMax => "iPhone 16 Pro Max",
+            ShellModel::IPhone17ProMax => "iPhone 17 Pro Max",
+            ShellModel::IPadPro11 => "iPad Pro 11″",
+            ShellModel::IPadPro13 => "iPad Pro 13″",
+        }
+    }
+
+    /// 屏幕宽 / 高。`Auto` 没有固定比例。
+    pub const fn aspect(self) -> Option<f32> {
+        match self {
+            ShellModel::Auto => None,
+            ShellModel::MacBookAir13 | ShellModel::MacBookPro14 | ShellModel::MacBookPro16 => {
+                Some(1.6)
+            }
+            ShellModel::Imac24 | ShellModel::StudioDisplay => Some(16.0 / 9.0),
+            ShellModel::IPhone15Pro => Some(393.0 / 852.0),
+            ShellModel::IPhone16ProMax | ShellModel::IPhone17ProMax => Some(440.0 / 956.0),
+            ShellModel::IPadPro11 => Some(1668.0 / 2388.0),
+            ShellModel::IPadPro13 => Some(2064.0 / 2752.0),
+        }
+    }
+
+    /// 把 `Auto` 落成具体机型：比较宽高比的对数距离，避免竖图被挑成宽屏。
+    pub fn resolve(self, width: u32, height: u32) -> ShellModel {
+        if self != ShellModel::Auto {
+            return self;
+        }
+        let aspect = width.max(1) as f32 / height.max(1) as f32;
+        ShellModel::ALL
+            .iter()
+            .copied()
+            .filter_map(|model| model.aspect().map(|model_aspect| (model, model_aspect)))
+            .min_by(|(_, a), (_, b)| {
+                (aspect.ln() - a.ln())
+                    .abs()
+                    .total_cmp(&(aspect.ln() - b.ln()).abs())
+            })
+            .map(|(model, _)| model)
+            .unwrap_or(ShellModel::MacBookPro14)
+    }
 }
 
 /// 录屏落盘格式。动图三种（GIF / APNG / 动图 WebP）都是「先录 MP4 再抽帧转码」，
@@ -175,13 +264,19 @@ pub const RECORD_FPS: [u8; 3] = [15, 30, 60];
 pub const RECORD_SCALES: [u8; 3] = [100, 75, 50];
 
 impl SaveFormat {
-    pub const ALL: [SaveFormat; 3] = [SaveFormat::Png, SaveFormat::Jpeg, SaveFormat::Webp];
+    pub const ALL: [SaveFormat; 4] = [
+        SaveFormat::Png,
+        SaveFormat::Jpeg,
+        SaveFormat::Webp,
+        SaveFormat::Tiff,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             SaveFormat::Png => "PNG",
             SaveFormat::Jpeg => "JPEG",
             SaveFormat::Webp => "WebP",
+            SaveFormat::Tiff => "TIFF",
         }
     }
 
@@ -190,10 +285,11 @@ impl SaveFormat {
             SaveFormat::Png => "png",
             SaveFormat::Jpeg => "jpg",
             SaveFormat::Webp => "webp",
+            SaveFormat::Tiff => "tif",
         }
     }
 
-    /// 有损格式才有质量参数。PNG 与 WebP 都是无损（WebP 走 VP8L），置灰滑块。
+    /// 有损格式才有质量参数。PNG / TIFF / WebP 都无损（WebP 走 VP8L），置灰滑块。
     pub const fn is_lossy(self) -> bool {
         matches!(self, SaveFormat::Jpeg)
     }
@@ -368,10 +464,12 @@ pub enum HotkeySlot {
     Search,
     /// 命令面板：内置命令 + 插件命令。
     Palette,
+    /// 录屏时暂停 / 继续。只在录制中有意义。
+    RecordPause,
 }
 
 impl HotkeySlot {
-    pub const ALL: [HotkeySlot; 21] = [
+    pub const ALL: [HotkeySlot; 22] = [
         HotkeySlot::Area,
         HotkeySlot::Window,
         HotkeySlot::Preset,
@@ -393,6 +491,7 @@ impl HotkeySlot {
         HotkeySlot::NewNote,
         HotkeySlot::Search,
         HotkeySlot::Palette,
+        HotkeySlot::RecordPause,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -418,6 +517,7 @@ impl HotkeySlot {
             HotkeySlot::NewNote => "新建便签",
             HotkeySlot::Search => "全局搜索",
             HotkeySlot::Palette => "命令面板",
+            HotkeySlot::RecordPause => "暂停 / 继续录屏",
         }
     }
 
@@ -453,6 +553,7 @@ impl HotkeySlot {
             HotkeySlot::NewNote => 19,
             HotkeySlot::Search => 20,
             HotkeySlot::Palette => 21,
+            HotkeySlot::RecordPause => 22,
         }
     }
 
@@ -479,6 +580,7 @@ impl HotkeySlot {
             HotkeySlot::NewNote => &keys.new_note,
             HotkeySlot::Search => &keys.search,
             HotkeySlot::Palette => &keys.palette,
+            HotkeySlot::RecordPause => &keys.record_pause,
         }
     }
 
@@ -505,6 +607,7 @@ impl HotkeySlot {
             HotkeySlot::NewNote => keys.new_note = combo,
             HotkeySlot::Search => keys.search = combo,
             HotkeySlot::Palette => keys.palette = combo,
+            HotkeySlot::RecordPause => keys.record_pause = combo,
         }
     }
 }
@@ -534,6 +637,7 @@ pub struct Hotkeys {
     pub new_note: KeyCombo,
     pub search: KeyCombo,
     pub palette: KeyCombo,
+    pub record_pause: KeyCombo,
 }
 
 impl Hotkeys {
@@ -592,6 +696,7 @@ impl Default for Hotkeys {
             new_note: KeyCombo::new("Alt+N"),
             search: KeyCombo::new("Alt+K"),
             palette: KeyCombo::new("Alt+P"),
+            record_pause: KeyCombo::new("Alt+Shift+P"),
         }
     }
 }
@@ -680,6 +785,72 @@ impl ShelfSize {
 /// 剪贴板保留时长可选档位（小时）。
 pub const CLIP_KEEP_OPTIONS: [u32; 5] = [1, 8, 24, 72, 168];
 
+/// 截图翻译的目标语言。用 BCP-47 标识交给系统 Translation，界面上只显示常用名。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslateLang {
+    #[default]
+    ZhHans,
+    ZhHant,
+    En,
+    Ja,
+    Ko,
+    Fr,
+    De,
+    Es,
+    Ru,
+    Pt,
+    It,
+}
+
+impl TranslateLang {
+    pub const ALL: [TranslateLang; 11] = [
+        TranslateLang::ZhHans,
+        TranslateLang::ZhHant,
+        TranslateLang::En,
+        TranslateLang::Ja,
+        TranslateLang::Ko,
+        TranslateLang::Fr,
+        TranslateLang::De,
+        TranslateLang::Es,
+        TranslateLang::Ru,
+        TranslateLang::Pt,
+        TranslateLang::It,
+    ];
+
+    pub const fn identifier(self) -> &'static str {
+        match self {
+            TranslateLang::ZhHans => "zh-Hans",
+            TranslateLang::ZhHant => "zh-Hant",
+            TranslateLang::En => "en",
+            TranslateLang::Ja => "ja",
+            TranslateLang::Ko => "ko",
+            TranslateLang::Fr => "fr",
+            TranslateLang::De => "de",
+            TranslateLang::Es => "es",
+            TranslateLang::Ru => "ru",
+            TranslateLang::Pt => "pt",
+            TranslateLang::It => "it",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            TranslateLang::ZhHans => "简体中文",
+            TranslateLang::ZhHant => "繁体中文",
+            TranslateLang::En => "英语",
+            TranslateLang::Ja => "日语",
+            TranslateLang::Ko => "韩语",
+            TranslateLang::Fr => "法语",
+            TranslateLang::De => "德语",
+            TranslateLang::Es => "西班牙语",
+            TranslateLang::Ru => "俄语",
+            TranslateLang::Pt => "葡萄牙语",
+            TranslateLang::It => "意大利语",
+        }
+    }
+}
+
 /// 全部偏好。字段都带 `#[serde(default)]`，所以旧版本配置里缺的键会取默认值，
 /// 不会因为「多了一个字段」就整份读不出来。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -727,9 +898,36 @@ pub struct Settings {
     pub record_fps: u8,
     /// 录屏输出尺寸百分比，取值来自 [`RECORD_SCALES`]。
     pub record_scale: u8,
+    /// 录屏时在画面右下角叠一个摄像头浮窗。
+    pub record_camera: bool,
+    /// 录屏时在鼠标点击处画一圈涟漪。
+    pub record_clicks: bool,
+    /// 带壳截图的机型；`Auto` 按成品比例自动挑。
+    pub shell_model: ShellModel,
+    /// OCR 结果是否把每行拼成一段（中文直接相连，英文补空格）。
+    pub ocr_join_lines: bool,
+    /// OCR 结果是否整理中英文标点与多余空格。
+    pub ocr_tidy_punct: bool,
+    /// OCR 时同时识别二维码 / 条形码内容。
+    pub ocr_qr: bool,
+    /// 截图翻译的目标语言。
+    pub translate_target: TranslateLang,
+    /// 取色输出按哪个色彩空间换算。
+    pub color_space: ColorSpace,
+    /// 取色快捷输出使用的预设格式（T 键）。
+    pub color_preset: ColorPreset,
+    /// 数值格式后面是否追加色名。
+    pub color_include_name: bool,
+    /// 自定义格式模板，占位符见 `fraqon_core::color::expand`。
+    pub color_template: String,
     /// 按下截图键后等几秒再抓帧，给用户时间摆出要截的画面。0 = 立即。
     /// 取值只认 `CAPTURE_DELAYS` 里的档位。
     pub capture_delay: u8,
+    /// 选区确认后等多久再弹出工具条。0 = 立即。
+    /// 取值只认 `TOOLBAR_DELAYS` 里的档位。
+    pub toolbar_delay_ms: u16,
+    /// 工具条相对默认位置的偏移（逻辑点）。用户拖过工具条后记住。
+    pub toolbar_offset: [i16; 2],
     /// 预设区域用第几档尺寸，`PRESET_SIZES` 的下标。
     pub preset_size: u8,
     /// 抓帧完成时播一声系统音效。
@@ -742,6 +940,8 @@ pub struct Settings {
     /// 有损格式的质量，30–100。
     pub quality: u8,
     pub default_tool: DefaultTool,
+    /// 标注文字默认字体；每条新文字落笔时沿用，已在图上的文字保留自己的字体。
+    pub text_font: fraqon_core::annotate::TextFont,
     /// 成品四周加圆角（0 表示不加）。
     pub corner_radius: u8,
     /// 成品四周加投影。
@@ -823,7 +1023,20 @@ impl Default for Settings {
             record_format: RecordFormat::Mp4,
             record_fps: 30,
             record_scale: 100,
+            record_camera: false,
+            record_clicks: false,
+            shell_model: ShellModel::Auto,
+            ocr_join_lines: true,
+            ocr_tidy_punct: true,
+            ocr_qr: true,
+            translate_target: TranslateLang::ZhHans,
+            color_space: ColorSpace::Native,
+            color_preset: ColorPreset::Hex,
+            color_include_name: false,
+            color_template: fraqon_core::color::DEFAULT_TEMPLATE.to_owned(),
             capture_delay: 0,
+            toolbar_delay_ms: 200,
+            toolbar_offset: [0, 0],
             preset_size: 0,
             sound: true,
             auto_save: true,
@@ -831,6 +1044,7 @@ impl Default for Settings {
             format: SaveFormat::Png,
             quality: 92,
             default_tool: DefaultTool::Rect,
+            text_font: fraqon_core::annotate::TextFont::Sans,
             corner_radius: 0,
             shadow: false,
             shadow_size: 24,
@@ -868,24 +1082,33 @@ pub const MAX_PIN_CORNER: u8 = 24;
 pub const MIN_PIN_ALPHA: u8 = 20;
 /// 圆角上限。40 pt 已经把 13 英寸屏上的一张全屏截图磨成胶囊了。
 pub const MAX_CORNER: u8 = 40;
-/// 默认键位：1 矩形、2 箭头、3 文字、4 椭圆、5 画笔、6 荧光笔、7 马赛克。
+/// 默认键位：1 矩形、2 椭圆、3 文字、4 箭头、5 画笔、6 荧光笔、7 马赛克、8 局部放大。
 /// 和 M3 以来一直用的手感一致，改键只影响之后的行为。
-pub const DEFAULT_TOOL_KEYS: &str = "1234567";
+pub const DEFAULT_TOOL_KEYS: &str = "12345678";
 /// 能用的键位字符：只给数字。字母会和「输入文字」抢，功能键又不够直观。
 pub const TOOL_KEY_CHARS: [char; 9] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
-/// 工具键位。长度固定 7，每个字符互不相同且都在 [`TOOL_KEY_CHARS`] 里，
+/// 工具键位长度。新增局部放大后从 7 涨到 8。
+pub const TOOL_KEY_COUNT: usize = 8;
+
+/// 工具键位。长度固定 8，每个字符互不相同且都在 [`TOOL_KEY_CHARS`] 里，
 /// 否则一律回默认——手改 JSON 写错时宁可回到能用的状态，也不要一个按不出来的键。
+///
+/// 旧配置只有 7 个键：保留用户原来的顺序，自动补上第一个空闲数字，
+/// 这样新增工具不会把整套自定义键位重置回默认。
 pub fn sanitize_tool_keys(keys: &str) -> String {
-    let chars: Vec<char> = keys.chars().collect();
-    let ok = chars.len() == 7 && {
-        let mut seen = std::collections::HashSet::new();
-        chars
-            .iter()
-            .all(|c| TOOL_KEY_CHARS.contains(c) && seen.insert(*c))
-    };
-    if ok {
-        keys.to_owned()
+    let mut chars: Vec<char> = keys.chars().collect();
+    let mut seen = std::collections::HashSet::new();
+    let unique = chars
+        .iter()
+        .all(|c| TOOL_KEY_CHARS.contains(c) && seen.insert(*c));
+    if unique && chars.len() == TOOL_KEY_COUNT - 1 {
+        if let Some(free) = TOOL_KEY_CHARS.iter().find(|c| !seen.contains(c)) {
+            chars.push(*free);
+        }
+    }
+    if chars.len() == TOOL_KEY_COUNT && unique {
+        chars.into_iter().collect()
     } else {
         DEFAULT_TOOL_KEYS.to_owned()
     }
@@ -894,7 +1117,7 @@ pub fn sanitize_tool_keys(keys: &str) -> String {
 /// 把第 `index` 个工具的键改成 `key`。别人占着这个键就跟它换位，
 /// 保证七条键位永远互不冲突（否则两个键按出来一个工具，用户会以为坏了）。
 pub fn assign_tool_key(keys: &str, index: usize, key: char) -> String {
-    if index >= 7 || !TOOL_KEY_CHARS.contains(&key) {
+    if index >= TOOL_KEY_COUNT || !TOOL_KEY_CHARS.contains(&key) {
         return sanitize_tool_keys(keys);
     }
     let mut chars: Vec<char> = sanitize_tool_keys(keys).chars().collect();
@@ -923,6 +1146,13 @@ impl Settings {
         if !CAPTURE_DELAYS.contains(&self.capture_delay) {
             self.capture_delay = 0;
         }
+        if !TOOLBAR_DELAYS.contains(&self.toolbar_delay_ms) {
+            self.toolbar_delay_ms = 200;
+        }
+        self.toolbar_offset = [
+            self.toolbar_offset[0].clamp(-2000, 2000),
+            self.toolbar_offset[1].clamp(-2000, 2000),
+        ];
         if let Some([_, _, w, h]) = self.last_region
             && (w <= 1 || h <= 1)
         {
@@ -979,6 +1209,8 @@ impl Settings {
 
 /// 延时装截的可选档位（秒）。0 = 不延时。
 pub const CAPTURE_DELAYS: [u8; 4] = [0, 3, 5, 10];
+/// 工具条延迟弹出的档位（毫秒）。默认 200 ms，够看清选区又不拖沓。
+pub const TOOLBAR_DELAYS: [u16; 4] = [0, 200, 500, 1000];
 
 /// 「预设区域」的四档尺寸，统一 4:3，一眼能估出能装下什么内容。
 pub const PRESET_SIZES: [(u16, u16); 4] = [(400, 300), (480, 360), (600, 450), (800, 600)];
@@ -1078,6 +1310,7 @@ mod tests {
         assert!(settings.auto_save);
         assert_eq!(settings.format, SaveFormat::Png);
         assert_eq!(settings.default_tool, DefaultTool::Rect);
+        assert_eq!(settings.text_font, fraqon_core::annotate::TextFont::Sans);
     }
 
     #[test]
@@ -1099,6 +1332,7 @@ mod tests {
             quality: 71,
             save_dir: Some("/tmp/shots".into()),
             default_tool: DefaultTool::Text,
+            text_font: fraqon_core::annotate::TextFont::Serif,
             ..Settings::default()
         };
         save_to(&path, &settings).expect("save");
@@ -1117,6 +1351,7 @@ mod tests {
         // 没写的键保持默认。
         assert!(settings.auto_save);
         assert_eq!(settings.quality, 92);
+        assert_eq!(settings.text_font, fraqon_core::annotate::TextFont::Sans);
         let _ = std::fs::remove_file(path);
     }
 
@@ -1210,10 +1445,12 @@ mod tests {
         assert_eq!(SaveFormat::Png.extension(), "png");
         assert_eq!(SaveFormat::Jpeg.extension(), "jpg");
         assert_eq!(SaveFormat::Webp.extension(), "webp");
+        assert_eq!(SaveFormat::Tiff.extension(), "tif");
         assert!(!SaveFormat::Png.is_lossy());
         assert!(SaveFormat::Jpeg.is_lossy());
         // WebP 走 VP8L 无损，质量滑块对它不生效。
         assert!(!SaveFormat::Webp.is_lossy());
+        assert!(!SaveFormat::Tiff.is_lossy());
     }
 
     #[test]
@@ -1327,17 +1564,26 @@ mod tests {
     }
 
     #[test]
-    fn tool_keys_are_seven_unique_digits() {
+    fn tool_keys_are_eight_unique_digits() {
         assert_eq!(sanitize_tool_keys(DEFAULT_TOOL_KEYS), DEFAULT_TOOL_KEYS);
         assert_eq!(sanitize_tool_keys("123"), DEFAULT_TOOL_KEYS, "长度不对");
-        assert_eq!(sanitize_tool_keys("1123456"), DEFAULT_TOOL_KEYS, "有重复");
-        assert_eq!(sanitize_tool_keys("123456a"), DEFAULT_TOOL_KEYS, "有字母");
-        assert_eq!(sanitize_tool_keys("2345671"), "2345671", "换顺序是合法的");
+        assert_eq!(sanitize_tool_keys("112345678"), DEFAULT_TOOL_KEYS, "有重复");
+        assert_eq!(sanitize_tool_keys("1234567a"), DEFAULT_TOOL_KEYS, "有字母");
+        assert_eq!(
+            sanitize_tool_keys("2345671"),
+            "23456718",
+            "旧七键配置保留顺序并补第一个空闲数字"
+        );
+        assert_eq!(
+            sanitize_tool_keys("9876543"),
+            "98765431",
+            "补的是没被占用的数字"
+        );
     }
 
     #[test]
     fn assigning_a_key_swaps_with_the_previous_holder() {
-        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, '4'), "4231567");
+        assert_eq!(assign_tool_key(DEFAULT_TOOL_KEYS, 0, '4'), "42315678");
         // 改成自己已有的键，等于没改。
         assert_eq!(
             assign_tool_key(DEFAULT_TOOL_KEYS, 0, '1'),
@@ -1353,13 +1599,13 @@ mod tests {
             DEFAULT_TOOL_KEYS
         );
 
-        // 反复改键之后，仍然是 7 个互不相同的数字。
+        // 反复改键之后，仍然是 8 个互不相同的数字。
         let mut keys = DEFAULT_TOOL_KEYS.to_owned();
-        for index in 0..7 {
+        for index in 0..TOOL_KEY_COUNT {
             keys = assign_tool_key(&keys, index, TOOL_KEY_CHARS[(index + 3) % 9]);
-            assert_eq!(keys.chars().count(), 7);
+            assert_eq!(keys.chars().count(), TOOL_KEY_COUNT);
             let set: std::collections::HashSet<char> = keys.chars().collect();
-            assert_eq!(set.len(), 7);
+            assert_eq!(set.len(), TOOL_KEY_COUNT);
         }
     }
 

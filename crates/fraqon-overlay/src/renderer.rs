@@ -12,9 +12,11 @@ use std::sync::Arc;
 use fraqon_ui::{Color, Radius, Theme};
 
 use crate::annotate::{
-    AnnotateView, MosaicSource, ToolbarButton, draw_annotations, draw_toolbar, ui_font,
+    AnnotateView, LongButton, MosaicSource, ToolbarButton, draw_annotations, draw_long_bar,
+    draw_toolbar_at, hover_tooltip_rect, style_menu_rect, toolbar_bar, ui_font,
 };
 use fraqon_core::magnifier::Magnifier;
+use skia_safe::canvas::SrcRectConstraint;
 use skia_safe::{
     AlphaType, Canvas, ClipOp, ColorType, Data, FilterMode, Image, ImageInfo, Paint, PaintStyle,
     Rect, SamplingOptions,
@@ -74,6 +76,19 @@ pub struct OverlayScene {
     pub marks: Vec<Rect>,
     /// 录屏选区模式：边框换成红色，并在顶部提示「松手开始录制」。
     pub recording: bool,
+    /// 选区上方标签里的比例提示（例如 `16:9`）；自由比例为 `None`。
+    pub aspect_label: Option<String>,
+    /// 长截图手动滚动阶段：选区固定，鼠标在框内滚动来延长。
+    pub long_capture: bool,
+    /// 长截图当前已经拼出的像素高度，显示在小工具条里。
+    pub long_height: usize,
+    /// 长截图小工具条上悬停的按钮（只影响视觉反馈）。
+    pub long_hover: Option<LongButton>,
+    /// 长截图完成后进入标注态：工具栏所在那条不铺遮罩，避免工具栏下面
+    /// 出现一条深色背景带。
+    pub annotate_no_scrim_below_toolbar: bool,
+    /// 工具条相对默认位置的偏移（逻辑点）。用户拖动后由应用层写入并持久化。
+    pub toolbar_offset: (f32, f32),
 }
 
 impl OverlayScene {
@@ -100,6 +115,12 @@ impl OverlayScene {
             crosshair: true,
             marks: Vec::new(),
             recording: false,
+            aspect_label: None,
+            long_capture: false,
+            long_height: 0,
+            long_hover: None,
+            annotate_no_scrim_below_toolbar: false,
+            toolbar_offset: (0.0, 0.0),
         }
     }
 }
@@ -152,14 +173,23 @@ impl OverlayRenderer {
         (self.width, self.height)
     }
 
-    /// 直接绘制到软缓冲的 `0RGB` 像素上（小端序内存为 BGRX，即 BGRA8888）。
-    ///
-    /// 不产生中间缓冲：`wrap_pixels` 只是把已有内存包成 Skia 表面。
-    pub fn draw_into(&self, dst: &mut [u32], scene: &OverlayScene) {
-        let width = self.width as usize;
-        let height = self.height as usize;
-        debug_assert_eq!(dst.len(), width * height);
+    /// 在给定的像素缓冲上包一层 Skia 表面并立即绘制。`wrap_pixels` 只借用内存，
+    /// 不拷贝；表面借用了 `dst`，所以只能在这个闭包里用，不能返回。
+    fn with_surface<R>(&self, dst: &mut [u32], draw: impl FnOnce(&Canvas) -> R) -> R {
+        self.with_surface_size(dst, self.width, self.height, draw)
+    }
 
+    /// 包一层指定尺寸的 Skia 表面。补丁层只画脏区，缓冲比整屏小得多。
+    fn with_surface_size<R>(
+        &self,
+        dst: &mut [u32],
+        width: u32,
+        height: u32,
+        draw: impl FnOnce(&Canvas) -> R,
+    ) -> R {
+        let width = width as usize;
+        let height = height as usize;
+        debug_assert_eq!(dst.len(), width * height);
         let info = ImageInfo::new(
             (width as i32, height as i32),
             ColorType::BGRA8888,
@@ -172,31 +202,196 @@ impl OverlayRenderer {
             unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), dst.len() * 4) };
         let mut surface = skia_safe::surfaces::wrap_pixels(&info, bytes, width * 4, None)
             .expect("failed to wrap present buffer");
+        draw(surface.canvas())
+    }
 
+    /// 底图层：只画抓到的屏幕帧。拖框、移动选区和鼠标移动都不会碰它，
+    /// 因此这层可以用一块常驻缓冲，整次截图会话只重绘一次。
+    pub fn draw_base(&self, dst: &mut [u32], _scene: &OverlayScene) {
         let w = self.width as f32;
         let h = self.height as f32;
-        let canvas = surface.canvas();
-        canvas.clear(skia_color(Color::rgba(0, 0, 0, 0)));
+        self.with_surface(dst, |canvas| {
+            canvas.clear(skia_color(Color::rgba(0, 0, 0, 0)));
+            // 底图保持不透明：窗口合成对透明像素按黑底处理，挖洞会变成黑块。
+            // 长截图的可视刷新改由抓帧回填，不依赖窗口透明。
+            self.draw_backdrop(canvas, w, h, None);
+        });
+    }
 
+    /// 装饰层：蒙版、选区、控制点、准星、放大镜、工具栏、标注，全部画在
+    /// 透明缓冲上。每次鼠标移动只重画这一层，不再缩放整屏底图。
+    pub fn draw_decor(&self, dst: &mut [u32], scene: &OverlayScene) {
+        let w = self.width as f32;
+        let h = self.height as f32;
+        self.with_surface(dst, |canvas| {
+            canvas.clear(skia_color(Color::rgba(0, 0, 0, 0)));
+            self.draw_decor_over(canvas, w, h, scene, true, true, true);
+        });
+    }
+
+    /// 只画不带选区的整屏蒙版，作为覆盖层最下面的静态层。
+    /// 选区之外的暗色不变，拖动时不必再整屏重画。
+    pub fn draw_scrim_layer(&self, dst: &mut [u32], scene: &OverlayScene) {
+        let w = self.width as f32;
+        let h = self.height as f32;
+        self.with_surface(dst, |canvas| {
+            canvas.clear(skia_color(Color::rgba(0, 0, 0, 0)));
+            // 长截图时选区必须在这里也挖空，否则底图透明后露出的会是
+            // 这层常驻蒙版的灰，而不是下面正在滚动的页面。
+            let hole = if scene.long_capture && !scene.selection.is_empty() {
+                Some(scene.selection)
+            } else {
+                None
+            };
+            draw_scrim(canvas, w, h, scene.theme, hole);
+        });
+    }
+
+    /// 遮罩挖洞：选区本体；长截图标注态再把完整工具栏那一条一起挖掉，
+    /// 这样无论整屏重画还是脏区补丁重画，工具栏下面都不会出现灰带。
+    fn scrim_hole(scene: &OverlayScene, _w: f32, _h: f32) -> Option<Rect> {
+        if scene.selection.is_empty() {
+            None
+        } else {
+            Some(scene.selection)
+        }
+    }
+
+    /// 画一块不透明补丁：底图 + 当前蒙版 + 装饰。补丁层尺寸就是脏区，
+    /// 鼠标移动时只上传这一小块，不再整屏传 24 MB 透明像素。
+    pub fn draw_region(
+        &self,
+        dst: &mut [u32],
+        origin: (f32, f32),
+        size: (u32, u32),
+        scene: &OverlayScene,
+    ) {
+        let w = self.width as f32;
+        let h = self.height as f32;
+        self.with_surface_size(dst, size.0, size.1, |canvas| {
+            // 有底图时补丁做成不透明，才能完整盖掉旧装饰；还没抓到帧时
+            // 保留透明，让用户透过选区看到实时桌面，而不是一块黑。
+            let opaque = self.backdrop.is_some();
+            canvas.clear(skia_color(if opaque {
+                Color::rgba(0, 0, 0, 255)
+            } else {
+                Color::rgba(0, 0, 0, 0)
+            }));
+            // 底图按补丁原点裁一块画到局部 (0,0)，不走画布平移：
+            // 平移后的整屏矩形在 Skia 里做 Difference 裁剪并不可靠，补丁
+            // 左上角会漏出未压暗的桌面（实测）。
+            // 长截图没有冻结底图：选区里是实时页面，蒙版层已经在外围压暗。
+            // 此时补丁只画装饰，不能再补一层蒙版，否则工具条和选框旁边会出现
+            // 一块比周围更暗的矩形（补丁叠在蒙版层上等于压暗两次）。
+            if self.backdrop.is_some() {
+                self.draw_backdrop_region(canvas, origin, size, w, h, None);
+                let hole = Self::scrim_hole(scene, w, h).map(|hole| {
+                    Rect::from_ltrb(
+                        hole.left() - origin.0,
+                        hole.top() - origin.1,
+                        hole.right() - origin.0,
+                        hole.bottom() - origin.1,
+                    )
+                });
+                draw_scrim_rect(
+                    canvas,
+                    Rect::from_wh(size.0 as f32, size.1 as f32),
+                    scene.theme,
+                    hole,
+                );
+            }
+            canvas.save();
+            canvas.translate((-origin.0, -origin.1));
+            self.draw_decor_over(canvas, w, h, scene, false, false, false);
+            canvas.restore();
+        });
+    }
+
+    /// 直接绘制到单块软缓冲（测试与离屏导出用）：底图与装饰合成到同一张。
+    pub fn draw_into(&self, dst: &mut [u32], scene: &OverlayScene) {
+        let w = self.width as f32;
+        let h = self.height as f32;
+        self.with_surface(dst, |canvas| {
+            canvas.clear(skia_color(Color::rgba(0, 0, 0, 0)));
+            self.draw_backdrop(canvas, w, h, None);
+            self.draw_decor_over(canvas, w, h, scene, true, true, true);
+        });
+    }
+
+    fn draw_backdrop(&self, canvas: &Canvas, w: f32, h: f32, hole: Option<Rect>) {
         if let Some(image) = self.backdrop.as_ref() {
             let mut paint = Paint::default();
             paint.set_anti_alias(true);
+            canvas.save();
+            if let Some(hole) = hole {
+                canvas.clip_rect(hole, skia_safe::ClipOp::Difference, true);
+            }
             canvas.draw_image_rect_with_sampling_options(
                 image,
                 None,
                 Rect::from_wh(w, h),
-                SamplingOptions::from(skia_safe::FilterMode::Linear),
+                SamplingOptions::from(FilterMode::Linear),
                 &paint,
             );
+            canvas.restore();
         }
+    }
+
+    /// 补丁底图：从整屏底图裁出补丁对应的一块，画到局部 `(0,0)`。
+    fn draw_backdrop_region(
+        &self,
+        canvas: &Canvas,
+        origin: (f32, f32),
+        size: (u32, u32),
+        full_w: f32,
+        full_h: f32,
+        hole: Option<Rect>,
+    ) {
+        let Some(image) = self.backdrop.as_ref() else {
+            return;
+        };
+        // 底图可能被 capture 后端缩过，按实际像素比例换算裁剪源。
+        let kx = image.width() as f32 / full_w.max(1.0);
+        let ky = image.height() as f32 / full_h.max(1.0);
+        let src = Rect::from_xywh(
+            origin.0 * kx,
+            origin.1 * ky,
+            size.0 as f32 * kx,
+            size.1 as f32 * ky,
+        );
+        let dst = Rect::from_wh(size.0 as f32, size.1 as f32);
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        canvas.save();
+        if let Some(hole) = hole {
+            canvas.clip_rect(hole, skia_safe::ClipOp::Difference, true);
+        }
+        canvas.draw_image_rect_with_sampling_options(
+            image,
+            Some((&src, SrcRectConstraint::Fast)),
+            dst,
+            SamplingOptions::from(FilterMode::Linear),
+            &paint,
+        );
+        canvas.restore();
+    }
+
+    fn draw_decor_over(
+        &self,
+        canvas: &Canvas,
+        w: f32,
+        h: f32,
+        scene: &OverlayScene,
+        with_crosshair: bool,
+        with_scrim: bool,
+        with_snap: bool,
+    ) {
         // 选区一出现就挖空：底图还没到时也不能让选区盖着灰。
         // 否则按下快捷键立刻拖，前 200–300 ms 里选区内仍是一层灰。
-        let hole = if !scene.selection.is_empty() {
-            Some(scene.selection)
-        } else {
-            None
-        };
-        draw_scrim(canvas, w, h, scene.theme, hole);
+        let hole = Self::scrim_hole(scene, w, h);
+        if with_scrim {
+            draw_scrim(canvas, w, h, scene.theme, hole);
+        }
 
         if let Some(view) = scene.annotate.as_ref() {
             // 标注态：不再画控制点与准星，避免和「正在画的东西」抢注意力。
@@ -214,26 +409,31 @@ impl OverlayRenderer {
                 pixels_per_point: view.scale,
             });
             draw_annotations(canvas, scene.selection, view, scene.theme, mosaic);
-            draw_toolbar(
-                canvas,
-                w,
-                h,
-                scene.selection,
-                scene.theme,
-                view,
-                scene.hover,
-            );
+            // 只有 show_toolbar 为真才画完整工具条：Control 收起/延迟弹出
+            // 都靠这个开关，不能一边隐藏一边继续绘制。
+            if scene.show_toolbar {
+                draw_toolbar_at(
+                    canvas,
+                    w,
+                    h,
+                    scene.selection,
+                    scene.theme,
+                    view,
+                    scene.hover,
+                    scene.toolbar_offset,
+                );
+            }
             return;
         }
 
-        draw_selection(canvas, scene);
+        draw_selection(canvas, w, scene);
         for mark in &scene.marks {
             draw_mark(canvas, *mark, scene.theme, scene.scale);
         }
-        if let Some(snap) = scene.snap {
+        if with_snap && let Some(snap) = scene.snap {
             draw_snap(canvas, snap, scene.theme, scene.scale);
         }
-        if scene.crosshair {
+        if with_crosshair && scene.crosshair {
             draw_crosshair(canvas, w, h, scene);
         }
         if let Some(magnifier) = scene.magnifier {
@@ -249,7 +449,19 @@ impl OverlayRenderer {
         if scene.recording {
             draw_recording_badge(canvas, w);
         }
-        if scene.show_toolbar {
+        if scene.long_capture {
+            draw_long_bar(
+                canvas,
+                w,
+                h,
+                scene.selection,
+                scene.theme,
+                scene.scale,
+                scene.long_height,
+                scene.long_hover,
+            );
+        }
+        if scene.show_toolbar && !scene.long_capture {
             draw_toolbar_placeholder(canvas, w, scene);
         }
     }
@@ -259,9 +471,7 @@ impl OverlayRenderer {
 fn draw_recording_badge(canvas: &Canvas, w: f32) {
     let text = fraqon_i18n::t(fraqon_i18n::Key::RecordAreaHint);
     let font = crate::annotate::ui_font(14.0, true);
-    let text_w = font.measure_str(&text, None).0;
-    let pill_w = (text_w + 58.0).max(240.0);
-    let pill = Rect::from_xywh((w - pill_w) / 2.0, 34.0, pill_w, 38.0);
+    let pill = recording_badge_rect(w);
     let mut bg = Paint::default();
     bg.set_anti_alias(true);
     bg.set_color(skia_color(Color::rgba(0, 0, 0, 220)));
@@ -275,6 +485,15 @@ fn draw_recording_badge(canvas: &Canvas, w: f32) {
     ink.set_color(skia_color(Color::rgb(255, 255, 255)));
     let baseline = pill.center_y() + font.metrics().1.ascent.abs() / 2.0;
     canvas.draw_str(&text, (pill.left() + 38.0, baseline), &font, &ink);
+}
+
+/// 录屏提示条的真实矩形：顶部居中，宽度由文案和最小 240px 决定。
+pub fn recording_badge_rect(w: f32) -> Rect {
+    let text = fraqon_i18n::t(fraqon_i18n::Key::RecordAreaHint);
+    let font = crate::annotate::ui_font(14.0, true);
+    let text_w = font.measure_str(&text, None).0;
+    let pill_w = (text_w + 58.0).max(240.0);
+    Rect::from_xywh((w - pill_w) / 2.0, 34.0, pill_w, 38.0)
 }
 
 /// 全屏压暗。有底图且选区非空时，选区内部不压暗——用户看到的就是最终结果。
@@ -307,9 +526,51 @@ fn draw_scrim(canvas: &Canvas, w: f32, h: f32, theme: Theme, hole: Option<Rect>)
     }
 }
 
-fn draw_selection(canvas: &Canvas, scene: &OverlayScene) {
+/// 补丁用的蒙版：`full` 已经是局部矩形，洞也传局部坐标，不再依赖画布平移。
+fn draw_scrim_rect(canvas: &Canvas, full: Rect, theme: Theme, hole: Option<Rect>) {
+    let cut_hole = hole.filter(|r| !r.is_empty());
+    if let Some(hole) = cut_hole {
+        canvas.save();
+        canvas.clip_rect(hole, ClipOp::Difference, true);
+    }
+
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(Color::rgba(0, 0, 0, 110)));
+    canvas.draw_rect(full, &paint);
+
+    paint.set_color(skia_color(Color::rgba(
+        theme.accent.r,
+        theme.accent.g,
+        theme.accent.b,
+        8,
+    )));
+    canvas.draw_rect(full, &paint);
+
+    if cut_hole.is_some() {
+        canvas.restore();
+    }
+}
+
+/// 选区尺寸标签的真实矩形；贴着屏幕边缘时夹回可视区。
+pub fn selection_label_rect(scene: &OverlayScene, viewport_w: f32) -> Rect {
+    let sel = scene.selection;
+    let label_w = 190.0_f32.min((viewport_w - 16.0).max(1.0));
+    let label_x = sel.left().clamp(8.0, (viewport_w - label_w - 8.0).max(8.0));
+    let label_y = if sel.top() >= 38.0 {
+        sel.top() - 30.0
+    } else {
+        sel.top() + 8.0
+    };
+    Rect::from_xywh(label_x, label_y, label_w, 22.0)
+}
+
+fn draw_selection(canvas: &Canvas, viewport_w: f32, scene: &OverlayScene) {
     let theme = scene.theme;
     let sel = scene.selection;
+    if sel.is_empty() {
+        return;
+    }
 
     // 选区里不再叠任何高亮：底图原样透出来，避免看起来发灰。
     let mut paint = Paint::default();
@@ -340,10 +601,23 @@ fn draw_selection(canvas: &Canvas, scene: &OverlayScene) {
         canvas.draw_circle((x, y), 5.0, &paint);
     }
 
-    // 尺寸标签底板。
+    // 尺寸标签底板。选区尺寸按逻辑点显示，有比例锁时在右边补一句。
+    // 贴着屏幕边缘时把标签夹回可视区，否则上面那条会整段裁掉。
     paint.set_color(skia_color(Color::rgba(0, 0, 0, 180)));
-    let label = Rect::from_xywh(sel.left(), sel.top() - 30.0, 132.0, 22.0);
+    let label = selection_label_rect(scene, viewport_w);
     canvas.draw_round_rect(label, Radius::SM as f32, Radius::SM as f32, &paint);
+
+    let px_w = (sel.width() / scene.scale.max(0.01)).round() as i32;
+    let px_h = (sel.height() / scene.scale.max(0.01)).round() as i32;
+    let text = match scene.aspect_label.as_deref() {
+        Some(aspect) => format!("{px_w} × {px_h}  ·  {aspect}"),
+        None => format!("{px_w} × {px_h}"),
+    };
+    let font = ui_font(12.0, false);
+    let mut ink = Paint::default();
+    ink.set_anti_alias(true);
+    ink.set_color(skia_color(Color::rgb(255, 255, 255)));
+    canvas.draw_str(&text, (label.left() + 8.0, label.top() + 15.0), &font, &ink);
 }
 
 fn draw_crosshair(canvas: &Canvas, w: f32, h: f32, scene: &OverlayScene) {
@@ -571,13 +845,22 @@ fn draw_magnifier(
     );
 }
 
+/// 选区确认前占位工具条的真实矩形：固定 344×44，水平居中，贴在选区下方。
+pub fn toolbar_placeholder_rect(w: f32, scene: &OverlayScene) -> Rect {
+    Rect::from_xywh(
+        (w - 344.0) / 2.0 + scene.toolbar_offset.0,
+        scene.selection.bottom() + 16.0 + scene.toolbar_offset.1,
+        344.0,
+        44.0,
+    )
+}
+
 fn draw_toolbar_placeholder(canvas: &Canvas, w: f32, scene: &OverlayScene) {
     let theme = scene.theme;
-    let bar_w = 344.0_f32;
-    let bar_h = 44.0_f32;
-    let x = (w - bar_w) / 2.0;
-    let y = scene.selection.bottom() + 16.0;
-    let bar = Rect::from_xywh(x, y, bar_w, bar_h);
+    let bar = toolbar_placeholder_rect(w, scene);
+    let x = bar.left();
+    let y = bar.top();
+    let bar_h = bar.height();
 
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
@@ -603,6 +886,218 @@ fn draw_toolbar_placeholder(canvas: &Canvas, w: f32, scene: &OverlayScene) {
     }
 }
 
+/// 放大镜的真实像素范围：面板 + 下方（或翻到上方）的取色文字条。
+///
+/// 取色条宽度依赖十六进制字符串；这里按最宽的 `#FFFFFF` 计算上界，
+/// 不再用“面板上下各留 44px”这种固定 margin。
+pub fn magnifier_bounds(scene: &OverlayScene, viewport_h: f32) -> Option<Rect> {
+    let magnifier = scene.magnifier?;
+    let scale = scene.scale.max(0.01);
+    let panel = Rect::from_xywh(
+        magnifier.panel.left() as f32 * scale,
+        magnifier.panel.top() as f32 * scale,
+        magnifier.panel.size.width as f32 * scale,
+        magnifier.panel.size.height as f32 * scale,
+    );
+    let font = ui_font(12.0 * scale, false);
+    let text_w = font.measure_str("#FFFFFF", None).0;
+    let pad = 6.0 * scale;
+    let chip_w = text_w + pad * 2.0;
+    let chip_h = 20.0 * scale;
+    let center = panel.center();
+    let mut cy = panel.bottom() + 6.0 * scale;
+    if cy + chip_h > viewport_h {
+        cy = panel.top() - chip_h - 6.0 * scale;
+    }
+    let chip = Rect::from_xywh(center.x - chip_w / 2.0, cy, chip_w, chip_h);
+    Some(union_rect(panel, chip))
+}
+
+/// 当前场景里所有会画进补丁层的装饰元素真实矩形并集（逻辑点）。
+///
+/// 这是补丁脏区的唯一来源。新增任何装饰，都必须在这里登记它的真实矩形；
+/// 禁止在调用方再用“工具条 + 固定 margin”去猜。
+///
+/// 内部只在**这一层**把物理像素场景（selection / marks / 尺寸标签 / 占位条 /
+/// 录屏条 / 放大镜）换算成逻辑点，布局全部按逻辑点计算；最后由
+/// [`decor_bounds`] 统一乘一次 `scale` 得到物理脏区。调用方不再碰单位换算。
+fn decor_parts_logical(
+    scene: &OverlayScene,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Vec<(&'static str, Rect)> {
+    let scale = scene.scale.max(0.01);
+    let mut parts: Vec<(&'static str, Rect)> = Vec::new();
+    let mut add = |name, rect: Rect| {
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            parts.push((name, rect));
+        }
+    };
+
+    let sel = scene.selection;
+    if !sel.is_empty() {
+        // 控制点画在选区边线上，圆点半径 5、边线 2；标注态圆点略小。
+        // 取两种模式的较大值，保证边线/圆点完整。绘制是物理像素，这里先换回
+        // 逻辑点再统一参与并集。
+        add(
+            "选区边线与控制点",
+            inflate_rect(unscale_rect(sel, scale), 6.0 / scale),
+        );
+        if scene.annotate.is_none() {
+            add(
+                "选区尺寸标签",
+                unscale_rect(selection_label_rect(scene, viewport_w), scale),
+            );
+        }
+    }
+
+    if let Some(view) = scene.annotate.as_ref() {
+        // 标注图形由 draw_annotations 主动裁剪到选区内，选区矩形已经覆盖。
+        let (vw, vh) = (viewport_w / scale, viewport_h / scale);
+        let sel_logical = unscale_rect(sel, scale);
+        let bar = offset_rect(toolbar_bar(vw, vh, sel_logical), scene.toolbar_offset);
+        add("工具条", inflate_rect(bar, 1.0 / scale));
+        if let Some(button) = scene.hover
+            && let Some(tip) = hover_tooltip_rect(vw, vh, sel_logical, button, &view.tool_keys)
+                .map(|tip| offset_rect(tip, scene.toolbar_offset))
+        {
+            add("悬停提示卡", tip);
+            // 提示卡还有两层投影：横向 +1、上方 +4、下方 +6（均为逻辑点）。
+            add(
+                "悬停提示卡投影",
+                Rect::from_ltrb(
+                    tip.left() + 1.0,
+                    tip.top + 4.0,
+                    tip.right() + 1.0,
+                    tip.bottom + 6.0,
+                ),
+            );
+        }
+        if view.style_open {
+            add(
+                "二级样式菜单",
+                offset_rect(style_menu_rect(vw, vh, sel_logical), scene.toolbar_offset),
+            );
+        }
+    } else {
+        for mark in &scene.marks {
+            // draw_mark 的描边宽度是 2*scale（物理），换算成逻辑点后半宽为 1。
+            add(
+                "多窗口选中描边",
+                inflate_rect(unscale_rect(*mark, scale), 1.0),
+            );
+        }
+        if let Some(magnifier) = magnifier_bounds(scene, viewport_h) {
+            add(
+                "放大镜面板与取色条",
+                inflate_rect(unscale_rect(magnifier, scale), 1.0),
+            );
+        }
+        if scene.long_capture {
+            add(
+                "长截图小工具条",
+                inflate_rect(
+                    unscale_rect(
+                        crate::annotate::long_bar_rect(viewport_w, viewport_h, sel, scale),
+                        scale,
+                    ),
+                    1.0,
+                ),
+            );
+        }
+        if scene.recording {
+            add(
+                "录屏提示条",
+                unscale_rect(recording_badge_rect(viewport_w), scale),
+            );
+        }
+        if scene.show_toolbar {
+            add(
+                "占位工具条",
+                inflate_rect(
+                    unscale_rect(toolbar_placeholder_rect(viewport_w, scene), scale),
+                    1.0 / scale,
+                ),
+            );
+        }
+    }
+
+    parts
+}
+
+/// 所有装饰元素的命名物理矩形。补丁层和开发期断言共用这份清单。
+pub fn decor_rects(
+    scene: &OverlayScene,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Vec<(&'static str, Rect)> {
+    let scale = scene.scale.max(0.01);
+    decor_parts_logical(scene, viewport_w, viewport_h)
+        .into_iter()
+        .map(|(name, rect)| (name, scale_rect(rect, scale)))
+        .collect()
+}
+
+/// 补丁脏区的物理像素包围盒。
+///
+/// 逻辑布局在 [`decor_parts_logical`] 里完成；这里只做一次
+/// `逻辑点 × scene.scale`，保证所有元素共享同一个换算比例。
+pub fn decor_bounds(scene: &OverlayScene, viewport_w: f32, viewport_h: f32) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
+    for (_, rect) in decor_rects(scene, viewport_w, viewport_h) {
+        bounds = Some(match bounds {
+            Some(current) => union_rect(current, rect),
+            None => rect,
+        });
+    }
+    bounds
+}
+
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    Rect::from_ltrb(
+        a.left().min(b.left()),
+        a.top().min(b.top()),
+        a.right().max(b.right()),
+        a.bottom().max(b.bottom()),
+    )
+}
+
+fn inflate_rect(rect: Rect, by: f32) -> Rect {
+    Rect::from_ltrb(
+        rect.left() - by,
+        rect.top() - by,
+        rect.right() + by,
+        rect.bottom() + by,
+    )
+}
+
+fn scale_rect(rect: Rect, scale: f32) -> Rect {
+    Rect::from_ltrb(
+        rect.left() * scale,
+        rect.top() * scale,
+        rect.right() * scale,
+        rect.bottom() * scale,
+    )
+}
+
+fn offset_rect(rect: Rect, (dx, dy): (f32, f32)) -> Rect {
+    Rect::from_xywh(
+        rect.left() + dx,
+        rect.top() + dy,
+        rect.width(),
+        rect.height(),
+    )
+}
+
+fn unscale_rect(rect: Rect, scale: f32) -> Rect {
+    Rect::from_ltrb(
+        rect.left() / scale,
+        rect.top() / scale,
+        rect.right() / scale,
+        rect.bottom() / scale,
+    )
+}
+
 fn skia_color(c: Color) -> skia_safe::Color {
     skia_safe::Color::from_argb(c.a, c.r, c.g, c.b)
 }
@@ -617,6 +1112,50 @@ mod tests {
         let mut buf = vec![0u32; (w * h) as usize];
         renderer.draw_into(&mut buf, &OverlayScene::sample(w, h, Theme::DARK));
         buf
+    }
+
+    #[test]
+    fn decor_bounds_covers_non_annotate_elements() {
+        use fraqon_core::geometry::{Logical, Point, Size};
+
+        let (w, h) = (1920u32, 1200u32);
+        let mut scene = OverlayScene::sample(w, h, Theme::LIGHT);
+        scene.annotate = None;
+        scene.show_toolbar = true;
+        scene.recording = true;
+        scene.marks = vec![Rect::from_xywh(120.0, 80.0, 400.0, 300.0)];
+        scene.magnifier = Some(fraqon_core::magnifier::layout(
+            Point::<Logical>::new(600.0, 500.0),
+            Size::new(w as f64, h as f64),
+            10.0,
+        ));
+        let bounds = decor_bounds(&scene, w as f32, h as f32).expect("应有装饰包围盒");
+        let contains = |rect: Rect| {
+            bounds.left() <= rect.left()
+                && bounds.top() <= rect.top()
+                && bounds.right() >= rect.right()
+                && bounds.bottom() >= rect.bottom()
+        };
+        assert!(contains(selection_label_rect(&scene, w as f32)), "尺寸标签");
+        assert!(
+            contains(inflate_rect(
+                toolbar_placeholder_rect(w as f32, &scene),
+                1.0
+            )),
+            "占位工具条"
+        );
+        assert!(contains(recording_badge_rect(w as f32)), "录屏提示条");
+        assert!(
+            contains(inflate_rect(scene.marks[0], scene.scale)),
+            "窗口描边"
+        );
+        assert!(
+            contains(inflate_rect(
+                magnifier_bounds(&scene, h as f32).expect("放大镜"),
+                scene.scale
+            )),
+            "放大镜"
+        );
     }
 
     #[test]

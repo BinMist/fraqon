@@ -90,7 +90,7 @@ fn main() {
                 placeholder: None,
                 highlight: None,
                 close: true,
-            count: true,
+                count: true,
             },
         );
         save(

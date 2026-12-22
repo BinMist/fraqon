@@ -374,6 +374,52 @@ pub(crate) fn choose_directory(start: Option<&std::path::Path>) -> Option<String
         .map(|path| path.to_string())
 }
 
+/// 单行文本输入面板：用于自定义取色模板这类短字符串。
+pub(crate) fn edit_text(title: &str, message: &str, initial: &str) -> Option<String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSModalResponseOK, NSTextField};
+    use objc2_foundation::{NSSize, NSString};
+
+    let mtm = MainThreadMarker::new()?;
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    let field = NSTextField::textFieldWithString(&NSString::from_str(initial), mtm);
+    field.setFrameSize(NSSize::new(460.0, 24.0));
+    alert.setAccessoryView(Some(&field));
+    alert.addButtonWithTitle(&NSString::from_str("保存"));
+    alert.addButtonWithTitle(&NSString::from_str("取消"));
+    if alert.runModal() != NSModalResponseOK {
+        return None;
+    }
+    Some(field.stringValue().to_string())
+}
+
+/// 打开文件面板：返回用户选中的一个文件绝对路径。
+pub(crate) fn choose_open_file(start: Option<&std::path::Path>, message: &str) -> Option<String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSString, NSURL};
+
+    let mtm = MainThreadMarker::new()?;
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseDirectories(false);
+    panel.setCanChooseFiles(true);
+    panel.setAllowsMultipleSelection(false);
+    panel.setMessage(Some(&NSString::from_str(message)));
+    if let Some(dir) = start {
+        let path = dir.to_string_lossy().to_string();
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&path))));
+    }
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    panel
+        .URL()
+        .and_then(|url| url.path())
+        .map(|path| path.to_string())
+}
+
 /// 另存为面板：给定建议文件名和初始目录，返回用户选的完整路径。
 pub(crate) fn choose_save_file(start_dir: Option<&std::path::Path>, name: &str) -> Option<String> {
     use objc2::MainThreadMarker;

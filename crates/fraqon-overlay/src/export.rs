@@ -47,7 +47,14 @@ impl Decoration {
         let side = (blur * 1.35).round() as i32 + 2;
         let top = (blur * 1.0).round() as i32 + 2;
         let bottom = (blur * 1.35 + offset).round() as i32 + 2;
-        ShadowMetrics { blur, offset, left: side, top, right: side, bottom }
+        ShadowMetrics {
+            blur,
+            offset,
+            left: side,
+            top,
+            right: side,
+            bottom,
+        }
     }
 
     /// 四周要留出的最大透明边（像素），主要给单测和边界判断用。
@@ -91,12 +98,7 @@ pub fn decorate(frame: &Frame, deco: Decoration) -> Option<Frame> {
     let canvas = surface.canvas();
     canvas.clear(skia_safe::Color::TRANSPARENT);
 
-    let body = Rect::from_xywh(
-        m.left as f32,
-        m.top as f32,
-        w as f32,
-        h as f32,
-    );
+    let body = Rect::from_xywh(m.left as f32, m.top as f32, w as f32, h as f32);
     let radius_px = (deco.radius * deco.scale).max(0.0).min(w as f32 / 2.0);
 
     if deco.shadow > 0.0 && m.blur > 0.0 {
@@ -115,7 +117,12 @@ pub fn decorate(frame: &Frame, deco: Decoration) -> Option<Frame> {
     canvas.restore();
 
     let mut bytes = vec![0u8; (out_w * out_h * 4) as usize];
-    let out_info = ImageInfo::new((out_w, out_h), ColorType::RGBA8888, AlphaType::Unpremul, None);
+    let out_info = ImageInfo::new(
+        (out_w, out_h),
+        ColorType::RGBA8888,
+        AlphaType::Unpremul,
+        None,
+    );
     if !surface.read_pixels(&out_info, &mut bytes, out_w as usize * 4, (0, 0)) {
         return None;
     }
@@ -248,7 +255,12 @@ mod tests {
             },
         )
         .expect("阴影应该能处理");
-        let deco = Decoration { radius: 4.0, shadow: 10.0, shadow_rgb: (0, 0, 0), scale: 1.0 };
+        let deco = Decoration {
+            radius: 4.0,
+            shadow: 10.0,
+            shadow_rgb: (0, 0, 0),
+            scale: 1.0,
+        };
         let m = deco.metrics();
         assert_eq!(out.size.width as i32, 40 + m.left + m.right);
         assert_eq!(out.size.height as i32, 30 + m.top + m.bottom);

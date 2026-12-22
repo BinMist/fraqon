@@ -11,6 +11,7 @@
 //!
 //! 不允许把裸 `f64` 在函数之间当作坐标传递。
 
+use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
 use std::ops::{Add, Div, Mul, Sub};
 
@@ -25,10 +26,12 @@ macro_rules! space {
 space!(Physical, Logical, Global, ImageSpace);
 
 /// 一个点。`S` 是它所属的坐标空间。
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(bound = "")]
 pub struct Point<S> {
     pub x: f64,
     pub y: f64,
+    #[serde(skip)]
     _space: PhantomData<S>,
 }
 
@@ -83,7 +86,7 @@ impl<S: Copy> Div<f64> for Point<S> {
 }
 
 /// 尺寸。与坐标空间无关。
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Size {
     pub width: f64,
     pub height: f64,
@@ -100,7 +103,8 @@ impl Size {
 }
 
 /// 矩形，原点 + 尺寸。永远保持 `width >= 0 && height >= 0`。
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(bound = "")]
 pub struct Rect<S> {
     pub origin: Point<S>,
     pub size: Size,

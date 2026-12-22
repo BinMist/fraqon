@@ -202,8 +202,8 @@ impl MenuWindow {
     pub(crate) fn row_at(&self, position: PhysicalPosition<f64>) -> Option<usize> {
         let x = (position.x / self.scale) as f32;
         let y = (position.y / self.scale) as f32;
-        traymenu::rows(&self.entries)
-            .into_iter()
-            .position(|rect| x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom())
+        traymenu::rows(&self.entries).into_iter().position(|rect| {
+            x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom()
+        })
     }
 }

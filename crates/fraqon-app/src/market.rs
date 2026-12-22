@@ -81,7 +81,14 @@ fn download(url: &str, dst: &Path) -> Result<(), String> {
         return Ok(());
     }
     let status = Command::new("curl")
-        .args(["-fsSL", "--max-time", "60", "-o", &dst.to_string_lossy(), url])
+        .args([
+            "-fsSL",
+            "--max-time",
+            "60",
+            "-o",
+            &dst.to_string_lossy(),
+            url,
+        ])
         .status()
         .map_err(|err| format!("启动 curl 失败：{err}"))?;
     if !status.success() {
@@ -108,25 +115,36 @@ pub(crate) fn install(entry: &Entry) -> Result<PathBuf, String> {
     let name = entry.download.to_lowercase();
     let status = if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Command::new("tar")
-            .args(["-xzf", &archive.to_string_lossy(), "-C", &unpacked.to_string_lossy()])
+            .args([
+                "-xzf",
+                &archive.to_string_lossy(),
+                "-C",
+                &unpacked.to_string_lossy(),
+            ])
             .status()
     } else {
         Command::new("ditto")
-            .args(["-xk", &archive.to_string_lossy(), &unpacked.to_string_lossy()])
+            .args([
+                "-xk",
+                &archive.to_string_lossy(),
+                &unpacked.to_string_lossy(),
+            ])
             .status()
     }
     .map_err(|err| format!("解包失败：{err}"))?;
     if !status.success() {
         return Err(format!("解包失败：{status}"));
     }
-    let root = find_manifest(&unpacked)
-        .ok_or_else(|| "安装包里没有 plugin.json".to_owned())?;
+    let root = find_manifest(&unpacked).ok_or_else(|| "安装包里没有 plugin.json".to_owned())?;
     let text = std::fs::read_to_string(root.join("plugin.json"))
         .map_err(|err| format!("读清单失败：{err}"))?;
     let manifest: crate::plugins::Manifest =
         serde_json::from_str(&text).map_err(|err| format!("清单格式不对：{err}"))?;
     if manifest.id != entry.id {
-        return Err(format!("清单 id 是 {}，索引写的是 {}", manifest.id, entry.id));
+        return Err(format!(
+            "清单 id 是 {}，索引写的是 {}",
+            manifest.id, entry.id
+        ));
     }
     let target = crate::plugins::dir().join(&entry.id);
     if let Some(parent) = target.parent() {

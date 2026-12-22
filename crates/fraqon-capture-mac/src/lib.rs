@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use fraqon_capture::{CaptureError, Frame, ScreenCapture};
 use fraqon_core::Size;
-use fraqon_core::geometry::{DisplaySpace, Rect};
+use fraqon_core::geometry::{DisplaySpace, Global, Rect};
 use screencapturekit::cg::CGRect;
 use screencapturekit::screenshot_manager::{CGImageExt, SCScreenshotManager};
 use screencapturekit::shareable_content::{SCDisplay, SCShareableContent, SCWindow};
@@ -34,6 +34,28 @@ pub mod permission;
 unsafe extern "C" {
     fn CGDisplayPixelsWide(display: u32) -> usize;
     fn CGDisplayPixelsHigh(display: u32) -> usize;
+    fn CGDisplayCreateImage(display: u32) -> *mut std::ffi::c_void;
+    fn CGWindowListCreateImage(
+        screen_rect: CGRect,
+        list_option: u32,
+        window_id: u32,
+        image_option: u32,
+    ) -> *mut std::ffi::c_void;
+    fn CGImageGetWidth(image: *mut std::ffi::c_void) -> usize;
+    fn CGImageGetHeight(image: *mut std::ffi::c_void) -> usize;
+    fn CGColorSpaceCreateDeviceRGB() -> *mut std::ffi::c_void;
+    fn CGColorSpaceRelease(space: *mut std::ffi::c_void);
+    fn CGBitmapContextCreate(
+        data: *mut std::ffi::c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: *mut std::ffi::c_void,
+        bitmap_info: u32,
+    ) -> *mut std::ffi::c_void;
+    fn CGContextDrawImage(ctx: *mut std::ffi::c_void, rect: CGRect, image: *mut std::ffi::c_void);
+    fn CGContextRelease(ctx: *mut std::ffi::c_void);
     fn CGDisplayCopyDisplayMode(display: u32) -> *mut std::ffi::c_void;
     fn CGDisplayModeGetPixelWidth(mode: *mut std::ffi::c_void) -> usize;
     fn CGDisplayModeGetPixelHeight(mode: *mut std::ffi::c_void) -> usize;
@@ -98,6 +120,36 @@ pub struct DisplayInfo {
 struct DisplayEntry {
     display: SCDisplay,
     info: DisplayInfo,
+}
+
+/// 按窗口号单独抓一张干净底图（不受其它窗口遮挡影响）。
+/// `pixels` 是期望的输出像素尺寸；`scale` 用于把 Frame 标记回逻辑坐标。
+pub fn grab_window(window_id: u32, pixels: Size, scale: f64) -> Result<Frame, CaptureError> {
+    let content = SCShareableContent::get()
+        .map_err(|e| CaptureError::Backend(format!("SCShareableContent 失败：{e}")))?;
+    let windows = content.windows();
+    let window = windows
+        .iter()
+        .find(|w| w.window_id() == window_id)
+        .ok_or_else(|| CaptureError::Backend(format!("找不到窗口 {window_id}")))?;
+    let filter = SCContentFilter::create()
+        .with_window(window)
+        .build()
+        .map_err(|e| CaptureError::Backend(format!("建窗口 SCContentFilter 失败：{e}")))?;
+    let config = SCStreamConfiguration::new()
+        .with_width(pixels.width as u32)
+        .with_height(pixels.height as u32)
+        .with_shows_cursor(false);
+    let image = SCScreenshotManager::capture_image(&filter, &config)
+        .map_err(|e| CaptureError::Backend(format!("SCScreenshotManager 失败：{e}")))?;
+    let bytes = image
+        .rgba_data()
+        .map_err(|e| CaptureError::Backend(format!("CGImage 转 RGBA 失败：{e}")))?;
+    Ok(Frame {
+        size: pixels,
+        scale,
+        rgba: Arc::from(bytes.into_boxed_slice()),
+    })
 }
 
 /// 一次抓帧的参数指纹：显示器 + 选区（无选区为整屏）。
@@ -281,11 +333,17 @@ impl MacCapture {
     /// 列出本进程自己的窗口，顺带算个指纹。250 ms 内复用，别每次抓帧都重新枚举。
     fn own_windows(&self) -> (Vec<SCWindow>, u64) {
         let mut slot = self.own.lock().unwrap();
-        let stale = slot.0.is_none_or(|at: Instant| at.elapsed() > Duration::from_millis(250));
+        let stale = slot
+            .0
+            .is_none_or(|at: Instant| at.elapsed() > Duration::from_millis(250));
         if stale {
             let pid = std::process::id() as i32;
             let expected = self.exclude_window.lock().ok().and_then(|slot| *slot);
-            let extra = self.exclude_extra.lock().map(|slot| slot.clone()).unwrap_or_default();
+            let extra = self
+                .exclude_extra
+                .lock()
+                .map(|slot| slot.clone())
+                .unwrap_or_default();
             let pid_windows = || -> Option<Vec<SCWindow>> {
                 let content = SCShareableContent::get().ok()?;
                 Some(
@@ -388,7 +446,15 @@ impl MacCapture {
                     Size::new(px as f64, py as f64),
                 )
             }
-            None => (CaptureKey { display, roi: None, own: own_hash }, None, info.pixels),
+            None => (
+                CaptureKey {
+                    display,
+                    roi: None,
+                    own: own_hash,
+                },
+                None,
+                info.pixels,
+            ),
         };
 
         // 缓存命中就直接拿走；未命中才建一套，并在抓帧完成后写回。
@@ -402,8 +468,7 @@ impl MacCapture {
                     .with_excluding_windows(&refs)
                     .build()
                     .map_err(|e| CaptureError::Backend(format!("建 SCContentFilter 失败：{e}")))?;
-                let mut config =
-                    SCStreamConfiguration::new().with_shows_cursor(self.shows_cursor);
+                let mut config = SCStreamConfiguration::new().with_shows_cursor(self.shows_cursor);
                 config = match source_rect {
                     Some((rect, px, py)) => config
                         .with_source_rect(CGRect::new(
@@ -446,6 +511,156 @@ impl MacCapture {
             rgba: Arc::from(bytes.into_boxed_slice()),
         };
         Ok((frame, timing))
+    }
+}
+
+impl MacCapture {
+    /// 只抓目标窗口在屏幕矩形里的内容，不抓覆盖层自己。
+    ///
+    /// 手动长截图时 Fraqon 的覆盖层就盖在页面上，全屏抓图会把选区底图、
+    /// 工具条一起截进去，拼接必然「接不上」。按窗口号抓图可以完全绕开
+    /// 自己的窗口，滚动后的内容才是干净的。
+    pub fn grab_window_region(
+        &self,
+        window_id: u32,
+        window_rect: Rect<Global>,
+        crop: Rect<Global>,
+    ) -> Result<Frame, CaptureError> {
+        unsafe {
+            let image = CGWindowListCreateImage(
+                CGRect::new(
+                    window_rect.origin.x,
+                    window_rect.origin.y,
+                    window_rect.size.width,
+                    window_rect.size.height,
+                ),
+                8, // kCGWindowListOptionIncludingWindow
+                window_id,
+                1, // kCGWindowImageBoundsIgnoreFraming
+            );
+            if image.is_null() {
+                return Err(CaptureError::Backend(
+                    "CGWindowListCreateImage 返回空：缺屏幕录制权限或窗口已关闭".into(),
+                ));
+            }
+            let w = CGImageGetWidth(image);
+            let h = CGImageGetHeight(image);
+            if w == 0 || h == 0 {
+                CFRelease(image);
+                return Err(CaptureError::Backend("窗口抓图尺寸为空".into()));
+            }
+            let mut buffer = vec![0u8; w * h * 4];
+            let space = CGColorSpaceCreateDeviceRGB();
+            let ctx =
+                CGBitmapContextCreate(buffer.as_mut_ptr().cast(), w, h, 8, w * 4, space, 0x4001);
+            if ctx.is_null() {
+                CFRelease(image);
+                CGColorSpaceRelease(space);
+                return Err(CaptureError::Backend("窗口抓图上下文创建失败".into()));
+            }
+            CGContextDrawImage(ctx, CGRect::new(0.0, 0.0, w as f64, h as f64), image);
+            CGContextRelease(ctx);
+            CGColorSpaceRelease(space);
+            CFRelease(image);
+            // 抓回来的是整窗，按选区在窗口内的偏移裁出真正要拼的视口。
+            let sx = w as f64 / window_rect.size.width.max(1.0);
+            let sy = h as f64 / window_rect.size.height.max(1.0);
+            let ox = ((crop.origin.x - window_rect.origin.x) * sx)
+                .round()
+                .clamp(0.0, w as f64) as usize;
+            let oy = ((crop.origin.y - window_rect.origin.y) * sy)
+                .round()
+                .clamp(0.0, h as f64) as usize;
+            let cw = (crop.size.width * sx).round().clamp(1.0, (w - ox) as f64) as usize;
+            let ch = (crop.size.height * sy).round().clamp(1.0, (h - oy) as f64) as usize;
+            let mut cropped = vec![0u8; cw * ch * 4];
+            for row in 0..ch {
+                let src = ((oy + row) * w + ox) * 4;
+                let dst = row * cw * 4;
+                cropped[dst..dst + cw * 4].copy_from_slice(&buffer[src..src + cw * 4]);
+            }
+            let size = fraqon_core::geometry::Size::new(cw as f64, ch as f64);
+            Ok(Frame {
+                size,
+                scale: 1.0,
+                rgba: Arc::from(cropped.into_boxed_slice()),
+            })
+        }
+    }
+
+    /// 长截图专用快路径：CoreGraphics 全屏抓图后裁剪 ROI。
+    ///
+    /// 与 SCK 的差别不是性能，而是**不弹系统「无痕浏览窗口选择器」**。
+    /// iShot 的长截图正是走 `CGDisplayCreateImage`；Fraqon 之前每帧走
+    /// SCK，macOS 15 会把这个授权框盖在选区上，用户还没滚就被打断。
+    pub fn grab_region_legacy(
+        &self,
+        display: usize,
+        roi: Rect<DisplaySpace>,
+    ) -> Result<Frame, CaptureError> {
+        let entry = self
+            .displays
+            .get(display)
+            .ok_or(CaptureError::DisplayUnavailable(display))?;
+        let info = entry.info;
+        unsafe {
+            let image = CGDisplayCreateImage(info.display_id);
+            if image.is_null() {
+                return Err(CaptureError::Backend(
+                    "CGDisplayCreateImage 返回空：缺屏幕录制权限".into(),
+                ));
+            }
+            let full_w = CGImageGetWidth(image);
+            let full_h = CGImageGetHeight(image);
+            let bytes = full_w * full_h * 4;
+            let mut buffer = vec![0u8; bytes];
+            let space = CGColorSpaceCreateDeviceRGB();
+            let ctx = CGBitmapContextCreate(
+                buffer.as_mut_ptr().cast(),
+                full_w,
+                full_h,
+                8,
+                full_w * 4,
+                space,
+                0x4001,
+            );
+            if ctx.is_null() {
+                CFRelease(image);
+                CGColorSpaceRelease(space);
+                return Err(CaptureError::Backend("长截图位图上下文创建失败".into()));
+            }
+            CGContextDrawImage(
+                ctx,
+                CGRect::new(0.0, 0.0, full_w as f64, full_h as f64),
+                image,
+            );
+            CGContextRelease(ctx);
+            CGColorSpaceRelease(space);
+            CFRelease(image);
+
+            let sx = full_w as f64 / info.points.width.max(1.0);
+            let sy = full_h as f64 / info.points.height.max(1.0);
+            let x = (roi.origin.x * sx).round().clamp(0.0, full_w as f64) as usize;
+            let y = (roi.origin.y * sy).round().clamp(0.0, full_h as f64) as usize;
+            let w = (roi.size.width * sx)
+                .round()
+                .clamp(1.0, (full_w - x) as f64) as usize;
+            let h = (roi.size.height * sy)
+                .round()
+                .clamp(1.0, (full_h - y) as f64) as usize;
+
+            let mut cropped = vec![0u8; w * h * 4];
+            for row in 0..h {
+                let src = ((y + row) * full_w + x) * 4;
+                let dst = row * w * 4;
+                cropped[dst..dst + w * 4].copy_from_slice(&buffer[src..src + w * 4]);
+            }
+            Ok(Frame {
+                size: Size::new(w as f64, h as f64),
+                scale: info.scale,
+                rgba: cropped.into(),
+            })
+        }
     }
 }
 

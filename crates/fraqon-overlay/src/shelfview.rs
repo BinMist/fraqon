@@ -101,7 +101,9 @@ fn wind_ramp(wind: Option<f32>) -> f32 {
 
 /// 整条绳的横向漂移。
 fn wind_drift(wind: Option<f32>) -> f32 {
-    wind.map_or(0.0, |wind| (wind * 0.9).sin() * 20.0 * wind_ramp(Some(wind)))
+    wind.map_or(0.0, |wind| {
+        (wind * 0.9).sin() * 20.0 * wind_ramp(Some(wind))
+    })
 }
 
 /// 低频阵风：控制卡片和绳一起轻微起伏。
@@ -124,8 +126,7 @@ fn sway_at(index: usize, wind: Option<f32>) -> (f32, f32) {
     // 幅度 0.55~1.3，夹得松的纸片晃得大，夹得紧的几乎不动。
     let amp = 0.55 + ((seed * 37.719).sin().abs()) * 0.75;
     // 主摆 + 一个二倍频小摆动，轨迹才不像标准正弦。
-    let base =
-        (wind * freq + phase).sin() * 0.8 + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
+    let base = (wind * freq + phase).sin() * 0.8 + (wind * freq * 2.13 + phase * 1.7).sin() * 0.18;
     // 阵风对每张的推法轻重不同，整片草地式的错落感。
     let extra = wind_gust(Some(wind)) * 0.3 * (seed * 5.13 + 0.7).sin();
     let swing = (base + extra) * amp * gusty;
@@ -149,7 +150,11 @@ fn card_place(card: &Card, lw: f32, wind: Option<f32>) -> (f32, f32, f32) {
     let (dx, dangle) = sway_at(card.index, wind);
     let rope_dx = wind_at(lw, card.center.0, wind);
     let dy = rope_y(lw, card.center.0 + rope_dx) - rope_y(lw, card.center.0);
-    (card.center.0 + rope_dx + dx, card.center.1 + dy, card.angle + dangle)
+    (
+        card.center.0 + rope_dx + dx,
+        card.center.1 + dy,
+        card.angle + dangle,
+    )
 }
 
 /// 把屏幕点转回卡片本地坐标，考虑当前风向和摆动。

@@ -8,7 +8,9 @@ fn main() {
     let mut step = 0;
     loop {
         let path = format!("/tmp/f18-frame-{step}.raw");
-        let Ok(rgba) = std::fs::read(&path) else { break };
+        let Ok(rgba) = std::fs::read(&path) else {
+            break;
+        };
         match stitch.as_mut() {
             None => stitch = Some(Stitcher::new(w, h, rgba)),
             Some(s) => println!("{step}: {:?}", s.push(w, h, &rgba)),

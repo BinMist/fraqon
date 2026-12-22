@@ -1,4 +1,4 @@
-//! 标注模型：矩形、椭圆、箭头、文字、画笔、荧光笔、马赛克，附带撤销/重做。
+//! 标注模型：矩形、椭圆、箭头、文字、画笔、荧光笔、马赛克、局部放大，附带撤销/重做。
 //!
 //! 坐标一律是**相对选区左上角的逻辑点**。这样导出时只要把画布平移到选区原点
 //! 再乘 scale，覆盖层与成品用的是同一套坐标，不会出现「画在这里、存出来偏
@@ -7,6 +7,41 @@
 //! 这个模块不画任何东西，也不认识 Skia；渲染在 `fraqon-overlay` 里。
 
 use crate::geometry::{Logical, Point, Rect};
+use serde::{Deserialize, Serialize};
+
+/// 标注文字可选字体。只存枚举，不存字体路径：换机器也能加载，
+/// 真正的字体族在渲染层按平台映射。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextFont {
+    /// 苹方：系统默认，中文最稳。
+    #[default]
+    Sans,
+    /// 宋体：正文截图的说明文字更有印刷感。
+    Serif,
+    /// 楷体：手写感，适合教程批注。
+    Kai,
+    /// 圆体：柔和，适合社交截图。
+    Rounded,
+}
+
+impl TextFont {
+    pub const ALL: [TextFont; 4] = [
+        TextFont::Sans,
+        TextFont::Serif,
+        TextFont::Kai,
+        TextFont::Rounded,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TextFont::Sans => "苹方",
+            TextFont::Serif => "宋体",
+            TextFont::Kai => "楷体",
+            TextFont::Rounded => "圆体",
+        }
+    }
+}
 
 /// 当前工具。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +54,8 @@ pub enum Tool {
     Pen,
     Highlight,
     Mosaic,
+    /// 局部放大：拖出细节范围，旁边生成一块放大镜，原位置保留细框。
+    Zoom,
     /// 步骤序号：点一下落一个带编号的圆点，编号自动递增。
     Step,
 }
@@ -34,6 +71,7 @@ impl Tool {
             Tool::Pen => "画笔",
             Tool::Highlight => "荧光笔",
             Tool::Mosaic => "马赛克",
+            Tool::Zoom => "局部放大",
             Tool::Step => "步骤标注",
         }
     }
@@ -47,7 +85,7 @@ pub const DEFAULT_INK: Rgba = [0, 113, 227, 255];
 pub const DEFAULT_HIGHLIGHT: Rgba = [255, 214, 10, 150];
 
 /// 一条标注。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
     Rect {
         rect: Rect<Logical>,
@@ -81,6 +119,16 @@ pub enum Shape {
     },
     /// 马赛克：只记范围与块边长，像素从底图上现取，所以撤销/重做不占内存。
     Mosaic { rect: Rect<Logical>, block: f32 },
+    /// 局部放大：`source` 是要圈出的原始细节，`lens` 是旁边的放大镜框。
+    /// 只记范围，放大内容从底图现取，撤销/重做同样不存像素。
+    Zoom {
+        /// 放大镜外框（逻辑点）。
+        lens: Rect<Logical>,
+        /// 被放大的原图范围；默认按 lens 尺寸 / 放大倍率推导。
+        source: Rect<Logical>,
+        stroke: f32,
+        color: Rgba,
+    },
     Arrow {
         from: Point<Logical>,
         to: Point<Logical>,
@@ -95,12 +143,18 @@ pub enum Shape {
         color: Rgba,
         /// 圆点上方的可编辑标题。
         label: String,
+        /// 标题字体；旧文档缺省时按苹方。
+        #[serde(default)]
+        font: TextFont,
     },
     Text {
         origin: Point<Logical>,
         text: String,
         size: f32,
         color: Rgba,
+        /// 这一条文字使用的字体。
+        #[serde(default)]
+        font: TextFont,
     },
 }
 
@@ -111,6 +165,10 @@ impl Shape {
 
 /// 马赛克的块边长（逻辑点）。太大糊成一片，太小看不出「打码」的意图。
 pub const MOSAIC_BLOCK: f32 = 9.0;
+/// 局部放大默认倍率。2 倍足够看清小字，又不至于把一块细节拖得比原图还大。
+pub const ZOOM_FACTOR: f64 = 2.0;
+/// 放大镜允许的最小边长；太小看不出放大效果，也点不中。
+pub const ZOOM_MIN_SIZE: f64 = 48.0;
 /// 步骤圆点默认直径与可调范围（逻辑点）。
 pub const STEP_SIZE: f32 = 30.0;
 pub const MIN_STEP_SIZE: f32 = 16.0;
@@ -146,6 +204,8 @@ pub struct TextDraft {
     pub limit: f64,
     /// 这一条文字的颜色。
     pub color: Rgba,
+    /// 这一条文字使用的字体。重编辑时沿用原字体。
+    pub font: TextFont,
     /// 这条草稿在改哪个步骤点的标题；None 表示普通文字标注。
     pub step: Option<usize>,
 }
@@ -194,12 +254,19 @@ pub struct Annotator {
     fill: bool,
     round: bool,
     text_size: f32,
+    /// 新写文字所用的字体。
+    text_font: TextFont,
     /// 文字可以铺多宽；超出就自动折行。每次开始输入前由界面按选区剩余宽度设置。
     text_limit: f64,
+    /// 当前选区的逻辑尺寸，局部放大选完范围后据此把放大镜放进选区内。
+    bounds: (f64, f64),
     /// 用「选择」工具点中的第几条；只影响界面，不写进配置。
     selected: Option<usize>,
     /// 拖动已有标注时的起点与原始形状，松手才进撤销栈。
     moving: Option<(usize, Shape, Point<Logical>)>,
+    /// 框类工具按下时记下的原始起点。不能从草稿矩形反推：
+    /// 反向拖拽后 `rect.left/top` 会变成当前角，下一帧继续拖会把起点一起带走。
+    draft_anchor: Option<Point<Logical>>,
     /// 正在拖角缩放。
     resizing: Option<Resizing>,
     history: Vec<Step>,
@@ -219,6 +286,8 @@ enum Step {
     },
     /// 删除一条，撤销时按原下标插回去。
     Remove { index: usize, shape: Shape },
+    /// 一次动作改多条（例如两个步骤序号互换），撤销时整体回退。
+    ReplaceMany(Vec<(usize, Shape, Shape)>),
 }
 
 impl Default for Annotator {
@@ -246,9 +315,12 @@ impl Annotator {
             fill: false,
             round: false,
             text_size: 14.0,
+            text_font: TextFont::Sans,
             text_limit: 400.0,
+            bounds: (800.0, 600.0),
             selected: None,
             moving: None,
+            draft_anchor: None,
             resizing: None,
             history: Vec::new(),
             redo_stack: Vec::new(),
@@ -259,10 +331,18 @@ impl Annotator {
         self.tool
     }
 
+    /// 界面每次同步时把选区逻辑尺寸送进来；局部放大在按下前用它算落点。
+    pub fn set_bounds(&mut self, width: f64, height: f64) {
+        if width.is_finite() && height.is_finite() {
+            self.bounds = (width.max(1.0), height.max(1.0));
+        }
+    }
+
     /// 切换工具前先把正在输入的文字收尾，免得用户切走了还以为文本丢了。
     pub fn set_tool(&mut self, tool: Tool) {
         self.finish_text();
         self.draft = None;
+        self.draft_anchor = None;
         self.moving = None;
         self.resizing = None;
         self.selected = None;
@@ -302,6 +382,74 @@ impl Annotator {
 
     pub fn shapes(&self) -> &[Shape] {
         &self.shapes
+    }
+
+    /// 正在落笔、拖标注、缩放标注或输入文字时，选区不能中途重排：
+    /// 指针坐标还停在旧坐标系里，硬改会让下一帧跳位。
+    pub fn is_interacting(&self) -> bool {
+        self.draft.is_some()
+            || self.moving.is_some()
+            || self.resizing.is_some()
+            || self.text.is_some()
+    }
+
+    /// 选区比例被重排时，把标注从旧选区坐标系搬到新选区坐标系。
+    ///
+    /// 标注坐标是相对选区左上角的，所以光换选区会让画面上的标注整体跑位。
+    /// 这里按「等比放进新选区、中心对齐」映射：位置、线宽、字号、步骤圆点
+    /// 一起缩放；历史里的形状快照也一起搬，否则撤销/重做会把旧坐标放回来。
+    ///
+    /// `from` / `to` 都是相对屏幕的逻辑矩形；两者的原点差由中心对齐吸收。
+    /// 选区改比例后把标注钉回原屏幕位置。
+    ///
+    /// 标注坐标系是相对选区左上角的；选区保持中心重排后原点会移动，
+    /// 所以这里只按原点差平移，不缩放形状、线宽、步骤圆点和字号。
+    /// 这样框线仍压在原 UI 元素上，画面内容也不会被拉伸。
+    pub fn reframe_selection(&mut self, from: Rect<Logical>, to: Rect<Logical>) -> bool {
+        if from.size.width <= 0.0
+            || from.size.height <= 0.0
+            || to.size.width <= 0.0
+            || to.size.height <= 0.0
+        {
+            return false;
+        }
+        let dx = from.origin.x - to.origin.x;
+        let dy = from.origin.y - to.origin.y;
+        if !dx.is_finite() || !dy.is_finite() {
+            return false;
+        }
+
+        for shape in &mut self.shapes {
+            shift_shape(shape, dx, dy);
+        }
+        if let Some(draft) = self.draft.as_mut() {
+            shift_shape(draft, dx, dy);
+        }
+        if let Some(anchor) = self.draft_anchor.as_mut() {
+            anchor.x += dx;
+            anchor.y += dy;
+        }
+        if let Some(draft) = self.text.as_mut() {
+            draft.origin.x += dx;
+            draft.origin.y += dy;
+        }
+        if let Some((_, shape, at)) = self.moving.as_mut() {
+            shift_shape(shape, dx, dy);
+            at.x += dx;
+            at.y += dy;
+        }
+        if let Some(resizing) = self.resizing.as_mut() {
+            shift_shape(&mut resizing.before, dx, dy);
+            resizing.before_rect.origin.x += dx;
+            resizing.before_rect.origin.y += dy;
+        }
+        for step in &mut self.history {
+            shift_step(step, dx, dy);
+        }
+        for step in &mut self.redo_stack {
+            shift_step(step, dx, dy);
+        }
+        true
     }
 
     pub fn draft(&self) -> Option<&Shape> {
@@ -504,6 +652,210 @@ impl Annotator {
         true
     }
 
+    /// 调选中步骤圆点的序号。滚轮一次一步，范围 1–99。
+    pub fn adjust_selected_step_number(&mut self, delta: i32) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let Some(index) = self.selected else {
+            return false;
+        };
+        let Some(before) = self.shapes.get(index).cloned() else {
+            return false;
+        };
+        let Shape::Step {
+            number,
+            center,
+            size,
+            color,
+            label,
+            font,
+        } = before.clone()
+        else {
+            return false;
+        };
+        let next = (i64::from(number) + i64::from(delta)).clamp(1, 99) as u32;
+        if next == number {
+            return false;
+        }
+        let after = Shape::Step {
+            center,
+            number: next,
+            size,
+            color,
+            label,
+            font,
+        };
+        // 目标序号已经有人用了：两边互换，始终保持序号唯一。
+        let occupant = self.shapes.iter().enumerate().find_map(|(i, shape)| {
+            if i == index {
+                return None;
+            }
+            match shape {
+                Shape::Step { number: n, .. } if *n == next => Some(i),
+                _ => None,
+            }
+        });
+        let mut changes = vec![(index, before, after.clone())];
+        self.shapes[index] = after;
+        let mut keep = vec![index];
+        if let Some(other) = occupant {
+            let Some(other_before) = self.shapes.get(other).cloned() else {
+                return false;
+            };
+            let Shape::Step {
+                center: other_center,
+                number: _,
+                size: other_size,
+                color: other_color,
+                label: other_label,
+                font: other_font,
+            } = other_before.clone()
+            else {
+                return false;
+            };
+            let other_after = Shape::Step {
+                center: other_center,
+                number,
+                size: other_size,
+                color: other_color,
+                label: other_label,
+                font: other_font,
+            };
+            self.shapes[other] = other_after.clone();
+            changes.push((other, other_before, other_after));
+            keep.push(other);
+        }
+        // 旧文档可能带多个重复序号。先保住这次调整的两个圆点，再把其余
+        // 重复项补到最小空闲序号，一次入历史，撤销能整体退回。
+        changes.extend(self.repair_duplicate_step_numbers(&keep));
+        if changes.len() == 1 {
+            let (_, old, new) = changes.pop().expect("至少有一项");
+            self.history.push(Step::Replace {
+                index,
+                before: old,
+                after: new,
+            });
+        } else {
+            self.history.push(Step::ReplaceMany(changes));
+        }
+        self.redo_stack.clear();
+        true
+    }
+
+    /// 把重复的步骤序号补到最小的空闲号；`keep` 里的圆点保持原号。
+    fn repair_duplicate_step_numbers(&mut self, keep: &[usize]) -> Vec<(usize, Shape, Shape)> {
+        let mut used = std::collections::HashSet::new();
+        for &i in keep {
+            if let Some(Shape::Step { number, .. }) = self.shapes.get(i) {
+                used.insert(*number);
+            }
+        }
+        let mut changes = Vec::new();
+        for i in 0..self.shapes.len() {
+            if keep.contains(&i) {
+                continue;
+            }
+            let Shape::Step {
+                center,
+                number,
+                size,
+                color,
+                label,
+                font,
+            } = self.shapes[i].clone()
+            else {
+                continue;
+            };
+            if used.insert(number) {
+                continue;
+            }
+            let mut free = 1u32;
+            while free < 100 && used.contains(&free) {
+                free += 1;
+            }
+            if free > 99 {
+                continue;
+            }
+            let before = self.shapes[i].clone();
+            let after = Shape::Step {
+                center,
+                number: free,
+                size,
+                color,
+                label,
+                font,
+            };
+            self.shapes[i] = after.clone();
+            used.insert(free);
+            changes.push((i, before, after));
+        }
+        changes
+    }
+
+    /// 把已经存在的重复步骤序号自动修好。
+    ///
+    /// 用于打开旧文档或恢复标注状态：保留每个序号的第一次出现，后续重复项
+    /// 补到最小空闲序号。旧撤销/重做记录里的形状快照无法可靠重映射，因此
+    /// 发生重排时会一并清空，返回是否有改动。
+    pub fn normalize_step_numbers(&mut self) -> bool {
+        // 每帧都会走到这里；先用定长数组做一次无分配的重复检测，
+        // 没有重复就立刻返回，不拖慢正常鼠标移动。
+        let mut first = [usize::MAX; 100];
+        let mut duplicate = false;
+        for (index, shape) in self.shapes.iter().enumerate() {
+            let Shape::Step { number, .. } = shape else {
+                continue;
+            };
+            let slot = *number as usize;
+            if slot < first.len() {
+                if first[slot] == usize::MAX {
+                    first[slot] = index;
+                } else {
+                    duplicate = true;
+                }
+            }
+        }
+        if !duplicate {
+            return false;
+        }
+        let keep: Vec<usize> = first
+            .iter()
+            .filter(|index| **index != usize::MAX)
+            .copied()
+            .collect();
+        let changes = self.repair_duplicate_step_numbers(&keep);
+        if changes.is_empty() {
+            return false;
+        }
+        // 这是一次文档级重排：旧撤销/重做记录里的 Shape 快照还带着旧序号，
+        // 保留下来会在 undo/redo 时把重复号带回来。旧文档加载本来也没有
+        // 可延续的编辑历史，这里直接清空，避免留下前后不一致的脏栈。
+        self.history.clear();
+        self.redo_stack.clear();
+        true
+    }
+
+    /// 光标下的步骤圆点：先选中它，再按 `delta` 调序号。
+    pub fn adjust_step_number_at(&mut self, at: Point<Logical>, delta: i32) -> bool {
+        let Some(index) = self
+            .shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, shape)| {
+                let Shape::Step { center, size, .. } = shape else {
+                    return None;
+                };
+                (at.distance_to(*center) <= f64::from(*size) * 0.5 + 4.0).then_some(index)
+            })
+        else {
+            return false;
+        };
+        self.selected = Some(index);
+        self.adjust_selected_step_number(delta)
+    }
+
     /// 按下：矩形/箭头开始拉，文字开始输入。
     /// 选择工具按下：点到已有标注就缩放/平移它，返回 true；点到空白
     /// 返回 false，调用方可以据此改成拖动选区框。
@@ -518,11 +870,13 @@ impl Annotator {
     }
 
     pub fn press(&mut self, at: Point<Logical>) {
+        self.draft_anchor = None;
         match self.tool {
             Tool::Select => {
                 self.select_press(at);
             }
             Tool::Rect => {
+                self.draft_anchor = Some(at);
                 self.draft = Some(Shape::Rect {
                     rect: Rect::new(at.x, at.y, 0.0, 0.0),
                     stroke: self.stroke,
@@ -532,6 +886,7 @@ impl Annotator {
                 });
             }
             Tool::Ellipse => {
+                self.draft_anchor = Some(at);
                 self.draft = Some(Shape::Ellipse {
                     rect: Rect::new(at.x, at.y, 0.0, 0.0),
                     stroke: self.stroke,
@@ -540,6 +895,7 @@ impl Annotator {
                 });
             }
             Tool::Mosaic => {
+                self.draft_anchor = Some(at);
                 self.draft = Some(Shape::Mosaic {
                     rect: Rect::new(at.x, at.y, 0.0, 0.0),
                     block: MOSAIC_BLOCK,
@@ -564,6 +920,15 @@ impl Annotator {
                 self.draft = Some(Shape::Arrow {
                     from: at,
                     to: at,
+                    stroke: self.stroke,
+                    color: self.color,
+                });
+            }
+            Tool::Zoom => {
+                self.draft_anchor = Some(at);
+                self.draft = Some(Shape::Zoom {
+                    lens: Rect::new(at.x, at.y, 0.0, 0.0),
+                    source: Rect::new(at.x, at.y, 0.0, 0.0),
                     stroke: self.stroke,
                     color: self.color,
                 });
@@ -594,6 +959,7 @@ impl Annotator {
                     size: self.stroke,
                     color: self.color,
                     label: String::new(),
+                    font: self.text_font,
                 };
                 self.shapes.push(shape.clone());
                 self.history.push(Step::Add(shape));
@@ -609,6 +975,7 @@ impl Annotator {
                     edit: None,
                     limit: self.text_limit,
                     color: self.color,
+                    font: self.text_font,
                     step: Some(index),
                 });
             }
@@ -622,6 +989,7 @@ impl Annotator {
                     edit: None,
                     limit: self.text_limit,
                     color: self.color,
+                    font: self.text_font,
                     step: None,
                 });
             }
@@ -651,7 +1019,9 @@ impl Annotator {
                 round,
             }) => {
                 // 起点记在 `left/top` 那一角，拖动时用对角点重建，反向拖也正确。
-                let start = Point::new(rect.left(), rect.top());
+                let start = self
+                    .draft_anchor
+                    .unwrap_or_else(|| Point::new(rect.left(), rect.top()));
                 self.draft = Some(Shape::Rect {
                     rect: Rect::from_points(start, at),
                     stroke,
@@ -666,7 +1036,9 @@ impl Annotator {
                 color,
                 fill,
             }) => {
-                let start = Point::new(rect.left(), rect.top());
+                let start = self
+                    .draft_anchor
+                    .unwrap_or_else(|| Point::new(rect.left(), rect.top()));
                 self.draft = Some(Shape::Ellipse {
                     rect: Rect::from_points(start, at),
                     stroke,
@@ -675,10 +1047,32 @@ impl Annotator {
                 });
             }
             Some(Shape::Mosaic { rect, block }) => {
-                let start = Point::new(rect.left(), rect.top());
+                let start = self
+                    .draft_anchor
+                    .unwrap_or_else(|| Point::new(rect.left(), rect.top()));
                 self.draft = Some(Shape::Mosaic {
                     rect: Rect::from_points(start, at),
                     block,
+                });
+            }
+            Some(Shape::Zoom {
+                source,
+                stroke,
+                color,
+                ..
+            }) => {
+                // 起点在 source 左上角；拖出的范围是真正要圈的细节，
+                // 放大镜自动摆到选区里不挡原位置的一侧。
+                let start = self
+                    .draft_anchor
+                    .unwrap_or_else(|| Point::new(source.left(), source.top()));
+                let area = Rect::from_points(start, at);
+                let (lens, source) = zoom_regions(area, self.bounds);
+                self.draft = Some(Shape::Zoom {
+                    lens,
+                    source,
+                    stroke,
+                    color,
                 });
             }
             Some(Shape::Pen {
@@ -726,6 +1120,7 @@ impl Annotator {
 
     /// 松开：草稿进撤销栈；太小就丢掉。返回是否真的落下一条。
     pub fn release(&mut self) -> bool {
+        self.draft_anchor = None;
         if self.tool == Tool::Select {
             return self.finish_resize() | self.finish_move();
         }
@@ -741,6 +1136,7 @@ impl Annotator {
                 rect.size.width >= Shape::MIN_EXTENT && rect.size.height >= Shape::MIN_EXTENT
             }
             Shape::Arrow { from, to, .. } => from.distance_to(*to) >= Shape::MIN_EXTENT,
+            Shape::Zoom { source, .. } => source.size.width >= 12.0 && source.size.height >= 12.0,
             Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
                 path_length(points) >= Shape::MIN_EXTENT
             }
@@ -797,6 +1193,13 @@ impl Annotator {
                     *slot = before.clone();
                 }
             }
+            Step::ReplaceMany(changes) => {
+                for (index, before, _) in changes {
+                    if let Some(slot) = self.shapes.get_mut(*index) {
+                        *slot = before.clone();
+                    }
+                }
+            }
         }
     }
 
@@ -813,6 +1216,13 @@ impl Annotator {
             Step::Replace { index, after, .. } => {
                 if let Some(slot) = self.shapes.get_mut(*index) {
                     *slot = after.clone();
+                }
+            }
+            Step::ReplaceMany(changes) => {
+                for (index, _, after) in changes {
+                    if let Some(slot) = self.shapes.get_mut(*index) {
+                        *slot = after.clone();
+                    }
                 }
             }
         }
@@ -887,7 +1297,8 @@ impl Annotator {
             origin: draft.origin,
             text: wrap_text(&draft.text, draft.size, self.text_limit),
             size: draft.size,
-            color: self.color,
+            color: draft.color,
+            font: draft.font,
         };
         match draft.edit {
             Some(index) => {
@@ -928,6 +1339,7 @@ impl Annotator {
             text,
             size,
             color,
+            font,
         }) = self.shapes.get(index).cloned()
         else {
             return false;
@@ -940,6 +1352,7 @@ impl Annotator {
             edit: Some(index),
             limit: self.text_limit,
             color,
+            font,
             step: None,
         });
         self.draft = None;
@@ -953,6 +1366,14 @@ impl Annotator {
 
     pub fn text_size(&self) -> f32 {
         self.text_size
+    }
+
+    pub fn text_font(&self) -> TextFont {
+        self.text_font
+    }
+
+    pub fn set_text_font(&mut self, font: TextFont) {
+        self.text_font = font;
     }
 
     /// 设置折行宽度（逻辑点）。小于一个字宽时按一个字宽兜底。
@@ -1092,6 +1513,11 @@ impl Annotator {
                 *color = self.color;
                 true
             }
+            Shape::Zoom { stroke, color, .. } => {
+                *stroke = self.stroke;
+                *color = self.color;
+                true
+            }
             Shape::Mosaic { .. } => false,
         };
         if !changed || before == after {
@@ -1106,12 +1532,26 @@ impl Annotator {
         self.redo_stack.clear();
     }
 
+    /// 载入一份已有标注。历史从零开始，避免旧文档里的操作序列
+    /// 依赖当前 `Annotator` 还没经历过的状态。
+    pub fn load_shapes(&mut self, shapes: Vec<Shape>) {
+        self.shapes = shapes;
+        self.history.clear();
+        self.redo_stack.clear();
+        self.selected = None;
+        self.draft = None;
+        self.draft_anchor = None;
+        self.text = None;
+        self.normalize_step_numbers();
+    }
+
     /// 清空所有标注。
     pub fn clear(&mut self) {
         self.shapes.clear();
         self.history.clear();
         self.redo_stack.clear();
         self.draft = None;
+        self.draft_anchor = None;
         self.text = None;
     }
 }
@@ -1162,6 +1602,60 @@ pub fn wrap_text(text: &str, size: f32, limit: f64) -> String {
     out
 }
 
+/// 局部放大的两块矩形：用户拖出的 `area` 是取样范围，返回的 lens 是自动
+/// 摆在选区空位一侧的放大镜框。两框保持同一长宽比，导出时不会拉变形。
+fn zoom_regions(area: Rect<Logical>, bounds: (f64, f64)) -> (Rect<Logical>, Rect<Logical>) {
+    let bounds_w = bounds.0.max(1.0);
+    let bounds_h = bounds.1.max(1.0);
+    let left = area.left().clamp(0.0, bounds_w);
+    let top = area.top().clamp(0.0, bounds_h);
+    let right = area.right().clamp(0.0, bounds_w);
+    let bottom = area.bottom().clamp(0.0, bounds_h);
+    let source = Rect::from_points(Point::new(left, top), Point::new(right, bottom));
+    if source.size.width < 0.1 || source.size.height < 0.1 {
+        return (Rect::new(area.left(), area.top(), 0.0, 0.0), source);
+    }
+
+    // 放大镜尽量占选区的一半以内：既足够看清，又能摆得下。
+    let max_w = (bounds_w * 0.52).max(80.0);
+    let max_h = (bounds_h * 0.52).max(72.0);
+    let min_factor = (56.0 / source.size.width).max(56.0 / source.size.height);
+    let factor = ZOOM_FACTOR
+        .max(min_factor)
+        .min(max_w / source.size.width)
+        .min(max_h / source.size.height)
+        .max(0.6);
+    let lens_w = (source.size.width * factor).min(max_w);
+    let lens_h = (source.size.height * factor).min(max_h);
+
+    let gap = 12.0;
+    let centered_y = (source.center().y - lens_h / 2.0).clamp(0.0, (bounds_h - lens_h).max(0.0));
+    let centered_x = (source.center().x - lens_w / 2.0).clamp(0.0, (bounds_w - lens_w).max(0.0));
+    let right_x = source.right() + gap;
+    let left_x = source.left() - gap - lens_w;
+    let below_y = source.bottom() + gap;
+    let above_y = source.top() - gap - lens_h;
+    let fits_v = |y: f64| y >= 0.0 && y + lens_h <= bounds_h;
+    let fits_h = |x: f64| x >= 0.0 && x + lens_w <= bounds_w;
+
+    let (x, y) = if fits_h(right_x) && fits_v(centered_y) {
+        (right_x, centered_y)
+    } else if fits_h(left_x) && fits_v(centered_y) {
+        (left_x, centered_y)
+    } else if fits_v(below_y) && fits_h(centered_x) {
+        (centered_x, below_y)
+    } else if fits_v(above_y) && fits_h(centered_x) {
+        (centered_x, above_y)
+    } else {
+        // 四边都挤不下：贴着右边放，至少保证不出选区。
+        (
+            (source.right() + gap).clamp(0.0, (bounds_w - lens_w).max(0.0)),
+            centered_y,
+        )
+    };
+    (Rect::new(x, y, lens_w, lens_h), source)
+}
+
 /// 一条标注的外接矩形（逻辑点）。选择态画虚框、文字命中和缩放都要用。
 pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
     match shape {
@@ -1205,6 +1699,7 @@ pub fn shape_bounds(shape: &Shape) -> Rect<Logical> {
             let right = (center.x + width / 2.0).max(circle.right());
             Rect::new(left, top, right - left, circle.bottom() - top)
         }
+        Shape::Zoom { lens, .. } => *lens,
         Shape::Arrow { from, to, .. } => Rect::from_points(*from, *to),
         Shape::Pen { points, .. } | Shape::Highlight { points, .. } => points_bounds(points),
         Shape::Text {
@@ -1268,6 +1763,7 @@ fn hit_shape(shapes: &[Shape], at: Point<Logical>) -> Option<usize> {
         }
         let precise = match shape {
             Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Mosaic { .. } => true,
+            Shape::Zoom { .. } => true,
             Shape::Text { .. } => true,
             Shape::Step { center, size, .. } => {
                 at.distance_to(*center) <= f64::from(*size) * 0.5 + 4.0
@@ -1298,6 +1794,7 @@ fn resize_handle(shape: &Shape, at: Point<Logical>) -> Option<ResizeCorner> {
         Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
             *rect
         }
+        Shape::Zoom { lens, .. } => *lens,
         Shape::Step { .. } => shape_bounds(shape),
         _ => return None,
     };
@@ -1369,6 +1866,39 @@ fn set_shape_rect(shape: &mut Shape, rect: Rect<Logical>) {
         | Shape::Mosaic { rect: r, .. } => {
             *r = rect;
         }
+        // 放大镜缩放时锁定长宽比：镜框与取样范围同比缩放，画面不会被拉伸。
+        // 拖动哪条边变化更大就以哪条边为准，手柄不会因为锁比例而失灵。
+        Shape::Zoom { lens, source, .. } => {
+            let old = *lens;
+            if old.size.width > 0.1 && old.size.height > 0.1 {
+                let dx = (rect.size.width / old.size.width - 1.0).abs();
+                let dy = (rect.size.height / old.size.height - 1.0).abs();
+                let scale = if dx >= dy {
+                    rect.size.width / old.size.width
+                } else {
+                    rect.size.height / old.size.height
+                };
+                let scale = scale.max(0.2);
+                let center = rect.center();
+                let lens_w = old.size.width * scale;
+                let lens_h = old.size.height * scale;
+                let source_center = source.center();
+                *lens = Rect::new(
+                    center.x - lens_w / 2.0,
+                    center.y - lens_h / 2.0,
+                    lens_w,
+                    lens_h,
+                );
+                *source = Rect::new(
+                    source_center.x - source.size.width * scale / 2.0,
+                    source_center.y - source.size.height * scale / 2.0,
+                    source.size.width * scale,
+                    source.size.height * scale,
+                );
+            } else {
+                *lens = rect;
+            }
+        }
         // 步骤圆点按外接框中心缩放，保持正圆。
         Shape::Step { center, size, .. } => {
             *size =
@@ -1402,6 +1932,12 @@ fn translate_shape(shape: &mut Shape, dx: f64, dy: f64) {
             rect.origin.x += dx;
             rect.origin.y += dy;
         }
+        Shape::Zoom { lens, source, .. } => {
+            lens.origin.x += dx;
+            lens.origin.y += dy;
+            source.origin.x += dx;
+            source.origin.y += dy;
+        }
         Shape::Arrow { from, to, .. } => {
             from.x += dx;
             from.y += dy;
@@ -1425,13 +1961,70 @@ fn translate_shape(shape: &mut Shape, dx: f64, dy: f64) {
     }
 }
 
+/// 把一个标注整体缩放到新选区坐标系：位置按 `scale` 缩放再平移，
+/// 线宽 / 字号 / 步骤圆点同步缩放，避免选区变了但标注还按旧尺寸画。
+fn shift_shape(shape: &mut Shape, dx: f64, dy: f64) {
+    match shape {
+        Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Mosaic { rect, .. } => {
+            rect.origin.x += dx;
+            rect.origin.y += dy;
+        }
+        Shape::Zoom { lens, source, .. } => {
+            lens.origin.x += dx;
+            lens.origin.y += dy;
+            source.origin.x += dx;
+            source.origin.y += dy;
+        }
+        Shape::Arrow { from, to, .. } => {
+            from.x += dx;
+            from.y += dy;
+            to.x += dx;
+            to.y += dy;
+        }
+        Shape::Pen { points, .. } | Shape::Highlight { points, .. } => {
+            for point in points {
+                point.x += dx;
+                point.y += dy;
+            }
+        }
+        Shape::Step { center, .. } => {
+            center.x += dx;
+            center.y += dy;
+        }
+        Shape::Text { origin, .. } => {
+            origin.x += dx;
+            origin.y += dy;
+        }
+    }
+}
+
+/// 历史里存的是形状快照；选区原点移动时快照也要一起搬，
+/// 不然撤销会拿旧坐标系里的位置覆盖回来。
+fn shift_step(step: &mut Step, dx: f64, dy: f64) {
+    match step {
+        Step::Add(shape) => shift_shape(shape, dx, dy),
+        Step::Replace { before, after, .. } => {
+            shift_shape(before, dx, dy);
+            shift_shape(after, dx, dy);
+        }
+        Step::Remove { shape, .. } => shift_shape(shape, dx, dy),
+        Step::ReplaceMany(changes) => {
+            for (_, before, after) in changes {
+                shift_shape(before, dx, dy);
+                shift_shape(after, dx, dy);
+            }
+        }
+    }
+}
+
 fn set_stroke(shape: &mut Shape, delta: f32) -> bool {
     match shape {
         Shape::Rect { stroke, .. }
         | Shape::Ellipse { stroke, .. }
         | Shape::Arrow { stroke, .. }
         | Shape::Pen { stroke, .. }
-        | Shape::Highlight { stroke, .. } => {
+        | Shape::Highlight { stroke, .. }
+        | Shape::Zoom { stroke, .. } => {
             let next = (*stroke + delta).clamp(1.0, 24.0);
             if (next - *stroke).abs() < f32::EPSILON {
                 return false;
@@ -1502,6 +2095,110 @@ mod tests {
     }
 
     #[test]
+    fn zoom_needs_a_real_area_then_keeps_source_and_lens() {
+        let mut a = Annotator::new();
+        a.set_bounds(800.0, 600.0);
+        a.set_tool(Tool::Zoom);
+        a.press(p(100.0, 120.0));
+        a.drag(p(104.0, 124.0));
+        assert!(!a.release(), "不到 12pt 的抖动不该落成放大区域");
+        assert!(a.shapes().is_empty());
+
+        a.press(p(100.0, 120.0));
+        a.drag(p(140.0, 160.0));
+        assert!(a.release());
+        let Shape::Zoom { lens, source, .. } = &a.shapes()[0] else {
+            panic!("应是局部放大");
+        };
+        assert_eq!(
+            (
+                source.left(),
+                source.top(),
+                source.size.width,
+                source.size.height
+            ),
+            (100.0, 120.0, 40.0, 40.0)
+        );
+        assert_eq!(
+            (lens.size.width, lens.size.height),
+            (ZOOM_FACTOR * 40.0, ZOOM_FACTOR * 40.0),
+            "镜框按固定倍率放大细节"
+        );
+        assert!(
+            lens.left() >= source.right(),
+            "默认把放大镜摆在细节右侧，不盖住原位置"
+        );
+        assert!(
+            lens.right() <= 800.0 && lens.bottom() <= 600.0,
+            "镜框必须留在选区里"
+        );
+
+        // 反向拖拽同样保留完整取样范围，不能在第二帧把起点挪到当前角。
+        a.press(p(180.0, 200.0));
+        a.drag(p(160.0, 180.0));
+        a.drag(p(120.0, 140.0));
+        assert!(a.release());
+        let Shape::Zoom { source, .. } = a.shapes().last().unwrap() else {
+            panic!("应是局部放大");
+        };
+        assert_eq!(
+            (
+                source.left(),
+                source.top(),
+                source.size.width,
+                source.size.height
+            ),
+            (120.0, 140.0, 60.0, 60.0)
+        );
+    }
+
+    #[test]
+    fn zoom_regions_flip_side_near_right_edge() {
+        let (lens, source) = zoom_regions(Rect::new(700.0, 300.0, 40.0, 40.0), (800.0, 600.0));
+        assert_eq!((source.left(), source.top()), (700.0, 300.0));
+        assert!(lens.right() <= 800.0);
+        assert!(lens.right() <= source.left(), "右边放不下就翻到左侧");
+    }
+
+    #[test]
+    fn zoom_lens_scales_from_source_center_without_stretching() {
+        let mut a = Annotator::new();
+        a.set_bounds(800.0, 600.0);
+        a.set_tool(Tool::Zoom);
+        a.press(p(200.0, 200.0));
+        a.drag(p(240.0, 230.0));
+        a.release();
+        let Shape::Zoom { lens, source, .. } = &a.shapes()[0] else {
+            panic!("应是局部放大");
+        };
+        let source_before = *source;
+        let ratio = source.size.width / source.size.height;
+        let cx = lens.center().x;
+        let cy = lens.center().y;
+        let wider = Rect::new(
+            cx - (lens.size.width + 60.0) / 2.0,
+            cy - (lens.size.height + 60.0) / 2.0,
+            lens.size.width + 60.0,
+            lens.size.height + 60.0,
+        );
+        let mut shape = a.shapes()[0].clone();
+        set_shape_rect(&mut shape, wider);
+        a.shapes[0] = shape;
+        let Shape::Zoom { lens, source, .. } = &a.shapes()[0] else {
+            panic!("应是局部放大");
+        };
+        assert!(
+            (source.size.width / source.size.height - ratio).abs() < 0.01,
+            "镜框缩放时取样范围保持同一长宽比，不能被拉变形"
+        );
+        assert!(
+            (lens.center().x - cx).abs() < 0.01 && (lens.center().y - cy).abs() < 0.01,
+            "缩放围绕镜框中心，而不是把画面拖跑"
+        );
+        assert!(source.size.width > source_before.size.width);
+    }
+
+    #[test]
     fn undo_then_redo_round_trips() {
         let mut a = Annotator::new();
         a.press(p(0.0, 0.0));
@@ -1549,6 +2246,106 @@ mod tests {
             panic!("应是文字");
         };
         assert_eq!(text, "中文");
+    }
+
+    #[test]
+    fn reframe_selection_translates_annotations_with_crop() {
+        let mut a = Annotator::new();
+        a.press(p(40.0, 60.0));
+        a.drag(p(100.0, 100.0));
+        assert!(a.release());
+
+        // 400×300 扩成 600×300：等比系数还是 1，只按中心对齐左右各让 100。
+        assert!(a.reframe_selection(
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            Rect::new(0.0, 0.0, 600.0, 300.0),
+        ));
+        let Shape::Rect { rect, stroke, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!(
+            (rect.left(), rect.top(), rect.size.width, rect.size.height),
+            (40.0, 60.0, 60.0, 40.0),
+            "选区原点没变，标注不应移动"
+        );
+        assert_eq!(*stroke, 3.0, "缩放系数为 1 时线宽不变");
+
+        // 原点也变了：标注应抵消原点位移，继续压在原屏幕像素上。
+        assert!(a.reframe_selection(
+            Rect::new(100.0, 80.0, 400.0, 300.0),
+            Rect::new(50.0, 100.0, 600.0, 300.0),
+        ));
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!(
+            (rect.left(), rect.top(), rect.size.width, rect.size.height),
+            (90.0, 40.0, 60.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn reframe_selection_keeps_step_size() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        a.press(p(40.0, 60.0));
+        a.finish_text();
+        let Shape::Step { size, .. } = &a.shapes()[0] else {
+            panic!("应是步骤点");
+        };
+        let before = *size;
+
+        assert!(a.reframe_selection(
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            Rect::new(0.0, 0.0, 200.0, 150.0),
+        ));
+        let Shape::Step { size, .. } = &a.shapes()[0] else {
+            panic!("应是步骤点");
+        };
+        assert_eq!(*size, before, "步骤圆点与序号字号不随选区缩放");
+    }
+
+    #[test]
+    fn reframe_selection_keeps_size_and_history() {
+        let mut a = Annotator::new();
+        a.press(p(40.0, 60.0));
+        a.drag(p(100.0, 100.0));
+        assert!(a.release());
+
+        // 选区整体缩到一半但原点没动：标注钉在原屏幕位置，形状不缩。
+        assert!(a.reframe_selection(
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            Rect::new(0.0, 0.0, 200.0, 150.0),
+        ));
+        let Shape::Rect { rect, stroke, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!(
+            (rect.left(), rect.top(), rect.size.width, rect.size.height),
+            (40.0, 60.0, 60.0, 40.0)
+        );
+        assert_eq!(*stroke, 3.0, "线宽不随选区缩放");
+
+        assert!(a.undo());
+        assert!(a.shapes().is_empty());
+        assert!(a.redo());
+        let Shape::Rect { rect, .. } = &a.shapes()[0] else {
+            panic!("应是矩形");
+        };
+        assert_eq!(
+            (rect.left(), rect.top(), rect.size.width, rect.size.height),
+            (40.0, 60.0, 60.0, 40.0),
+            "重做不能把历史里的旧坐标放回来"
+        );
+    }
+
+    #[test]
+    fn reframe_selection_ignores_empty_rects() {
+        let mut a = Annotator::new();
+        assert!(!a.reframe_selection(
+            Rect::new(0.0, 0.0, 0.0, 300.0),
+            Rect::new(0.0, 0.0, 200.0, 150.0),
+        ));
     }
 
     #[test]
@@ -2027,6 +2824,48 @@ mod tests {
     }
 
     #[test]
+    fn box_tools_draw_from_every_corner() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Rect);
+        // 四个角起笔都应落成同一个方向无关的矩形。
+        // 中间补一帧拖动：反向时草稿的 left/top 会翻到当前角，
+        // 如果起点从草稿反推，第二帧就会把框缩回去。
+        for (start, mid, end) in [
+            ((20.0, 20.0), (70.0, 50.0), (120.0, 80.0)),
+            ((120.0, 20.0), (70.0, 50.0), (20.0, 80.0)),
+            ((20.0, 80.0), (70.0, 50.0), (120.0, 20.0)),
+            ((120.0, 80.0), (70.0, 50.0), (20.0, 20.0)),
+        ] {
+            a.press(p(start.0, start.1));
+            a.drag(p(mid.0, mid.1));
+            a.drag(p(end.0, end.1));
+            assert!(a.release());
+        }
+        assert_eq!(a.shapes().len(), 4);
+        for shape in a.shapes() {
+            let bounds = shape_bounds(shape);
+            assert_eq!(bounds.left(), 20.0);
+            assert_eq!(bounds.top(), 20.0);
+            assert_eq!(bounds.right(), 120.0);
+            assert_eq!(bounds.bottom(), 80.0);
+        }
+
+        // 椭圆与马赛克同样支持反向起笔。
+        for tool in [Tool::Ellipse, Tool::Mosaic] {
+            a.set_tool(tool);
+            a.press(p(180.0, 120.0));
+            a.drag(p(140.0, 90.0));
+            a.drag(p(100.0, 60.0));
+            assert!(a.release());
+            let bounds = shape_bounds(a.shapes().last().unwrap());
+            assert_eq!(bounds.left(), 100.0);
+            assert_eq!(bounds.top(), 60.0);
+            assert_eq!(bounds.right(), 180.0);
+            assert_eq!(bounds.bottom(), 120.0);
+        }
+    }
+
+    #[test]
     fn step_tool_style_is_independent_and_sized_by_slider() {
         let mut a = Annotator::new();
         a.set_tool(Tool::Step);
@@ -2042,6 +2881,135 @@ mod tests {
         assert_eq!(a.stroke(), 3.0);
         a.set_tool(Tool::Step);
         assert_eq!(a.stroke(), 40.0);
+    }
+
+    #[test]
+    fn step_number_scrolls_and_undoes() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        a.set_stroke(STEP_SIZE);
+        a.press(p(100.0, 100.0));
+        a.release();
+        a.finish_text();
+        assert_eq!(a.shapes().len(), 1);
+        a.select_at(p(100.0, 100.0));
+        assert!(a.adjust_step_number_at(p(100.0, 100.0), 2));
+        assert!(matches!(a.shapes()[0], Shape::Step { number: 3, .. }));
+        a.undo();
+        assert!(matches!(a.shapes()[0], Shape::Step { number: 1, .. }));
+        a.redo();
+        assert!(matches!(a.shapes()[0], Shape::Step { number: 3, .. }));
+    }
+
+    #[test]
+    fn step_number_conflict_swaps_and_undoes_once() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        a.press(p(100.0, 100.0));
+        a.release();
+        a.finish_text();
+        a.press(p(200.0, 100.0));
+        a.release();
+        a.finish_text();
+        assert_eq!(a.shapes().len(), 2);
+        a.select_at(p(100.0, 100.0));
+        assert!(a.adjust_selected_step_number(1));
+        assert!(matches!(a.shapes()[0], Shape::Step { number: 2, .. }));
+        assert!(matches!(a.shapes()[1], Shape::Step { number: 1, .. }));
+        a.undo();
+        assert!(matches!(a.shapes()[0], Shape::Step { number: 1, .. }));
+        assert!(matches!(a.shapes()[1], Shape::Step { number: 2, .. }));
+        a.redo();
+        assert!(matches!(a.shapes()[0], Shape::Step { number: 2, .. }));
+        assert!(matches!(a.shapes()[1], Shape::Step { number: 1, .. }));
+    }
+
+    #[test]
+    fn normalize_step_numbers_drops_stale_history() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        for x in [40.0, 80.0, 120.0, 160.0] {
+            a.press(p(x, 40.0));
+            a.finish_text();
+        }
+        for (shape, number) in a.shapes.iter_mut().zip([1, 1, 2, 1]) {
+            if let Shape::Step { number: slot, .. } = shape {
+                *slot = number;
+            }
+        }
+        assert!(!a.history.is_empty());
+        assert!(a.normalize_step_numbers());
+        let numbers: Vec<u32> = a
+            .shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Step { number, .. } => Some(*number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(numbers, vec![1, 3, 2, 4]);
+        assert!(a.history.is_empty(), "旧快照必须一起丢掉");
+        assert!(a.redo_stack.is_empty(), "重做栈也不能留旧序号");
+        assert!(!a.undo(), "不能让撤销把旧重复号带回来");
+        assert!(!a.redo(), "重做也不应恢复旧重复号");
+        assert!(!a.normalize_step_numbers(), "已经规范后不应再改动");
+    }
+
+    #[test]
+    fn step_number_repairs_legacy_duplicates_in_one_undo() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        for x in [80.0, 160.0, 240.0] {
+            a.press(p(x, 80.0));
+            a.release();
+            a.finish_text();
+        }
+        // 模拟旧文档：第三颗步骤也写成 2。
+        let Shape::Step {
+            center,
+            number: _,
+            size,
+            color,
+            label,
+            font,
+        } = a.shapes[2].clone()
+        else {
+            panic!("应为步骤");
+        };
+        a.shapes[2] = Shape::Step {
+            center,
+            number: 2,
+            size,
+            color,
+            label,
+            font,
+        };
+        a.select_at(p(80.0, 80.0));
+        assert!(a.adjust_selected_step_number(1));
+
+        let numbers = a
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Step { number, .. } => Some(*number),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(numbers, vec![2, 1, 3], "重复项应补到最小空闲序号");
+        a.undo();
+        assert!(matches!(a.shapes[0], Shape::Step { number: 1, .. }));
+        assert!(matches!(a.shapes[2], Shape::Step { number: 2, .. }));
+    }
+
+    #[test]
+    fn step_number_stays_in_range() {
+        let mut a = Annotator::new();
+        a.set_tool(Tool::Step);
+        a.press(p(40.0, 40.0));
+        a.release();
+        a.select_at(p(40.0, 40.0));
+        assert!(!a.adjust_selected_step_number(-5));
+        assert!(matches!(a.shapes()[0], Shape::Step { number: 1, .. }));
     }
 
     #[test]
@@ -2081,6 +3049,7 @@ mod tests {
             size: 30.0,
             color: DEFAULT_STEP,
             label: String::new(),
+            font: TextFont::Sans,
         };
         set_shape_rect(&mut shape, Rect::new(20.0, 20.0, 80.0, 60.0));
         let Shape::Step { center, size, .. } = shape else {

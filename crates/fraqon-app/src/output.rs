@@ -35,6 +35,26 @@ pub(crate) fn encode(frame: &Frame, format: SaveFormat, quality: u8) -> Result<V
     let data = Data::new_copy(&frame.rgba);
     let image = skia_safe::images::raster_from_data(&info, data, frame.size.width as usize * 4)
         .ok_or("raster_from_data 失败")?;
+    // TIFF：Skia 的预编译包没有 TIFF 编码器，用 tiff crate 写 LZW 压缩的 RGBA。
+    // LZW 对截图这种大片纯色/规则文字很友好，体积接近 PNG，远小于未压缩。
+    if format == SaveFormat::Tiff {
+        use tiff::encoder::Compression;
+        use tiff::encoder::{TiffEncoder, colortype};
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut encoder = TiffEncoder::new(&mut out)
+                .map_err(|err| format!("TIFF 编码器初始化失败：{err}"))?
+                .with_compression(Compression::Lzw);
+            encoder
+                .write_image::<colortype::RGBA8>(
+                    frame.size.width as u32,
+                    frame.size.height as u32,
+                    &frame.rgba,
+                )
+                .map_err(|err| format!("TIFF 编码失败：{err}"))?;
+        }
+        return Ok(out.into_inner());
+    }
     // WebP：Skia 这套预编译包没有 WebP 编码器（返回 None），退回纯 Rust 的
     // VP8L 无损编码。无损对 UI 文字/锐利边缘反而更好，质量滑块在这一档不生效。
     if format == SaveFormat::Webp {
@@ -55,8 +75,8 @@ pub(crate) fn encode(frame: &Frame, format: SaveFormat, quality: u8) -> Result<V
         SaveFormat::Jpeg => {
             image.encode_to_data_with_quality(EncodedImageFormat::JPEG, u32::from(quality))
         }
-        // 上面已经单独处理过 WebP，这里只是补一个不可达分支。
-        SaveFormat::Webp => None,
+        // 上面已经单独处理过 WebP / TIFF，这里只是补不可达分支。
+        SaveFormat::Webp | SaveFormat::Tiff => None,
     }
     .ok_or("图片编码失败")?;
     Ok(encoded.as_bytes().to_vec())
@@ -311,6 +331,30 @@ pub(crate) fn save(bytes: &[u8], settings: &Settings) -> Result<SavedShot, Strin
     Ok(SavedShot { path })
 }
 
+/// 标注文档落盘；和图片同一个目录，扩展名 `.fraqon`，同样处理同秒冲突。
+pub(crate) fn save_document(
+    bytes: &[u8],
+    settings: &Settings,
+) -> Result<std::path::PathBuf, String> {
+    let dir = settings.target_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base = dir.join(format!("fraqon-{stamp}.fraqon"));
+    let mut path = base.clone();
+    let mut index = 1;
+    while path.exists() {
+        index += 1;
+        let stem = base
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fraqon");
+        let parent = base.parent().unwrap_or(std::path::Path::new("."));
+        path = parent.join(format!("{stem}-{index}.fraqon"));
+    }
+    std::fs::write(&path, bytes).map_err(|e| format!("写文件失败：{e}"))?;
+    Ok(path)
+}
+
 /// 在 Finder 里打开截图目录。
 pub(crate) fn reveal_dir(settings: &Settings) {
     let dir = settings.target_dir();
@@ -320,7 +364,10 @@ pub(crate) fn reveal_dir(settings: &Settings) {
 
 /// 在 Finder 里选中一个文件（录屏后处理导出的成品）。
 pub(crate) fn reveal_path(path: &std::path::Path) {
-    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    let _ = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
 }
 
 /// 用系统浏览器打开一个 URL。
@@ -376,6 +423,24 @@ mod tests {
         let decoder =
             image_webp::WebPDecoder::new(std::io::Cursor::new(&bytes)).expect("WebP 解不回来");
         assert_eq!(decoder.dimensions(), (8, 8));
+    }
+
+    /// TIFF 不只看魔数：用 tiff 解码器读回来，确认尺寸与像素真能还原。
+    #[test]
+    fn tiff_export_is_lzw_tiff_and_decodes() {
+        let bytes = encode(&sample(), SaveFormat::Tiff, 100).expect("TIFF 编码失败");
+        assert_eq!(&bytes[0..2], b"II");
+        let mut decoder =
+            tiff::decoder::Decoder::new(std::io::Cursor::new(&bytes)).expect("TIFF 解不回来");
+        assert_eq!(decoder.dimensions().expect("取尺寸"), (8, 8));
+        assert_eq!(
+            decoder
+                .get_tag_u32(tiff::tags::Tag::Compression)
+                .expect("取压缩方式"),
+            5
+        );
+        let image = decoder.read_image().expect("读像素");
+        assert!(matches!(image, tiff::decoder::DecodingResult::U8(_)));
     }
 
     #[test]

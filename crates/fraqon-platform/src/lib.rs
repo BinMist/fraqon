@@ -8,7 +8,7 @@ use std::fmt;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::MacSystem;
+pub use macos::{MacSystem, ax_scroll_at, ax_set_scroll_fraction};
 
 /// 修饰键。`meta` 在 macOS 上是 ⌘、在 Windows 上是 Win 键。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

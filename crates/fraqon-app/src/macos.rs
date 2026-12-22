@@ -10,17 +10,21 @@
 //! 2. 覆盖层窗口必须等帧就绪再 `set_visible(true)`，否则截到的是自己。
 //! 3. 覆盖层不进原生全屏，用 `NSWindow` 提到 `NSStatusWindowLevel + 1` 再铺满整屏。
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use std::time::{Duration, Instant};
 
 use crate::present::Presenter;
+use crate::snap::WindowHit;
 use fraqon_capture::{Frame, RectInPixels};
 use fraqon_config::{DefaultTool, HotkeySlot, Hotkeys, KeyCombo, SaveFormat, Settings, ThemeMode};
 use fraqon_core::annotate::{Annotator, Tool};
+use fraqon_core::color::ColorPreset;
 use fraqon_core::geometry::{DisplaySpace, Global, Logical, Point, Rect, Size};
 use fraqon_core::magnifier;
-use fraqon_core::selection::{Phase, SelectionMachine};
+use fraqon_core::selection::{Phase, SelectionMachine, refit_aspect};
 use fraqon_core::snap;
 use fraqon_overlay::prefs::{PrefsTab, UpdateInfo, UpdateState};
 use fraqon_overlay::{Backdrop, CursorKind, OverlayRenderer, OverlayScene};
@@ -31,11 +35,73 @@ use fraqon_platform::{
 use fraqon_ui::Theme;
 use tray_icon::TrayIcon;
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowLevel};
+
+/// 文字识别临时图序号：并发触发过时同一进程会写同一个文件，必须分开。
+static TEXT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 托盘菜单动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorFormat {
+    Hex,
+    Rgb,
+    Decimal,
+    /// T：按设置里的取色格式（含自定义模板）输出。
+    Preset,
+}
+
+/// 本次截图使用的系统指针：像素、热点和全局位置。
+///
+/// 抓帧完成时会用 `snapshot_cursor` 整份重拍，跟随等待期间的光标形状变化。
+struct CursorSnapshot {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    hot_x: f64,
+    hot_y: f64,
+    /// 全局逻辑点坐标。
+    at_x: f64,
+    at_y: f64,
+}
+
+/// 一次 OCR 会话。模式开关在结果窗里，选区在覆盖层里。
+#[derive(Clone, Copy, Debug)]
+struct OcrSession {
+    rect: Rect<Logical>,
+    /// 这块固定区域属于哪块屏；换屏时需要按屏幕尺寸重新落位。
+    display_origin: (f64, f64),
+    /// 所属屏幕的逻辑点尺寸，用于把固定区域按相对位置映射到另一块屏。
+    display_size: (f64, f64),
+    continuous: bool,
+    fixed: bool,
+}
+
+/// 触发文字任务那一刻的 OCR/翻译选项。后台线程不读 `self`，把需要的字段拷进来。
+#[derive(Clone, Copy, Debug)]
+struct TextOptions {
+    join_lines: bool,
+    tidy_punct: bool,
+    qr: bool,
+    target: fraqon_config::TranslateLang,
+}
+
+/// 一次排队的文字识别任务。OCR / 翻译都走这一条队列，
+/// 保证连续识别按触发顺序出结果，不会两个线程同时跑、结果乱序盖面板。
+#[derive(Debug)]
+struct OcrJob {
+    path: std::path::PathBuf,
+    title: &'static str,
+    post: PostProcess,
+    continuous: bool,
+    fixed: bool,
+    options: TextOptions,
+    /// 触发这一单时的结果窗代数；关窗后旧单的结果即使晚到也不能重开窗。
+    generation: u64,
+}
 
 /// 托盘菜单动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +126,8 @@ pub(crate) enum MenuAction {
     Translate,
     /// ⌥W：开始 / 停止录屏。
     Record,
+    /// ⌥⇧P：录屏暂停 / 继续。
+    RecordPause,
     /// ⌃⌥⇧W：框一块区域录屏。
     RecordArea,
     /// ⌥E：开始 / 停止录音。
@@ -68,6 +136,8 @@ pub(crate) enum MenuAction {
     PinLib,
     /// 截图成品库：保存目录里的历史成品。
     Shelf,
+    /// 打开可再次编辑的 `.fraqon` 标注文档。
+    OpenDocument,
     /// ⌥K：OCR 索引里搜字。
     Search,
     /// ⌥P：命令面板（内置命令 + 插件命令）。
@@ -131,6 +201,8 @@ pub(crate) enum AppEvent {
     Menu(MenuAction),
     /// 某一个动作的专属快捷键（窗口 / 预设区域 / 上次区域 / 长图 / 多窗口）。
     HotkeyMode(CaptureMode),
+    /// 拖拽会话结束：true 表示目标应用真的接收了文件。
+    DragFinished(bool),
     /// 点了菜单栏图标：带着图标矩形来，面板贴着它开。
     TrayClick(tray_icon::Rect),
     /// 鼠标移进（true）/ 移出（false）菜单栏图标；附带图标矩形。
@@ -141,6 +213,12 @@ pub(crate) enum AppEvent {
     Search,
     /// 命令面板。
     Palette,
+    /// 长截图期间全局左键点击（系统坐标，逻辑点）。
+    LongGlobalClick(f64, f64),
+    /// 长截图期间全局按键（keyCode）。
+    LongGlobalKey(u16),
+    /// 长截图期间全局滚轮（像素增量，正数向上）。
+    LongScroll(f32),
     /// 后台 OCR 完的文字，回主线程追加进全文索引。
     IndexText(String),
     /// 命令面板：用户选中了第 n 条。
@@ -196,11 +274,18 @@ pub(crate) enum AppEvent {
     ShelfRefresh,
     /// 长图拼好了。
     LongDone(Result<Frame, String>),
+    /// 手动长截图：用户滚动后抓到的新视口。
+    LongStep(Result<Frame, String>),
     /// OCR / 翻译出的文字，回主线程开结果窗。
     TextResult {
         title: &'static str,
         body: String,
+        continuous: bool,
+        fixed: bool,
+        generation: u64,
     },
+    /// 一单文字任务彻底结束（成功、没认出字或失败都算），队列可以放下一单。
+    TextFinished,
     /// 自动化钩子：事件循环起来后回报托盘图标的真实矩形（起跑时 `rect()` 还是 0）。
     ProbeTray,
 }
@@ -215,12 +300,59 @@ pub(crate) fn run() {
 
     install_crash_hook();
 
+    if !acquire_single_instance() {
+        tracing::warn!("已有 Fraqon 在运行，本次启动退出");
+        return;
+    }
+
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .expect("event loop");
     let proxy = event_loop.create_proxy();
     let mut app = App::new(proxy);
     event_loop.run_app(&mut app).expect("run app");
+}
+
+/// 单实例锁：两个 Fraqon 同时运行会各注册一份 Carbon 全局热键，
+/// 一次 ⌥A 会被两个进程同时收到，结果就是「按一次截两张图」。
+///
+/// 用 flock 而不是 PID 文件：进程被 kill -9 时内核自动释放锁，不会留下
+/// 一个需要人工清理的死 PID。锁文件留在临时目录，只作为 inode 载体。
+fn acquire_single_instance() -> bool {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    static INSTANCE: OnceLock<std::fs::File> = OnceLock::new();
+    let path = std::env::temp_dir().join("fraqon-single-instance.lock");
+    let mut file = match OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(err) => {
+            // 临时目录都写不了时不要挡用户用应用，只记日志。
+            tracing::warn!("单实例锁文件打不开：{err}");
+            return true;
+        }
+    };
+    // SAFETY: fd 由 file 持有，调用期间有效；flock 只在进程内使用。
+    let locked = unsafe {
+        libc::flock(
+            std::os::fd::AsRawFd::as_raw_fd(&file),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
+    if locked != 0 {
+        return false;
+    }
+    let pid = std::process::id();
+    let _ = file.set_len(0);
+    let _ = file.write_all(pid.to_string().as_bytes());
+    let _ = INSTANCE.set(file);
+    true
 }
 
 /// 崩溃日志：每次 panic 写一份到 `~/Library/Logs/Fraqon/crash-<时间>.log`，
@@ -431,12 +563,46 @@ struct Recording {
     out: std::path::PathBuf,
     /// GIF 的中间 MP4，转完就删。
     temp: Option<std::path::PathBuf>,
+    /// 暂停哨兵：helper 看到这个文件就把时间轴冻住。
+    pause_file: Option<std::path::PathBuf>,
+    /// 摄像头 / 点击高亮 helper（独立进程，才会被 SCK 录进去）。
+    cam_child: Option<std::process::Child>,
+    cam_stop: Option<std::path::PathBuf>,
+    paused: bool,
+}
+
+struct LongCapture {
+    rect: Rect<Logical>,
+    display: usize,
+    scale: f64,
+    pid: Option<i32>,
+    /// 选区下面的目标窗口号：抓帧只抓这个窗口，避免把覆盖层截进去。
+    window_id: Option<u32>,
+    /// 目标窗口的全局矩形（逻辑点），用于把选区裁出窗口内偏移。
+    window_rect: Option<Rect<Global>>,
+    stitcher: Option<fraqon_core::scroll::Stitcher>,
+}
+
+/// 正在拖动工具条：按下点、按下时的偏移、默认位置外框。
+struct ToolbarDrag {
+    start: Point<Logical>,
+    start_offset: (f32, f32),
+    bar: skia_safe::Rect,
 }
 
 struct App {
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
     renderer: Option<OverlayRenderer>,
+    /// 底图（冻结帧那层）是否需要重画。底图是静态的，只有新帧到达或窗口
+    /// 尺寸变化时才置脏；鼠标拖动只重画上面的装饰层。
+    base_dirty: bool,
+    /// 整屏蒙版层需要重画（换主题 / 换尺寸 / 新会话）。
+    scrim_dirty: bool,
+    /// 上一帧补丁的脏区，和本帧取并集后一起盖掉，避免残影。
+    patch_last: Option<[u32; 4]>,
+    /// 已提交给合成器的吸附高亮矩形，避免每次鼠标移动都改 12 个图层。
+    snap_last: Option<([u32; 4], (u8, u8, u8))>,
     scene: OverlayScene,
     /// 最近一次设给窗口的系统光标，只在类型变化时才重新设，避免每次
     /// 鼠标移动都触碰 Cocoa 光标状态。
@@ -446,6 +612,22 @@ struct App {
     scale: f64,
     /// 当前会话的整屏帧，未就绪时为 `None`。
     frame: Option<Frame>,
+    /// 按下快捷键时的系统指针形状 + 抓帧时的实时位置；区域/窗口模式抓完帧后合成。
+    pending_cursor: Option<CursorSnapshot>,
+    /// 当前 OCR 会话：连续识别合并文本，固定区域复用选区。
+    ocr_session: Option<OcrSession>,
+    /// 文字识别单任务串行队列：前一张没出结果，后一张先排队。
+    ocr_queue: VecDeque<OcrJob>,
+    /// 是否已有识别/翻译线程在跑。
+    ocr_busy: bool,
+    /// 取消在跑的 OCR 子进程并清空排队任务；结果窗关掉时置位。
+    ocr_cancel: Arc<AtomicBool>,
+    /// 固定区域模式：这次抓完帧直接按这个选区识别，不再让用户重选。
+    reuse_ocr_rect: Option<Rect<Logical>>,
+    /// OCR 结果窗是否还开着；连续识别只在窗口开着时合并。
+    text_open: bool,
+    /// 结果窗代数：关窗时 +1，旧任务晚到的结果按代数丢弃。
+    text_generation: u64,
     proxy: EventLoopProxy<AppEvent>,
     tray: Option<TrayIcon>,
     /// 托盘图标最近一次报上来的物理矩形：绳头要从图标正下方垂下来。
@@ -460,12 +642,39 @@ struct App {
     pending: Option<(Instant, CaptureMode)>,
     /// 当前会话怎么定选区。
     mode: CaptureMode,
+    /// 手动长截图会话：选区固定，用户在框内滚动，后台抓帧拼接。
+    long: Option<LongCapture>,
+    /// 下一次抓帧的时间（滚轮停下后再抓，避免抓到滚动过程中的糊帧）。
+    long_due: Option<Instant>,
+    /// 当前是否把覆盖层设成可接收鼠标（光标在长截图小工具条上时为 true）。
+    long_hit_testing: bool,
+    /// 滚轮像素余量：触控板小增量累加，避免被取整吞掉。
+    long_wheel_frac: f32,
+    /// 是否已经有一张长截图抓帧在路上。
+    long_busy: bool,
+    /// 长截图上一次重绘的时间，用来限制滚动中工具条文字刷新频率。
+    long_last_draw: Option<Instant>,
+    /// 最近一次收到滚轮的时间：只有滚动活跃时才持续抓帧。
+    long_last_scroll: Option<Instant>,
+    /// 长截图期间鼠标左键上一拍是否按下，用来在忽略命中的窗口上仍能点到工具条。
+    long_mouse_was_down: bool,
+    /// 长截图期间安装的 AppKit 全局事件监听，负责在窗口忽略鼠标时也能点工具条、按 Esc/Enter。
+    long_monitor: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+    /// 长截图工具条的独立点击窗：覆盖层忽略鼠标时，它单独接收按钮点击。
+    long_click_window: Option<Arc<Window>>,
+    /// 滚轮投递期间临时让事件穿到下层，之后恢复命中的时间点。
+    long_passthrough_until: Option<Instant>,
+    /// 触控板/滚轮每帧的增量很小，攒到 24 像素再投递，避免细碎事件被吞。
+    long_wheel_accum: f32,
+    long_synth_until: Option<Instant>,
     /// 已经打过「可交互」的日志，避免每次重绘都打。
     interactive_logged: bool,
     capture_in_flight: bool,
     capture_started: Option<Instant>,
     /// 常驻抓帧后端。首次抓到帧后由后台线程交回来，之后一直复用。
     capture: Option<Arc<fraqon_capture_mac::MacCapture>>,
+    /// 当前会话如果是从文档打开的，提交时写回同一份文档。
+    document_path: Option<std::path::PathBuf>,
     /// 本次会话抓哪块屏（`MacCapture` 的显示器下标）。多屏时跟随光标所在屏。
     display_index: usize,
     /// 下一次检查「光标是否顶到屏幕上沿」的时间（晾衣绳的热边）。
@@ -479,8 +688,21 @@ struct App {
     frame_move: Option<(Point<Logical>, Rect<Logical>)>,
     annotator: Annotator,
     modifiers: ModifiersState,
+    /// 单独按下 Control 还没松手：松手时才切换工具栏。
+    /// 中途按下任何其它键（Ctrl+C 之类）就清掉，不让组合键误触。
+    control_tap_pending: bool,
+    /// Control 按下的时刻：只有快速轻按才认，长按留给系统组合键。
+    control_tap_at: Option<Instant>,
+    /// Control 按住期间是否观察到其它物理键；系统吞键时也能发现。
+    control_other_key: Arc<AtomicBool>,
+    /// 探针代次：每次按下 Control 换代，松开时旧线程自然退出。
+    control_probe_gen: Arc<AtomicU64>,
     /// 是否正在拖一条标注（鼠标按下且没松）。
     drawing: bool,
+    /// 正在拖动工具条的位置。
+    toolbar_drag: Option<ToolbarDrag>,
+    /// 延迟弹出工具条的到点时间；`None` 表示没有排队的弹出。
+    toolbar_show_at: Option<Instant>,
     /// 标注工具的颜色 / 粗细二级菜单是否展开。
     style_open: bool,
     /// 正在拖动的样式滑杆：0 粗细 / 字号，1 透明度。
@@ -491,6 +713,9 @@ struct App {
     picker_rgb: Option<[u8; 3]>,
     /// 截图开始时最前面的那个 App，会话结束要把焦点还给它。
     return_pid: Option<i32>,
+    /// 截图覆盖层存在期间全局热键被注销了，收尾时要重新挂上。
+    /// OCR 结果窗不在此列：固定区域识别还要用 OCR 热键再抓一帧。
+    capture_hotkeys_paused: bool,
     /// 已经钉在屏幕上的贴图窗。销毁由 `pin_event` 负责，这里只保活。
     pins: Vec<crate::pins::PinWindow>,
     /// 贴图缩放节流：最近一次真正改尺寸的时刻，以及是否已经排了一个延迟刷新。
@@ -575,6 +800,10 @@ impl App {
             window: None,
             presenter: None,
             renderer: None,
+            base_dirty: true,
+            scrim_dirty: true,
+            patch_last: None,
+            snap_last: None,
             last_cursor: None,
             menu: None,
             scene: OverlayScene {
@@ -592,11 +821,25 @@ impl App {
                 magnifier: None,
                 crosshair: true,
                 recording: false,
+                aspect_label: None,
+                long_capture: false,
+                long_height: 0,
+                long_hover: None,
+                annotate_no_scrim_below_toolbar: false,
+                toolbar_offset: (0.0, 0.0),
             },
             selection: SelectionMachine::new(),
             size: PhysicalSize::new(1, 1),
             scale: 1.0,
             frame: None,
+            pending_cursor: None,
+            ocr_session: None,
+            ocr_queue: VecDeque::new(),
+            ocr_busy: false,
+            ocr_cancel: Arc::new(AtomicBool::new(false)),
+            reuse_ocr_rect: None,
+            text_open: false,
+            text_generation: 0,
             proxy,
             tray: None,
             tray_rect: None,
@@ -604,10 +847,24 @@ impl App {
             trigger_at: None,
             pending: None,
             mode: CaptureMode::Area,
+            long: None,
+            long_due: None,
+            long_hit_testing: false,
+            long_wheel_frac: 0.0,
+            long_busy: false,
+            long_last_draw: None,
+            long_last_scroll: None,
+            long_mouse_was_down: false,
+            long_monitor: None,
+            long_click_window: None,
+            long_passthrough_until: None,
+            long_wheel_accum: 0.0,
+            long_synth_until: None,
             interactive_logged: false,
             capture_in_flight: false,
             capture_started: None,
             capture: None,
+            document_path: None,
             display_index: 0,
             selection_logical: None,
             resize_handle: None,
@@ -615,12 +872,19 @@ impl App {
             frame_move: None,
             annotator: Annotator::new(),
             modifiers: ModifiersState::empty(),
+            control_tap_pending: false,
+            control_tap_at: None,
+            control_other_key: Arc::new(AtomicBool::new(false)),
+            control_probe_gen: Arc::new(AtomicU64::new(0)),
             drawing: false,
             style_open: false,
             style_drag: None,
             return_pid: None,
+            capture_hotkeys_paused: false,
             color_picker_open: false,
             picker_rgb: None,
+            toolbar_drag: None,
+            toolbar_show_at: None,
             pins: Vec::new(),
             pin_zoom_at: None,
             pin_zoom_scheduled: false,
@@ -666,6 +930,10 @@ impl App {
     fn setup(&mut self) {
         // 0. 偏好：先读盘，热键与主题都按它来。
         self.settings = fraqon_config::load().sanitized();
+        self.scene.toolbar_offset = (
+            f32::from(self.settings.toolbar_offset[0]),
+            f32::from(self.settings.toolbar_offset[1]),
+        );
         self.history.prune(self.settings.clip_keep_hours);
         fraqon_i18n::set_lang(self.settings.lang);
         self.system_dark = system_is_dark();
@@ -730,6 +998,7 @@ impl App {
                     19 => AppEvent::NewNote,
                     20 => AppEvent::Search,
                     21 => AppEvent::Palette,
+                    22 => AppEvent::Menu(MenuAction::RecordPause),
                     id if id >= 1000 => AppEvent::PluginHotkey(id),
                     _ => AppEvent::Hotkey,
                 };
@@ -940,12 +1209,13 @@ impl App {
         mode: CaptureMode,
         delay: u8,
     ) {
+        if self.capture_busy() {
+            tracing::debug!("已有会话在跑，忽略这次的截图调度");
+            return;
+        }
         if delay == 0 {
             self.trigger_at = Some(Instant::now());
             self.begin_capture(event_loop, mode);
-            return;
-        }
-        if self.pending.is_some() || self.window.is_some() {
             return;
         }
         let due = Instant::now() + std::time::Duration::from_secs(u64::from(delay));
@@ -953,19 +1223,48 @@ impl App {
         tracing::info!("延时截图：{delay} 秒后开工");
     }
 
+    /// 当前有正在跑的覆盖层或延时任务；这期间不该再接受新的截图入口。
+    fn capture_busy(&self) -> bool {
+        self.window.is_some() || self.pending.is_some()
+    }
+
     /// 走「先加工再交出去」的会话：壳 / OCR / 翻译。
     fn begin_post(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode, post: PostProcess) {
+        // 先判忙再改 post / reuse_ocr_rect：托盘和命令面板能在覆盖层开着时
+        // 再触发一次，若先写状态再被 begin_capture 拒绝，就会把当前会话的
+        // 提交方式（比如正在标注的图）污染成 OCR / 翻译。
+        if self.capture_busy() {
+            tracing::debug!("已有会话在跑，忽略这次的后处理触发");
+            return;
+        }
         self.post = post;
+        self.reuse_ocr_rect = if post == PostProcess::Ocr && self.text_open {
+            self.ocr_session
+                .filter(|session| session.fixed)
+                .map(|session| session.rect)
+        } else {
+            None
+        };
         self.schedule_capture(event_loop, mode);
     }
 
     fn begin_capture(&mut self, event_loop: &ActiveEventLoop, mode: CaptureMode) {
-        self.mode = mode;
-        self.scene.recording = mode == CaptureMode::RecordArea;
-        if self.window.is_some() {
+        // 所有会话状态都必须在确认空闲后写；否则托盘/命令面板在标注态
+        // 再点一次截图，会把 mode / recording 改掉，影响当前这次提交。
+        if self.capture_busy() {
             tracing::debug!("已有会话在跑，忽略这次的触发");
             return;
         }
+        self.mode = mode;
+        self.scene.recording = mode == CaptureMode::RecordArea;
+        self.document_path = None;
+        // 先拍一份兜底：抓帧可能失败，失败时覆盖层仍会上屏；
+        // 正常抓帧到达后会再重拍一次，跟随最后时刻的形状与位置。
+        self.pending_cursor = if self.settings.capture_cursor && mode != CaptureMode::Full {
+            snapshot_cursor()
+        } else {
+            None
+        };
         let cursor = global_cursor_points();
         let monitors = event_loop.available_monitors().collect::<Vec<_>>();
         let monitor = pick_monitor(&monitors, cursor)
@@ -1002,6 +1301,9 @@ impl App {
                         .with_decorations(false)
                         .with_resizable(false)
                         .with_window_level(WindowLevel::AlwaysOnTop)
+                        // 长截图时选区要变成真正的透明洞，露出下面滚动的页面；
+                        // 不透明窗口会把洞填成黑色。
+                        .with_transparent(true)
                         .with_visible(false),
                 )
                 .expect("create overlay window"),
@@ -1019,9 +1321,22 @@ impl App {
         }
         self.renderer = Some(OverlayRenderer::new(size.width, size.height));
         self.presenter = presenter;
+        self.scrim_dirty = true;
+        self.patch_last = None;
+        self.snap_last = None;
         self.selection.cancel();
         self.annotator.clear();
         self.selection_logical = None;
+        self.remove_long_global_monitor();
+        self.long_click_window = None;
+        self.long = None;
+        self.long_due = None;
+        self.long_wheel_accum = 0.0;
+        self.long_hit_testing = false;
+        self.long_busy = false;
+        self.long_last_scroll = None;
+        self.scene.long_capture = false;
+        self.scene.long_height = 0;
         self.resize_handle = None;
         self.resize_from = None;
         self.frame_move = None;
@@ -1042,6 +1357,9 @@ impl App {
         self.scene.theme = self.theme();
         self.interactive_logged = false;
         self.window = Some(window);
+        // 覆盖层在的时候，全局热键先摘掉：否则 ⌥1–4 会在改比例的同时又触发
+        // 「预设区域 / 重复上次 / 长截图 / 多窗口」，热键分发被抢一次。
+        self.pause_capture_hotkeys();
 
         // 先画进图层，但不要在上屏之前把窗口显示出来。
         //
@@ -1070,24 +1388,117 @@ impl App {
     /// 用的是吸附同一份枚举（`CGWindowListCopyWindowInfo`），只读几何、不采内容。
     /// 列表是前到后的顺序，所以取第一个包含光标的就够了——层叠窗口里最上面那块。
     fn window_under_cursor(&self) -> Option<Rect<Logical>> {
+        self.window_hit_under_cursor().map(|hit| hit.rect)
+    }
+
+    /// 把屏幕底图里的窗口矩形换成该窗口自己的干净内容。
+    ///
+    /// 为什么不能直接裁屏幕：窗口被别的窗口压住时，裁剪结果会把遮挡物带进成品。
+    /// `/usr/sbin/screencapture -l <窗口号>` 按窗口取内容，和窗口在屏幕上的
+    /// 前后层级无关；拿到的 PNG 再按同一坐标贴回底图，后续标注坐标完全不变。
+    /// 任何一步失败都静默退回屏幕裁剪，不能让窗口截图整体失效。
+    fn replace_window_backdrop(&mut self, id: u32, rect: Rect<Logical>) {
+        let expected_w = (rect.size.width * self.scale).round() as usize;
+        let expected_h = (rect.size.height * self.scale).round() as usize;
+        if id == 0 || expected_w == 0 || expected_h == 0 {
+            return;
+        }
+        let clean = match fraqon_capture_mac::grab_window(
+            id,
+            fraqon_core::Size::new(expected_w as f64, expected_h as f64),
+            self.scale,
+        ) {
+            Ok(frame) => frame,
+            Err(err) => {
+                tracing::warn!("窗口独立抓图失败（ScreenCaptureKit）：{err}，退回屏幕裁剪");
+                return;
+            }
+        };
+        let (cw, ch) = (clean.size.width as usize, clean.size.height as usize);
+        if cw.abs_diff(expected_w) > 2 || ch.abs_diff(expected_h) > 2 {
+            tracing::warn!(
+                "窗口抓图尺寸不符（{cw}×{ch}，期望 {expected_w}×{expected_h}），退回屏幕裁剪"
+            );
+            return;
+        }
+        let Some(base) = self.frame.take() else {
+            return;
+        };
+        let bw = base.size.width as usize;
+        let bh = base.size.height as usize;
+        let dx = (rect.origin.x * self.scale).round() as usize;
+        let dy = (rect.origin.y * self.scale).round() as usize;
+        if dx + cw > bw || dy + ch > bh {
+            tracing::warn!("窗口抓图超出屏幕范围，退回屏幕裁剪");
+            self.frame = Some(base);
+            return;
+        }
+        let mut rgba = base.rgba.to_vec();
+        // 窗口圆角处是透明像素：保留原屏幕像素，避免出现黑角。
+        for y in 0..ch {
+            let src_row = y * cw * 4;
+            let dst_row = ((dy + y) * bw + dx) * 4;
+            for x in 0..cw {
+                let s = src_row + x * 4;
+                let a = u32::from(clean.rgba[s + 3]);
+                let d = dst_row + x * 4;
+                if a == 0 {
+                    continue;
+                }
+                if a == 255 {
+                    rgba[d..d + 4].copy_from_slice(&clean.rgba[s..s + 4]);
+                } else {
+                    let inv = 255 - a;
+                    for c in 0..3 {
+                        rgba[d + c] = ((u32::from(clean.rgba[s + c]) * a
+                            + u32::from(rgba[d + c]) * inv)
+                            / 255) as u8;
+                    }
+                }
+            }
+        }
+        let frame = Frame {
+            size: base.size,
+            scale: base.scale,
+            rgba: rgba.into(),
+        };
+        self.scene.backdrop = Some(Backdrop {
+            width: frame.size.width as u32,
+            height: frame.size.height as u32,
+            rgba: frame.rgba.clone(),
+        });
+        self.frame = Some(frame);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_backdrop(self.scene.backdrop.as_ref());
+        }
+        self.base_dirty = true;
+        tracing::info!("窗口底图净化：{}×{} px", cw, ch);
+    }
+
+    /// 光标下窗口的完整命中信息：窗口坐标、窗口号、所属进程。
+    fn window_hit_under_cursor(&self) -> Option<WindowHit> {
         let (cx, cy) = global_cursor_points()?;
         let at = Point::<Logical>::new(cx, cy);
         // 不再排除本进程：设置窗也要能被「截取光标下的窗口」命中。
         // 覆盖层是 always-on-top，早被 window_rects 的 layer 过滤挡掉了。
-        let rects = crate::snap::window_rects(0);
-        let target = rects.iter().find(|rect| rect.contains(at)).copied()?;
+        let hits = crate::snap::window_hits(0);
+        let target = hits.iter().find(|hit| hit.rect.contains(at)).copied()?;
 
         let vw = f64::from(self.size.width) / self.scale;
         let vh = f64::from(self.size.height) / self.scale;
-        let x = (target.origin.x - self.display_origin.0).clamp(0.0, vw);
-        let y = (target.origin.y - self.display_origin.1).clamp(0.0, vh);
-        let w = target.size.width.min(vw - x);
-        let h = target.size.height.min(vh - y);
+        let x = (target.rect.origin.x - self.display_origin.0).clamp(0.0, vw);
+        let y = (target.rect.origin.y - self.display_origin.1).clamp(0.0, vh);
+        let w = target.rect.size.width.min(vw - x);
+        let h = target.rect.size.height.min(vh - y);
         // 太薄的窗口（标题栏、分隔条）不值得进标注态，当没命中。
         if w < 8.0 || h < 8.0 {
             return None;
         }
-        Some(Rect::new(x, y, w, h))
+        Some(WindowHit {
+            rect: Rect::new(x, y, w, h),
+            id: target.id,
+            pid: target.pid,
+        })
     }
 
     /// 上次确认的选区换算到当前屏的窗口坐标。
@@ -1122,6 +1533,10 @@ impl App {
     /// 挂掉窗口，回到待机。
     fn end_capture(&mut self) {
         self.last_cursor = None;
+        // 覆盖层退出时别让 Control 探针线程继续轮询。
+        self.control_tap_pending = false;
+        self.control_tap_at = None;
+        self.stop_control_probe();
         if let Some(window) = self.window.as_ref() {
             window.set_visible(false);
         }
@@ -1136,6 +1551,7 @@ impl App {
             Self::reactivate_app(pid);
         }
         self.frame = None;
+        self.pending_cursor = None;
         self.scene.backdrop = None;
         self.selection.cancel();
         self.annotator.clear();
@@ -1149,6 +1565,7 @@ impl App {
         self.scene.marks.clear();
         self.multi.clear();
         self.scene.magnifier = None;
+        self.scene.aspect_label = None;
         self.snap_rect = None;
         self.snap_checked = None;
         self.scene.selection = skia_safe::Rect::from_wh(0.0, 0.0);
@@ -1159,6 +1576,8 @@ impl App {
         self.trigger_at = None;
         self.pending = None;
         self.mode = CaptureMode::Area;
+        self.document_path = None;
+        self.resume_capture_hotkeys();
         // Skia 的全局资源缓存会留着刚用过的位图/图像；整屏 3024×1964 一张就
         // 23.7 MB，不主动排空的话每次会话 phys_footprint 都涨一张整屏。
         skia_safe::graphics::purge_all_caches();
@@ -1220,6 +1639,18 @@ impl App {
         match result {
             Ok((frame, capture)) => {
                 self.capture = Some(capture);
+                // 只刷新供最终导出使用的光标快照，不把它画进底图。
+                // 底图里再画一只、窗口又显示原生指针，就会同时出现两个鼠标。
+                if let Some(cursor) = self.pending_cursor.as_mut() {
+                    // 抓帧有 100ms+ 的等待，这期间指针可能移到了输入框、
+                    // 链接或分隔条上，形状和位置都会变；整份快照直接重拍。
+                    if let Some(fresh) = snapshot_cursor() {
+                        *cursor = fresh;
+                    } else if let Some((x, y)) = global_cursor_points() {
+                        cursor.at_x = x;
+                        cursor.at_y = y;
+                    }
+                }
                 tracing::info!(
                     "帧到达（{}）· {:.0}×{:.0}",
                     self.capture_started
@@ -1236,7 +1667,34 @@ impl App {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_backdrop(self.scene.backdrop.as_ref());
                 }
+                self.base_dirty = true;
                 self.frame = Some(frame);
+                if let Some(rect) = self.reuse_ocr_rect.take() {
+                    let viewport = (
+                        f64::from(self.size.width) / self.scale,
+                        f64::from(self.size.height) / self.scale,
+                    );
+                    if let Some(session) = self.ocr_session.filter(|session| session.fixed) {
+                        let mapped = if session.display_origin == self.display_origin {
+                            tracing::info!("固定区域 OCR：复用上次选区");
+                            rect
+                        } else {
+                            let mapped = map_fixed_region(rect, session.display_size, viewport);
+                            tracing::info!(
+                                "固定区域 OCR：换屏映射 {:.0}×{:.0} → {:.0}×{:.0} @ ({:.0}, {:.0})",
+                                rect.size.width,
+                                rect.size.height,
+                                mapped.size.width,
+                                mapped.size.height,
+                                mapped.origin.x,
+                                mapped.origin.y
+                            );
+                            mapped
+                        };
+                        self.ocr_rect(mapped);
+                        return;
+                    }
+                }
                 if self.mode == CaptureMode::Full {
                     let rect = fraqon_core::geometry::Rect::new(
                         0.0,
@@ -1245,8 +1703,19 @@ impl App {
                         f64::from(self.size.height) / self.scale,
                     );
                     tracing::info!("整屏直出：{:.0}×{:.0}", rect.size.width, rect.size.height);
-                    self.commit(rect);
+                    self.commit(event_loop, rect);
                     return;
+                }
+                // 窗口模式：屏幕底图里若压着别的窗口，直接裁剪会把遮挡物一起截进去。
+                // 先按窗口号单独抓一份干净内容，把底图对应区域替换掉；标注、圆角、
+                // 阴影后续仍走同一套坐标，不会因为换了底图而错位。
+                let window_hit = if self.mode == CaptureMode::WindowUnderCursor {
+                    self.window_hit_under_cursor()
+                } else {
+                    None
+                };
+                if let Some(hit) = window_hit {
+                    self.replace_window_backdrop(hit.id, hit.rect);
                 }
                 // 覆盖层出现前光标可能一直没动，不会产生 CursorMoved；这里主动
                 // 按当前光标预取一次窗口，保证「唤醒后直接点窗口」也能选中。
@@ -1277,7 +1746,7 @@ impl App {
                     crate::output::play_capture_sound();
                 }
                 let auto = match self.mode {
-                    CaptureMode::WindowUnderCursor => self.window_under_cursor(),
+                    CaptureMode::WindowUnderCursor => window_hit.map(|hit| hit.rect),
                     CaptureMode::Preset => Some(self.preset_rect()),
                     CaptureMode::LastRegion => self.last_region_rect(),
                     CaptureMode::Long
@@ -1334,14 +1803,133 @@ impl App {
         }
     }
 
+    /// 把本帧所有可见装饰的包围盒算出来，作为补丁层的脏区。
+    /// 十字线不参与：它由两个 GPU 图层自己移动，不产生像素上传。
+    fn decor_patch_rect(scene: &OverlayScene, width: u32, height: u32) -> Option<[u32; 4]> {
+        // 脏区唯一来源：渲染层把所有实际绘制元素的真实矩形并起来。
+        // 这里不再按工具条 / 选区加固定 margin 猜，避免某个子菜单或提示卡
+        // 画在 margin 之外时被补丁层裁掉。
+        let bounds = fraqon_overlay::renderer::decor_bounds(scene, width as f32, height as f32)?;
+        let left = bounds.left().max(0.0).floor() as u32;
+        let top = bounds.top().max(0.0).floor() as u32;
+        let right = bounds.right().min(width as f32).ceil() as u32;
+        let bottom = bounds.bottom().min(height as f32).ceil() as u32;
+        let patch =
+            (right > left && bottom > top).then_some([left, top, right - left, bottom - top]);
+        #[cfg(any(debug_assertions, feature = "dev-assert", test))]
+        if let Some(patch) = patch {
+            Self::assert_decor_within_patch(scene, width, height, patch);
+        }
+        patch
+    }
+
+    /// 开发期兜底：任何可见装饰矩形只要越出补丁，就在绘制前 panic，
+    /// 不把“被切一半”留给用户验收。release 构建不执行。
+    #[cfg(any(debug_assertions, feature = "dev-assert", test))]
+    fn assert_decor_within_patch(scene: &OverlayScene, width: u32, height: u32, patch: [u32; 4]) {
+        let (px, py, pw, ph) = (
+            patch[0] as f32,
+            patch[1] as f32,
+            patch[2] as f32,
+            patch[3] as f32,
+        );
+        let screen = skia_safe::Rect::from_wh(width as f32, height as f32);
+        for (name, rect) in
+            fraqon_overlay::renderer::decor_rects(scene, width as f32, height as f32)
+        {
+            let left = rect.left().max(screen.left());
+            let top = rect.top().max(screen.top());
+            let right = rect.right().min(screen.right());
+            let bottom = rect.bottom().min(screen.bottom());
+            if right <= left || bottom <= top {
+                continue;
+            }
+            assert!(
+                px <= left && py <= top && px + pw >= right && py + ph >= bottom,
+                "装饰「{name}」超出补丁：patch=({px},{py},{pw},{ph}) rect=({left},{top},{right},{bottom})"
+            );
+        }
+    }
+
+    fn union_patch(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+        let x0 = a[0].min(b[0]);
+        let y0 = a[1].min(b[1]);
+        let x1 = (a[0] + a[2]).max(b[0] + b[2]);
+        let y1 = (a[1] + a[3]).max(b[1] + b[3]);
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+
     fn paint(&mut self) {
         let (Some(presenter), Some(renderer)) = (self.presenter.as_mut(), self.renderer.as_ref())
         else {
             return;
         };
         let started = Instant::now();
-        renderer.draw_into(presenter.buffer_mut(), &self.scene);
-        presenter.present();
+        // 底图静态、装饰分层：拖动选区时只重绘上面那层透明缓冲。底图（冻结
+        // 帧）只在帧到达/尺寸变化时重画一次，否则每次鼠标移动都要扫一遍整屏
+        // 图像，3024×1964 下就是 40 ms 的手感延迟。
+        if self.base_dirty {
+            renderer.draw_base(presenter.buffer_mut(), &self.scene);
+            presenter.present();
+            self.base_dirty = false;
+        }
+        if self.scrim_dirty {
+            let scrim_start = Instant::now();
+            renderer.draw_scrim_layer(presenter.decor_buffer_mut(), &self.scene);
+            presenter.present_decor();
+            self.scrim_dirty = false;
+            tracing::trace!("整屏蒙版重绘 {} µs", scrim_start.elapsed().as_micros());
+        }
+        let (w, h) = renderer.size();
+        let current_patch = Self::decor_patch_rect(&self.scene, w, h);
+        let patch = match (current_patch, self.patch_last) {
+            (Some(a), Some(b)) => Some(Self::union_patch(a, b)),
+            (Some(a), None) => Some(a),
+            (None, _) => None,
+        };
+        if let Some([x, y, pw, ph]) = patch {
+            let raster_start = Instant::now();
+            let dst = presenter.patch_buffer_mut(pw, ph);
+            renderer.draw_region(dst, (x as f32, y as f32), (pw, ph), &self.scene);
+            let raster = raster_start.elapsed();
+            let present_start = Instant::now();
+            presenter.present_patch(x, y, pw, ph);
+            tracing::trace!(
+                "补丁 {}×{} 光栅 {} µs，呈现 {} µs",
+                pw,
+                ph,
+                raster.as_micros(),
+                present_start.elapsed().as_micros()
+            );
+        } else {
+            presenter.hide_patch();
+        }
+        self.patch_last = current_patch;
+        let snap = (self.scene.selection.is_empty() && self.scene.annotate.is_none())
+            .then_some(self.scene.snap)
+            .flatten()
+            .map(|r| {
+                let x0 = r.left().max(0.0).floor() as u32;
+                let y0 = r.top().max(0.0).floor() as u32;
+                let x1 = r.right().min(w as f32).ceil() as u32;
+                let y1 = r.bottom().min(h as f32).ceil() as u32;
+                [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+            });
+        let accent = (
+            self.scene.theme.accent.r,
+            self.scene.theme.accent.g,
+            self.scene.theme.accent.b,
+        );
+        let key = snap.map(|rect| (rect, accent));
+        if key != self.snap_last {
+            presenter.update_snap(snap, accent);
+            self.snap_last = key;
+        }
+        presenter.update_crosshair(
+            self.scene.crosshair && self.scene.annotate.is_none(),
+            self.scene.cursor,
+            (w, h),
+        );
         tracing::trace!("光栅+呈现 {} µs", started.elapsed().as_micros());
 
         // 首帧可交互 = 蒙版已经上屏、用户能开始拉框，不等抓帧。
@@ -1363,8 +1951,24 @@ impl App {
         self.selection_logical.is_some()
     }
 
+    /// 这个工具是否有二级样式菜单。工具条和进入标注态共用，避免两处名单漂移。
+    fn tool_has_style_menu(tool: fraqon_core::annotate::Tool) -> bool {
+        matches!(
+            tool,
+            fraqon_core::annotate::Tool::Rect
+                | fraqon_core::annotate::Tool::Ellipse
+                | fraqon_core::annotate::Tool::Arrow
+                | fraqon_core::annotate::Tool::Text
+                | fraqon_core::annotate::Tool::Pen
+                | fraqon_core::annotate::Tool::Highlight
+                | fraqon_core::annotate::Tool::Zoom
+                | fraqon_core::annotate::Tool::Step
+        )
+    }
+
     /// 选区确认 → 进入标注态：窗口不关，工具栏换成工具条。
     fn enter_edit(&mut self, rect: Rect<Logical>) {
+        tracing::info!("enter_edit 被调用");
         self.selection_logical = Some(rect);
         // 记下这块，托盘的「重复上次区域」用它。全局坐标才好跨屏复用。
         self.settings.last_region = Some([
@@ -1376,7 +1980,21 @@ impl App {
         self.persist();
         self.scene.selection = self.to_skia(rect);
         self.scene.cursor_kind = CursorKind::Arrow;
+        self.annotator.set_text_font(self.settings.text_font);
+        self.scene.toolbar_offset = (
+            f32::from(self.settings.toolbar_offset[0]),
+            f32::from(self.settings.toolbar_offset[1]),
+        );
+        // 选区刚落定先不抢画面：按偏好等一小会儿再弹工具条。
         self.scene.show_toolbar = false;
+        self.toolbar_show_at = None;
+        if self.settings.toolbar_delay_ms == 0 {
+            self.scene.show_toolbar = true;
+        } else {
+            self.toolbar_show_at = Some(
+                Instant::now() + Duration::from_millis(u64::from(self.settings.toolbar_delay_ms)),
+            );
+        }
         self.scene.hover = None;
         self.scene.snap = None;
         self.scene.magnifier = None;
@@ -1409,6 +2027,21 @@ impl App {
 
     /// 把标注状态同步给渲染器。所有会改标注的地方都要调用它。
     fn sync_annotate_view(&mut self) {
+        // 长截图态和标注态互斥：一旦 long 还在，任何 sync 都不能把
+        // annotate 塞回去，否则完整工具栏会和小工具条画在同一位置。
+        if self.long.is_some() {
+            self.scene.annotate = None;
+            self.scene.show_toolbar = false;
+            return;
+        }
+        if let Some(sel) = self.selection_logical {
+            self.annotator.set_bounds(sel.size.width, sel.size.height);
+        }
+        // 旧文档/旧状态里可能带重复步骤号；第一次显示前自动修好，
+        // 不需要用户滚轮碰一下才清理。
+        if self.annotator.normalize_step_numbers() {
+            tracing::info!("步骤序号重复：已在显示前规范化，旧撤销/重做栈已重置");
+        }
         self.scene.annotate = Some(fraqon_overlay::AnnotateView {
             scale: self.scale as f32,
             shapes: self.annotator.shapes().to_vec(),
@@ -1433,6 +2066,11 @@ impl App {
     }
 
     fn hit_toolbar(&self, at: PhysicalPosition<f64>) -> Option<fraqon_overlay::ToolbarButton> {
+        // Control 收起后工具条不可见，也不能再抢鼠标：否则用户会在空白处
+        // 点到不存在的按钮，光标还会莫名变成手形。
+        if !self.scene.show_toolbar || self.scene.annotate.is_none() {
+            return None;
+        }
         // 工具条在逻辑点空间布局：视口、选区、鼠标位置都要先换算成逻辑点。
         let scale = self.scale as f32;
         let sel = self.scene.selection;
@@ -1445,7 +2083,56 @@ impl App {
                 sel.right / scale,
                 sel.bottom / scale,
             ),
-            ((at.x / self.scale) as f32, (at.y / self.scale) as f32),
+            (
+                (at.x / self.scale) as f32 - self.scene.toolbar_offset.0,
+                (at.y / self.scale) as f32 - self.scene.toolbar_offset.1,
+            ),
+        )
+    }
+
+    /// 拖动工具条：按按下点到当前点的位移累加，并夹在屏幕安全区内。
+    fn drag_toolbar(&mut self, p: Point<Logical>) -> bool {
+        let Some(drag) = self.toolbar_drag.as_ref() else {
+            return false;
+        };
+        let vw = (self.size.width as f64 / self.scale) as f32;
+        let vh = (self.size.height as f64 / self.scale) as f32;
+        let min_x = 8.0 - drag.bar.left();
+        let max_x = (vw - drag.bar.width() - 8.0 - drag.bar.left()).max(min_x);
+        let min_y = fraqon_overlay::annotate::SAFE_TOP - drag.bar.top();
+        let max_y =
+            (vh - fraqon_overlay::annotate::SAFE_BOTTOM - drag.bar.height() - drag.bar.top())
+                .max(min_y);
+        let dx = (drag.start_offset.0 + (p.x as f32 - drag.start.x as f32)).clamp(min_x, max_x);
+        let dy = (drag.start_offset.1 + (p.y as f32 - drag.start.y as f32)).clamp(min_y, max_y);
+        self.scene.toolbar_offset = (dx, dy);
+        true
+    }
+
+    /// 鼠标是否压在工具条外框的空白处（按钮之外），用于拖动整条。
+    fn toolbar_background_hit(&self, at: PhysicalPosition<f64>) -> bool {
+        if !self.scene.show_toolbar || self.scene.annotate.is_none() {
+            return false;
+        }
+        let Some(sel) = self.selection_logical else {
+            return false;
+        };
+        let scale = self.scale as f32;
+        let vw = (self.size.width as f64 / self.scale) as f32;
+        let vh = (self.size.height as f64 / self.scale) as f32;
+        fraqon_overlay::annotate::toolbar_contains(
+            vw,
+            vh,
+            skia_safe::Rect::from_ltrb(
+                sel.left() as f32,
+                sel.top() as f32,
+                sel.right() as f32,
+                sel.bottom() as f32,
+            ),
+            (
+                (at.x / self.scale) as f32 - self.scene.toolbar_offset.0,
+                (at.y / self.scale) as f32 - self.scene.toolbar_offset.1,
+            ),
         )
     }
 
@@ -1472,6 +2159,8 @@ impl App {
             }
         } else if self.hit_toolbar(at).is_some() {
             CursorKind::Pointer
+        } else if self.toolbar_background_hit(at) {
+            CursorKind::Grab
         } else {
             let p = self.to_logical(at);
             if self.selection_logical.is_some_and(|sel| sel.contains(p)) {
@@ -1588,6 +2277,28 @@ impl App {
             return;
         };
         let p = self.to_logical(at);
+        // 压在工具条背景（按钮之外）就进入整条拖动；按钮仍然只负责点击。
+        if self.toolbar_background_hit(at) {
+            let vw = (self.size.width as f64 / self.scale) as f32;
+            let vh = (self.size.height as f64 / self.scale) as f32;
+            let bar = fraqon_overlay::annotate::toolbar_bar(
+                vw,
+                vh,
+                skia_safe::Rect::from_ltrb(
+                    sel.left() as f32,
+                    sel.top() as f32,
+                    sel.right() as f32,
+                    sel.bottom() as f32,
+                ),
+            );
+            self.toolbar_drag = Some(ToolbarDrag {
+                start: p,
+                start_offset: self.scene.toolbar_offset,
+                bar,
+            });
+            tracing::debug!("工具条开始拖动，默认位置 {:?}", bar);
+            return;
+        }
         if self.style_open {
             let vw = (self.size.width as f64 / self.scale) as f32;
             let vh = (self.size.height as f64 / self.scale) as f32;
@@ -1597,17 +2308,16 @@ impl App {
                 sel.right() as f32,
                 sel.bottom() as f32,
             );
-            if fraqon_overlay::annotate::style_menu_contains(
-                vw,
-                vh,
-                selection,
-                (p.x as f32, p.y as f32),
-            ) {
+            let menu_pos = (
+                p.x as f32 - self.scene.toolbar_offset.0,
+                p.y as f32 - self.scene.toolbar_offset.1,
+            );
+            if fraqon_overlay::annotate::style_menu_contains(vw, vh, selection, menu_pos) {
                 if let Some(style) = fraqon_overlay::annotate::hit_style_menu(
                     vw,
                     vh,
                     selection,
-                    (p.x as f32, p.y as f32),
+                    menu_pos,
                     self.annotator.tool(),
                     self.annotator.stroke(),
                 ) {
@@ -1623,8 +2333,14 @@ impl App {
                 }
                 return;
             }
-            // 点到菜单外面：菜单继续展示，这一下直接当落笔，不用再点第二次。
+            // 点到菜单外面：收起菜单，但不要吞掉这一下。用户从工具栏选中
+            // 画框/箭头后菜单会自动展开，如果第一次按下只用来关菜单，
+            // 就会出现「拖了没反应，要再拖一次」的迟滞感。这里直接继续
+            // 走落笔流程，单击仍然只会关菜单（零尺寸草稿在松手时被丢弃）。
+            self.style_open = false;
             self.style_drag = None;
+            self.sync_annotate_view();
+            self.redraw();
         }
         let inside =
             p.x >= sel.left() && p.x <= sel.right() && p.y >= sel.top() && p.y <= sel.bottom();
@@ -1780,6 +2496,10 @@ impl App {
                 let round = self.annotator.highlight_round();
                 self.annotator.set_highlight_round(!round);
             }
+            StyleHit::Close => {
+                self.style_open = false;
+                self.style_drag = None;
+            }
         }
     }
 
@@ -1791,18 +2511,19 @@ impl App {
         use fraqon_overlay::ToolbarButton as B;
         // 工具类按钮一律走 `tool()`，新增工具时不用再改这张表。
         if let Some(tool) = button.tool() {
+            let styled = Self::tool_has_style_menu(tool);
+            // 再点一次当前工具就是收起二级菜单，给用户一个明显的开关；
+            // 切到另一个有样式的工具则保持展开。
+            if styled && self.style_open && self.annotator.tool() == tool {
+                self.style_open = false;
+                self.style_drag = None;
+                self.sync_annotate_view();
+                self.redraw();
+                return;
+            }
             self.annotator.set_tool(tool);
-            // 有样式的工具始终展示样式菜单，改完的值立即沿用；选择/马赛克没有样式。
-            self.style_open = matches!(
-                tool,
-                fraqon_core::annotate::Tool::Rect
-                    | fraqon_core::annotate::Tool::Ellipse
-                    | fraqon_core::annotate::Tool::Arrow
-                    | fraqon_core::annotate::Tool::Text
-                    | fraqon_core::annotate::Tool::Pen
-                    | fraqon_core::annotate::Tool::Highlight
-                    | fraqon_core::annotate::Tool::Step
-            );
+            // 有样式的工具展示样式菜单，改完的值立即沿用；选择/马赛克没有样式。
+            self.style_open = styled;
         }
         match button {
             B::Undo => {
@@ -1828,6 +2549,7 @@ impl App {
             | B::Pen
             | B::Highlight
             | B::Mosaic
+            | B::Zoom
             | B::Step => {}
             B::Pin => {
                 self.pin_capture(event_loop);
@@ -1839,25 +2561,13 @@ impl App {
                 let Some(rect) = self.selection_logical else {
                     return;
                 };
-                let Some(frame) = self.frame.as_ref() else {
-                    return;
-                };
-                let Some(cropped) = frame.crop(RectInPixels::new(
-                    rect.left() * self.scale,
-                    rect.top() * self.scale,
-                    rect.size.width * self.scale,
-                    rect.size.height * self.scale,
-                )) else {
-                    return;
-                };
-                self.post = PostProcess::Ocr;
-                self.commit_frame(cropped);
+                self.ocr_rect(rect);
                 return;
             }
             B::Done => {
                 self.finish_typing();
                 if let Some(rect) = self.selection_logical {
-                    self.commit(rect);
+                    self.commit(event_loop, rect);
                 }
                 return;
             }
@@ -1869,6 +2579,24 @@ impl App {
         self.drawing = false;
         self.set_ime(false, Point::new(0.0, 0.0));
         self.sync_annotate_view();
+    }
+
+    /// 按给定选区识别底图。工具栏的 OCR、固定区域复用的都走这里。
+    fn ocr_rect(&mut self, rect: Rect<Logical>) {
+        self.selection_logical = Some(rect);
+        let Some(frame) = self.frame.as_ref() else {
+            return;
+        };
+        let Some(cropped) = frame.crop(RectInPixels::new(
+            rect.left() * self.scale,
+            rect.top() * self.scale,
+            rect.size.width * self.scale,
+            rect.size.height * self.scale,
+        )) else {
+            return;
+        };
+        self.post = PostProcess::Ocr;
+        self.commit_frame(cropped);
     }
 
     /// 开关输入法。文字工具下必须开，否则中文打不进去。
@@ -1898,13 +2626,45 @@ impl App {
         }
     }
 
-    fn handle_key(&mut self, event_loop: &ActiveEventLoop, key: &Key, text: Option<&str>) {
+    fn handle_key(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        key: &Key,
+        text: Option<&str>,
+        physical: Option<char>,
+    ) {
+        // 长截图时工具条窗是 key window，翻页键会先到 Fraqon；
+        // 这里把 PageUp/PageDown 定向转给目标进程，页面照样一整屏滚动。
+        if self.long.is_some() {
+            let lines = match key {
+                Key::Named(NamedKey::PageDown) => Some(6),
+                Key::Named(NamedKey::PageUp) => Some(-6),
+                _ => None,
+            };
+            if let Some(lines) = lines {
+                self.long_scroll_key(lines);
+                let _ = event_loop;
+                return;
+            }
+        }
+        // 按了 Control 以外的任何键，这次就不算「单独按 Control」。
+        if !matches!(key, Key::Named(NamedKey::Control)) {
+            self.control_tap_pending = false;
+            self.control_tap_at = None;
+            self.stop_control_probe();
+        }
         let cmd = self.modifiers.super_key();
         match key {
             Key::Named(NamedKey::Escape) => {
                 if self.annotator.is_typing() {
                     self.annotator.cancel_text();
                     self.set_ime(false, Point::new(0.0, 0.0));
+                    self.sync_annotate_view();
+                    self.redraw();
+                } else if self.style_open {
+                    // 第一下 Esc 只收二级菜单，避免用户想关菜单却把整次截图结束掉。
+                    self.style_open = false;
+                    self.style_drag = None;
                     self.sync_annotate_view();
                     self.redraw();
                 } else {
@@ -1936,7 +2696,7 @@ impl App {
                 } else if self.editing()
                     && let Some(rect) = self.selection_logical
                 {
-                    self.commit(rect);
+                    self.commit(event_loop, rect);
                 } else if self.mode == CaptureMode::Multi && !self.multi.is_empty() {
                     self.commit_multi(event_loop);
                 }
@@ -1957,11 +2717,35 @@ impl App {
                         if self.editing()
                             && let Some(rect) = self.selection_logical
                         {
-                            self.commit(rect);
+                            self.commit(event_loop, rect);
                         }
                     }
                     "r" => self.recapture(),
                     _ => {}
+                }
+            }
+            // 数字键在框选阶段锁比例；进入标注后同一批键位归工具条。
+            // 选区落定后数字键归工具条；这时用 ⌥+数字 改比例，避免两套键位互抢。
+            Key::Character(_)
+                if self.editing() && !self.annotator.is_typing() && self.modifiers.alt_key() =>
+            {
+                if let Some(digit) = physical.and_then(|c| c.to_digit(10)) {
+                    self.apply_ratio(digit as u8);
+                }
+            }
+            Key::Character(ch) if !self.editing() && ch.len() == 1 => {
+                if let Some(digit) = ch.chars().next().and_then(|c| c.to_digit(10)) {
+                    self.apply_ratio(digit as u8);
+                } else if ch.eq_ignore_ascii_case("d") {
+                    if let Some(rect) = self.last_region_rect() {
+                        self.enter_edit(rect);
+                        self.redraw();
+                    }
+                } else if ch.eq_ignore_ascii_case("f") {
+                    let vw = f64::from(self.size.width) / self.scale;
+                    let vh = f64::from(self.size.height) / self.scale;
+                    self.enter_edit(Rect::new(0.0, 0.0, vw, vh));
+                    self.redraw();
                 }
             }
             // 输入法没接住的直接字符（英文、被注入的 Unicode 串）也要能打进去，
@@ -1983,7 +2767,10 @@ impl App {
                 "[" => self.adjust_selected_stroke(-1.0),
                 "]" => self.adjust_selected_stroke(1.0),
                 "p" => self.toolbar_action(event_loop, fraqon_overlay::ToolbarButton::Pin),
-                "c" => self.copy_cursor_color(),
+                "c" | "h" => self.copy_cursor_color(ColorFormat::Hex),
+                "r" => self.copy_cursor_color(ColorFormat::Rgb),
+                "z" => self.copy_cursor_color(ColorFormat::Decimal),
+                "t" => self.copy_cursor_color(ColorFormat::Preset),
                 _ => {}
             },
             _ => {}
@@ -2012,6 +2799,11 @@ impl App {
         if let Some(window) = self.window.as_ref() {
             window.set_visible(false);
         }
+        self.pending_cursor = if self.settings.capture_cursor && self.mode != CaptureMode::Full {
+            snapshot_cursor()
+        } else {
+            None
+        };
         self.frame = None;
         self.annotator.clear();
         self.selection_logical = None;
@@ -2021,8 +2813,10 @@ impl App {
         self.selection.cancel();
         self.scene.annotate = None;
         self.scene.backdrop = None;
+        self.scene.aspect_label = None;
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_backdrop(None);
+            self.base_dirty = true;
         }
         self.request_capture();
     }
@@ -2030,14 +2824,19 @@ impl App {
     /// 松手：裁剪 → 剪贴板 → 落 PNG → 收起窗口。
     /// 按选区裁剪并把标注烧进成品。`decorated` 决定是否套偏好里的圆角与阴影：
     /// 导出/拖拽要，贴图不要——贴图窗自己就是边框，再套一圈会多出厚灰边。
-    fn composed_frame(&self, rect: Rect<Logical>, decorated: bool) -> Option<Frame> {
+    /// 只裁底图，不合成标注；文档保存需要一份干净的底图。
+    fn cropped_frame(&self, rect: Rect<Logical>) -> Option<Frame> {
         let frame = self.frame.as_ref()?;
-        let cropped = frame.crop(RectInPixels::new(
+        frame.crop(RectInPixels::new(
             rect.left() * self.scale,
             rect.top() * self.scale,
             rect.size.width * self.scale,
             rect.size.height * self.scale,
-        ))?;
+        ))
+    }
+
+    fn composed_frame(&self, rect: Rect<Logical>, decorated: bool) -> Option<Frame> {
+        let cropped = self.cropped_frame(rect)?;
         let composed = if self.annotator.shapes().is_empty() {
             cropped
         } else {
@@ -2166,11 +2965,643 @@ impl App {
         })
     }
 
+    /// 在工具条范围上叠一个透明小窗，只负责接点击。主覆盖层继续忽略
+    /// 鼠标让滚轮穿透，这个点击窗却是正常的 key window，按钮和键盘都可用。
+    fn create_long_click_window(&mut self, event_loop: &ActiveEventLoop) {
+        let (vw, vh) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((1, 1));
+        let bar = fraqon_overlay::annotate::long_bar_rect(
+            vw as f32,
+            vh as f32,
+            self.scene.selection,
+            self.scale as f32,
+        );
+        let scale = self.scale as f64;
+        let (ox, oy) = self.display_origin;
+        let attrs = Window::default_attributes()
+            .with_title("Fraqon Long Actions")
+            .with_inner_size(LogicalSize::new(
+                f64::from(bar.width()) / scale,
+                f64::from(bar.height()) / scale,
+            ))
+            .with_position(LogicalPosition::new(
+                (ox + f64::from(bar.left())) / scale,
+                (oy + f64::from(bar.top())) / scale,
+            ))
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_transparent(true)
+            .with_visible(true);
+        match event_loop.create_window(attrs) {
+            Ok(window) => {
+                window.set_cursor_hittest(true);
+                // 主覆盖层窗口层级是 26；点击窗必须再高一层，否则虽然
+                // 覆盖层忽略了鼠标，WindowServer 仍可能先命中它。
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(handle) = window.window_handle() {
+                    if let RawWindowHandle::AppKit(handle) = handle.as_raw() {
+                        let view =
+                            unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
+                        if let Some(ns) = view.window() {
+                            // 只接点击，不画任何东西：窗口必须完全透明，
+                            // 否则会在主覆盖层画好的小工具条上盖一块白底，
+                            // 看起来就是工具条在闪、按钮消失。
+                            ns.setOpaque(false);
+                            ns.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+                            if let Some(content) = ns.contentView() {
+                                content.setWantsLayer(true);
+                                if let Some(layer) = content.layer() {
+                                    layer.setOpaque(false);
+                                    let clear =
+                                        objc2_core_graphics::CGColor::new_srgb(0.0, 0.0, 0.0, 0.0);
+                                    layer.setBackgroundColor(Some(&clear));
+                                }
+                            }
+                            ns.setHasShadow(false);
+                            ns.setLevel(27);
+                            // winit 的 with_position 在无边框窗上会带进内容区
+                            // 偏移（实测点击窗比画出来的工具条高 50pt），
+                            // 按钮就点不中。这里直接按 AppKit 坐标校正：
+                            // 目标左上角 = 显示器原点 + 工具条在窗口内的位置。
+                            use objc2::MainThreadMarker;
+                            if let Some(mtm) = MainThreadMarker::new() {
+                                if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) {
+                                    let screen_h = screen.frame().size.height;
+                                    let target_top = oy + f64::from(bar.top()) / scale;
+                                    let target_left = ox + f64::from(bar.left()) / scale;
+                                    let target_h = f64::from(bar.height()) / scale;
+                                    ns.setFrameOrigin(objc2_core_foundation::CGPoint::new(
+                                        target_left,
+                                        screen_h - target_top - target_h,
+                                    ));
+                                    tracing::debug!(
+                                        "长截图点击窗定位：left={target_left:.1} top={target_top:.1} h={target_h:.1} frame={:?}",
+                                        ns.frame()
+                                    );
+                                }
+                            }
+                            // 工具条窗成为 key 才能一次点击生效；它只覆盖
+                            // 工具条这一条，选区里的滚轮仍按光标所在窗口路由。
+                            ns.makeKeyAndOrderFront(None);
+                        }
+                    }
+                }
+                self.long_click_window = Some(Arc::new(window));
+            }
+            Err(err) => tracing::warn!("长截图按钮窗创建失败：{err}"),
+        }
+    }
+
+    /// 长截图期间窗口忽略鼠标命中，滚轮才能穿透；但鼠标一忽略，工具条
+    /// 按钮和 Esc/Enter 就都收不到。这里用 AppKit 全局监听兜底，把所有
+    /// 落在工具条上的点击、Esc/Enter 统一转成 AppEvent 回主线程处理。
+    fn install_long_global_monitor(&mut self) {
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+        let proxy = self.proxy.clone();
+        let block = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
+            let event = unsafe { event.as_ref() };
+            let ty = event.r#type();
+            if ty == NSEventType::LeftMouseDown {
+                if let Some((x, y)) = global_cursor_points() {
+                    let _ = proxy.send_event(AppEvent::LongGlobalClick(x, y));
+                }
+            } else if ty == NSEventType::KeyDown {
+                let _ = proxy.send_event(AppEvent::LongGlobalKey(event.keyCode()));
+            } else if ty == NSEventType::ScrollWheel {
+                // 触控板给的是像素增量，鼠标滚轮给的是行增量；统一换成像素。
+                let delta = event.scrollingDeltaY();
+                let pixels = if event.hasPreciseScrollingDeltas() {
+                    delta
+                } else {
+                    delta * 40.0
+                };
+                let _ = proxy.send_event(AppEvent::LongScroll(pixels as f32));
+            }
+        });
+        self.long_monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            NSEventMask::LeftMouseDown | NSEventMask::KeyDown | NSEventMask::ScrollWheel,
+            &block,
+        );
+    }
+
+    fn remove_long_global_monitor(&mut self) {
+        use objc2_app_kit::NSEvent;
+        if let Some(token) = self.long_monitor.take() {
+            unsafe { NSEvent::removeMonitor(&token) };
+        }
+    }
+
+    /// 光标是否落在长截图小工具条上。
+    fn long_cursor_on_bar(&self) -> bool {
+        let Some(session) = self.long.as_ref() else {
+            return false;
+        };
+        let Some((gx, gy)) = global_cursor_points() else {
+            return false;
+        };
+        let (ox, oy) = self.display_origin;
+        // long_bar_rect 用的是物理像素，系统光标是逻辑点，这里必须乘 scale。
+        let scale = self.scale as f32;
+        let x = (gx - ox) as f32 * scale;
+        let y = (gy - oy) as f32 * scale;
+        let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((1, 1));
+        let sel = self.to_skia(session.rect);
+        let bar =
+            fraqon_overlay::annotate::long_bar_rect(w as f32, h as f32, sel, self.scale as f32);
+        x >= bar.left() && x < bar.right() && y >= bar.top() && y < bar.bottom()
+    }
+
+    /// 框完选区后进入「框内手动滚动」长截图：覆盖层不收起，选区固定，
+    /// 用户在框里滚鼠标滚轮，页面跟着滚，后台把每个新视口拼起来。
+    fn begin_long_capture(&mut self, rect: Rect<Logical>, event_loop: &ActiveEventLoop) {
+        if rect.is_empty() {
+            self.end_capture();
+            return;
+        }
+        // post_to_pid 的合成滚轮同样受辅助功能权限约束。
+        let system = MacSystem::new();
+        let ax_state = system.permission_state(Permission::Accessibility);
+        if ax_state != PermissionState::Granted || !MacSystem::has_post_event_permission() {
+            tracing::warn!("长截图需要辅助功能/事件投递权限，已打开系统设置");
+            let _ = MacSystem::request_post_event_permission();
+            notify(
+                "Fraqon",
+                "长截图需要「辅助功能」权限，请在系统设置中开启后重试",
+            );
+            let _ = std::process::Command::new("open")
+                .arg(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                )
+                .status();
+            self.end_capture();
+            return;
+        }
+        let (ox, oy) = self.display_origin;
+        let center = Point::<Logical>::new(
+            rect.origin.x + ox + rect.size.width / 2.0,
+            rect.origin.y + oy + rect.size.height / 2.0,
+        );
+        let hit = crate::snap::window_hits(0)
+            .into_iter()
+            .find(|hit| hit.rect.contains(center));
+        let pid = hit.as_ref().map(|hit| hit.pid);
+        let window_id = hit.as_ref().map(|hit| hit.id);
+        let window_rect = hit.as_ref().map(|hit| {
+            fraqon_core::geometry::Rect::<fraqon_core::Global>::new(
+                hit.rect.origin.x,
+                hit.rect.origin.y,
+                hit.rect.size.width,
+                hit.rect.size.height,
+            )
+        });
+        self.selection_logical = Some(rect);
+        self.scene.selection = self.to_skia(rect);
+        self.scene.cursor_kind = CursorKind::Crosshair;
+        self.scene.show_toolbar = false;
+        // 长截图阶段不能再走标注分支：renderer 只要 scene.annotate 是 Some
+        // 就会先画普通工具栏并提前返回，长截图小工具条会被顶掉。
+        self.scene.annotate = None;
+        self.scene.hover = None;
+        self.scene.snap = None;
+        self.scene.magnifier = None;
+        self.scene.long_capture = true;
+        self.scene.long_height = (rect.size.height * self.scale).round() as usize;
+        self.scene.long_hover = None;
+        // 长截图态和标注态是两套完全不同的工具条。只改 scene 不够：
+        // 底图/蒙版/补丁层若留着上一态的完整工具栏，鼠标一动补丁刷新，
+        // 旧工具栏就会从下面透出来，看起来像「工具条自己切换」。
+        self.base_dirty = true;
+        self.scrim_dirty = true;
+        self.patch_last = None;
+        self.long = Some(LongCapture {
+            rect,
+            display: self.display_index,
+            scale: self.scale,
+            pid,
+            window_id,
+            window_rect,
+            stitcher: None,
+        });
+        self.long_due = Some(Instant::now());
+        self.scene.annotate_no_scrim_below_toolbar = false;
+        self.long_hit_testing = true;
+        self.long_busy = false;
+        self.long_last_draw = None;
+        self.long_last_scroll = None;
+        self.long_mouse_was_down = false;
+        self.long_passthrough_until = None;
+        self.long_wheel_accum = 0.0;
+        self.long_synth_until = None;
+        // 选区必须是「干净的实时页面」：清掉冻结底图，透明洞里直接看到
+        // 下面窗口在滚，而不是把抓到的帧再贴回来。抓帧只用于拼接成品。
+        self.scene.backdrop = None;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_backdrop(None);
+        }
+        if let Some(window) = self.window.as_ref() {
+            // 选区必须是原生滚动：覆盖层整块忽略鼠标，滚轮直接落到下面的
+            // 目标窗口，手感和普通页面完全一致。工具条由独立点击窗接管，
+            // Esc/Enter/滚轮节奏用 AppKit 全局监听兜底。
+            window.set_cursor_hittest(false);
+        }
+        // 工具条单独一个透明点击窗：只覆盖工具条这一条，选区里的
+        // 滚轮仍按光标所在窗口原生路由给页面；按钮点击由它直接接收。
+        self.create_long_click_window(event_loop);
+        self.install_long_global_monitor();
+        tracing::info!(
+            "手动长截图开始：{:.0}×{:.0}，目标 pid {:?}",
+            rect.size.width,
+            rect.size.height,
+            pid
+        );
+        tracing::info!(
+            "长截图初始化后 long={} longcap={} toolbar={}",
+            self.long.is_some(),
+            self.scene.long_capture,
+            self.scene.show_toolbar
+        );
+        self.redraw();
+    }
+
+    /// 长截图期间不再把抓到的帧贴回底图：选区是透明洞，用户看到的是
+    /// 下面窗口的实时页面。抓帧只服务拼接，避免 8fps 重绘导致闪烁。
+    /// 手动长截图的一次抓帧结果：只拼、不自动再滚。
+    fn handle_long_step(&mut self, event_loop: &ActiveEventLoop, result: Result<Frame, String>) {
+        self.long_busy = false;
+        let _ = event_loop;
+        let Ok(frame) = result else {
+            tracing::warn!("长截图抓帧失败：{:?}", result.err());
+            // 失败也保持抓帧节奏，避免一次窗口切换就把整个会话停死。
+            if self.long.is_some() {
+                self.long_due = Some(Instant::now() + std::time::Duration::from_millis(160));
+            }
+            return;
+        };
+        let Some(session) = self.long.as_mut() else {
+            return;
+        };
+        let w = frame.size.width.round() as usize;
+        let h = frame.size.height.round() as usize;
+        if w == 0 || h == 0 || frame.rgba.len() != w * h * 4 {
+            tracing::warn!("长截图视口尺寸不自洽，丢弃");
+            return;
+        }
+        let merge = match session.stitcher.as_mut() {
+            Some(stitch) => stitch.push(w, h, &frame.rgba),
+            None => {
+                let mut fresh = fraqon_core::scroll::Stitcher::new(w, h, frame.rgba.to_vec());
+                let first = fresh.push(w, h, &frame.rgba);
+                session.stitcher = Some(fresh);
+                first
+            }
+        };
+        match merge {
+            fraqon_core::scroll::Merge::Appended(rows) => {
+                tracing::debug!("手动长截图拼上 {rows} 行");
+            }
+            fraqon_core::scroll::Merge::Duplicate => {
+                tracing::debug!("手动长截图：这一帧没动");
+            }
+            fraqon_core::scroll::Merge::Mismatch => {
+                tracing::debug!("手动长截图：这一帧接不上，保留原图继续");
+            }
+        }
+        let height = session
+            .stitcher
+            .as_ref()
+            .map(|stitch| stitch.height())
+            .unwrap_or(h);
+        self.scene.long_height = height;
+        // 每次抓帧回来都重申长截图态，防止上一态残留的 annotate/toolbar 抢绘制。
+        self.scene.annotate = None;
+        self.scene.show_toolbar = false;
+        self.scene.long_capture = true;
+        // 只在真的拼上新内容时刷新工具条，且 200ms 内最多刷一次：
+        // 8fps 无脑重绘透明补丁层会在滚动中闪。
+        let now = Instant::now();
+        let appended = matches!(merge, fraqon_core::scroll::Merge::Appended(_));
+        if appended
+            && self
+                .long_last_draw
+                .is_none_or(|at| now.duration_since(at) >= std::time::Duration::from_millis(200))
+        {
+            self.long_last_draw = Some(now);
+            self.redraw();
+        }
+        // 只在滚动活跃时继续抓：用户停手后不再 8fps 空转，透明洞里的
+        // 页面也就不需要跟着重绘，工具条不会闪。
+        let now = Instant::now();
+        let scrolling = self
+            .long_last_scroll
+            .is_some_and(|at| now.duration_since(at) < std::time::Duration::from_millis(320));
+        self.long_due = scrolling.then(|| now + std::time::Duration::from_millis(110));
+    }
+
+    /// 长截图滚轮统一入口：只有落在选区里的滚动才驱动页面；
+    /// 工具条/选区外的滚动不投给目标 App，避免误滚。winit 这个版本的
+    /// 滚轮事件不带坐标，用 about_to_wait 每 16ms 同步进来的物理光标。
+    fn long_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.long.is_none() {
+            return;
+        }
+        let scale = self.scale as f32;
+        let p = Point::<Logical>::new(
+            f64::from(self.scene.cursor.0 / scale),
+            f64::from(self.scene.cursor.1 / scale),
+        );
+        let inside = self.selection_logical.is_some_and(|rect| {
+            p.x >= rect.left() && p.x < rect.right() && p.y >= rect.top() && p.y < rect.bottom()
+        });
+        tracing::debug!(
+            "长截图滚轮：cursor=({:.0},{:.0}) p=({:.0},{:.0}) inside={inside} delta={delta:?}",
+            self.scene.cursor.0,
+            self.scene.cursor.1,
+            p.x,
+            p.y
+        );
+        if inside {
+            let pixels = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y * 40.0,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+            };
+            self.long_scroll_pixels(pixels);
+        }
+    }
+
+    /// 滚轮：把用户滚动转给页面所属 App，过一小段时间再抓一帧稳定画面。
+    fn long_scroll_pixels(&mut self, pixels: f32) {
+        // 工具条点击窗是 key window 时，落在它上面的滚轮会进到这里；
+        // 累积成整像素后定向投递给目标进程，保证和页面原生滚动一样连续。
+        let Some(session) = self.long.as_ref() else {
+            return;
+        };
+        let (ox, oy) = self.display_origin;
+        let at = Point::<Global>::new(
+            session.rect.origin.x + ox + session.rect.size.width / 2.0,
+            session.rect.origin.y + oy + session.rect.size.height / 2.0,
+        );
+        if session.pid.is_none() {
+            return;
+        }
+        // 触控板每帧只有几像素，攒到整像素再投，避免小数被 CGEvent
+        // 的整数参数吞掉；大增量一次投递，页面跟手。
+        self.long_wheel_frac += pixels;
+        let now = Instant::now();
+        let whole = self.long_wheel_frac.trunc();
+        if whole.abs() >= 1.0 {
+            self.long_wheel_frac -= whole;
+            // CGEvent 的像素滚轮按物理像素计，触控板/系统给的是同一个
+            // 物理量；不除 scale 的话，2x 屏页面会滚两倍，看起来又猛又跳。
+            let step = (whole as f32 / self.scale as f32).round() as i32;
+            // 单次最多 600px：一次几千像素会让 App 直接跳半页，拼接也
+            // 容易找不到重叠。拆成多拍反而更接近原生滚动。
+            let chunks = (step.abs() / 600).max(1);
+            let chunk = step / chunks;
+            // CGEventPostToPid 对 Safari 这类 App 的滚轮不生效（实测页面
+            // 完全不动），必须走 HID 注入。注入前把主覆盖层临时设为忽略
+            // 鼠标，事件才会命中下面的目标窗口；稍后在 about_to_wait 恢复，
+            // 不影响按钮点击与后续真实滚轮。切 hittest 只影响事件路由，
+            // 不触发重绘，因此不会造成工具条闪烁。
+            for _ in 0..chunks {
+                scroll_at_hid(at, chunk);
+            }
+        }
+        self.long_last_scroll = Some(now);
+        let due = now + std::time::Duration::from_millis(80);
+        self.long_due = Some(self.long_due.map_or(due, |at| at.min(due)));
+    }
+
+    /// PageUp/PageDown：定向滚若干行，下一帧由 long_due 触发拼接。
+    fn long_scroll_key(&mut self, lines: i32) {
+        let Some(session) = self.long.as_ref() else {
+            return;
+        };
+        let (ox, oy) = self.display_origin;
+        let at = Point::<Global>::new(
+            session.rect.origin.x + ox + session.rect.size.width / 2.0,
+            session.rect.origin.y + oy + session.rect.size.height / 2.0,
+        );
+        if session.pid.is_none() {
+            return;
+        }
+        scroll_at_hid_lines(at, lines);
+        self.long_due = Some(Instant::now() + std::time::Duration::from_millis(140));
+    }
+
+    /// 小工具条的「自动滚轮 / ↓」：一次滚一屏的 80%，再抓一帧。
+    fn long_scroll_step(&mut self) {
+        let Some(session) = self.long.as_ref() else {
+            return;
+        };
+        let (ox, oy) = self.display_origin;
+        let pixels = session.rect.size.height * 0.8;
+        let lines = ((pixels / 60.0).round() as i32).clamp(1, 12);
+        let at = Point::<Global>::new(
+            session.rect.origin.x + ox + session.rect.size.width / 2.0,
+            session.rect.origin.y + oy + session.rect.size.height / 2.0,
+        );
+        if session.pid.is_none() {
+            return;
+        }
+        scroll_at_hid_lines(at, -lines);
+        self.long_due = Some(Instant::now() + std::time::Duration::from_millis(160));
+    }
+
+    /// ✓：把手动滚动拼出来的图交给普通截图同一条后处理链路，
+    /// 自动保存、复制、贴图预览都按现有设置走。
+    fn finish_long(&mut self, event_loop: &ActiveEventLoop) {
+        tracing::info!("finish_long 被调用");
+        self.scene.annotate_no_scrim_below_toolbar = true;
+        let Some(session) = self.long.take() else {
+            tracing::warn!("finish_long：没有长截图会话");
+            return;
+        };
+        self.scene.long_capture = false;
+        // 退出长截图后必须整层重画，否则补丁层里的小工具条会残留到标注态。
+        self.base_dirty = true;
+        self.scrim_dirty = true;
+        self.patch_last = None;
+        self.long_due = None;
+        self.long_hit_testing = false;
+        self.remove_long_global_monitor();
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor_hittest(true);
+        }
+        self.long_busy = false;
+        self.remove_long_global_monitor();
+        self.long_click_window = None;
+        let frame = match session.stitcher {
+            Some(stitch) => {
+                let (w, h, rgba) = stitch.finish();
+                Frame {
+                    size: Size::new(w as f64, h as f64),
+                    scale: session.scale,
+                    rgba: rgba.into(),
+                }
+            }
+            None => self
+                .frame
+                .as_ref()
+                .and_then(|frame| {
+                    frame.crop(RectInPixels::new(
+                        session.rect.origin.x * session.scale,
+                        session.rect.origin.y * session.scale,
+                        session.rect.size.width * session.scale,
+                        session.rect.size.height * session.scale,
+                    ))
+                })
+                .unwrap_or_else(|| Frame {
+                    size: Size::new(1.0, 1.0),
+                    scale: session.scale,
+                    rgba: vec![0; 4].into(),
+                }),
+        };
+        // 确认后不直接落盘，而是进入普通截图的文档标注态：完整工具栏、
+        // 可继续标注/复制/保存。长图可能远高于屏幕，按屏幕 72% 等比缩放。
+        let screen_w = f64::from(self.size.width) / self.scale;
+        let screen_h = f64::from(self.size.height) / self.scale;
+        let fit_w = (screen_w * 0.80).max(320.0);
+        let fit_h = (screen_h * 0.72).max(320.0);
+        let display_scale = (frame.size.width / fit_w)
+            .max(frame.size.height / fit_h)
+            .max(frame.scale);
+        let doc = crate::document::Document::new(
+            display_scale,
+            frame.size.width.round() as u32,
+            frame.size.height.round() as u32,
+            Vec::new(),
+        );
+        self.long = None;
+        self.scene.long_capture = false;
+        self.scene.long_height = 0;
+        self.scene.backdrop = None;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_backdrop(None);
+        }
+        self.begin_document(event_loop, None, doc, frame);
+    }
+
+    /// 当前拼接结果的非消费快照：OCR / 下载都不该把会话提前吃掉。
+    fn long_frame_snapshot(&self) -> Option<Frame> {
+        let session = self.long.as_ref()?;
+        if let Some(stitch) = session.stitcher.as_ref() {
+            let (w, h, rgba) = stitch.snapshot();
+            return Some(Frame {
+                size: Size::new(w as f64, h as f64),
+                scale: session.scale,
+                rgba: rgba.into(),
+            });
+        }
+        self.frame.as_ref().and_then(|frame| {
+            frame.crop(RectInPixels::new(
+                session.rect.origin.x * session.scale,
+                session.rect.origin.y * session.scale,
+                session.rect.size.width * session.scale,
+                session.rect.size.height * session.scale,
+            ))
+        })
+    }
+
+    /// 收起长截图会话，但不结束整个截图流程。
+    fn close_long_session(&mut self) {
+        self.remove_long_global_monitor();
+        self.long_click_window = None;
+        self.long = None;
+        self.long_due = None;
+        self.long_hit_testing = false;
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor_hittest(true);
+        }
+        self.long_busy = false;
+        self.scene.long_capture = false;
+        self.scene.long_height = 0;
+        self.scene.backdrop = None;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_backdrop(None);
+        }
+    }
+
+    /// 工具条 OCR：直接把当前长图送进现有文字识别链路。
+    fn ocr_long(&mut self, _event_loop: &ActiveEventLoop) {
+        tracing::info!("长截图 OCR 被调用");
+        let Some(frame) = self.long_frame_snapshot() else {
+            tracing::warn!("长截图 OCR：没有可用画面");
+            return;
+        };
+        self.close_long_session();
+        self.finish_text(frame, PostProcess::Ocr);
+    }
+
+    /// 工具条下载：立即按当前保存设置落盘，不进入编辑态。
+    fn save_long(&mut self) {
+        tracing::info!("长截图下载被调用");
+        let Some(frame) = self.long_frame_snapshot() else {
+            tracing::warn!("长截图下载：没有可用画面");
+            return;
+        };
+        self.close_long_session();
+        let settings = self.settings.clone();
+        std::thread::spawn(move || {
+            match crate::output::encode(&frame, settings.format, settings.quality) {
+                Ok(bytes) => match crate::output::save(&bytes, &settings) {
+                    Ok(saved) => {
+                        tracing::info!("长截图已保存 {}", saved.path.display());
+                        notify(
+                            "Fraqon",
+                            &format!("长截图已保存到 {}", saved.path.display()),
+                        );
+                    }
+                    Err(err) => tracing::warn!("长截图落盘失败：{err}"),
+                },
+                Err(err) => tracing::error!("长截图编码失败：{err}"),
+            }
+        });
+        self.end_capture();
+    }
+
+    fn cancel_long(&mut self) {
+        tracing::info!("cancel_long 被调用");
+        self.remove_long_global_monitor();
+        self.long_click_window = None;
+        self.long = None;
+        self.long_due = None;
+        self.long_hit_testing = false;
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor_hittest(true);
+        }
+        self.long_busy = false;
+        self.scene.long_capture = false;
+        self.base_dirty = true;
+        self.scrim_dirty = true;
+        self.patch_last = None;
+        self.end_capture();
+    }
+
     /// 框完选区后切进长截图：覆盖层先收起，后台一边滚一边抓。
     ///
     /// 滚动靠合成滚轮事件打给光标所在的应用窗口，所以覆盖层必须先隐藏，
     /// 否则滚轮全被自己的窗口吃掉。
     fn start_long(&mut self, rect: Rect<Logical>) {
+        // 长截图靠合成滚轮事件驱动页面滚动，macOS 要求进程有「辅助功能」权限。
+        // 没有权限时先明确引导，不能静默输出一张只有首屏的短图。
+        let system = MacSystem::new();
+        let ax_state = system.permission_state(Permission::Accessibility);
+        let post_ok = MacSystem::has_post_event_permission();
+        if ax_state != PermissionState::Granted || !post_ok {
+            tracing::warn!("长截图需要辅助功能/事件投递权限，已打开系统设置");
+            let _ = MacSystem::request_post_event_permission();
+            notify(
+                "Fraqon",
+                "长截图需要「辅助功能」权限，请在系统设置中开启后重试",
+            );
+            let _ = std::process::Command::new("open")
+                .arg(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                )
+                .status();
+            self.end_capture();
+            return;
+        }
         let Some(capture) = self.capture.clone() else {
             tracing::warn!("长截图需要抓帧后端，先退回普通截图");
             self.end_capture();
@@ -2199,13 +3630,26 @@ impl App {
             global.origin.x + global.size.width / 2.0,
             global.origin.y + global.size.height / 2.0,
         );
+        // 覆盖层隐藏后，前台仍是 Fraqon 自己；HID 滚轮事件可能被当前 App
+        // 吃掉，页面根本不滚。按选区中心找到所属进程，把滚轮定向投递给它。
+        let pid = crate::snap::window_hits(0)
+            .into_iter()
+            .find(|hit| hit.rect.contains(Point::<Logical>::new(at.x, at.y)))
+            .map(|hit| hit.pid);
+        if let Some(pid) = pid {
+            // 覆盖层隐藏后焦点还在 Fraqon 自己身上。先把它还给页面所属 App，
+            // 否则滚轮发给前台窗口，页面不会动。等 350 ms 让系统完成切换。
+            Self::reactivate_app(pid);
+            std::thread::sleep(Duration::from_millis(350));
+        }
         let proxy = self.proxy.clone();
         let display = self.display_index;
         let scale = self.scale;
         tracing::info!(
-            "长截图开工：{:.0}×{:.0} pt，逐帧滚动抓取",
+            "长截图开工：{:.0}×{:.0} pt，逐帧滚动抓取（pid {:?}）",
             rect.size.width,
-            rect.size.height
+            rect.size.height,
+            pid
         );
         std::thread::spawn(move || {
             let result = run_long(capture, display, roi, scale, at);
@@ -2368,48 +3812,278 @@ impl App {
 
     /// OCR / 翻译：把成品编码成 PNG，丢给 Swift 小工具取字，再把文本塞进剪贴板。
     fn finish_text(&mut self, frame: Frame, post: PostProcess) {
-        let settings = self.settings.clone();
-        let proxy = self.proxy.clone();
         let title = if post == PostProcess::Translate {
-            "Fraqon 翻译"
+            "翻译窗口"
         } else {
-            "Fraqon OCR 识别"
+            "OCR 窗口"
         };
-        let path = std::env::temp_dir().join(format!("fraqon-text-{}.png", std::process::id()));
-        let Ok(bytes) = crate::output::encode(&frame, SaveFormat::Png, settings.quality) else {
+        let (continuous, fixed) = if post == PostProcess::Ocr {
+            let rect = self
+                .selection_logical
+                .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+            let viewport = (
+                f64::from(self.size.width) / self.scale,
+                f64::from(self.size.height) / self.scale,
+            );
+            let session = self.ocr_session.get_or_insert(OcrSession {
+                rect,
+                display_origin: self.display_origin,
+                display_size: viewport,
+                continuous: false,
+                fixed: false,
+            });
+            session.rect = rect;
+            session.display_origin = self.display_origin;
+            session.display_size = viewport;
+            (session.continuous, session.fixed)
+        } else {
+            (false, false)
+        };
+        // 一次只跑一单，排队上限防止连续按热键把内存和磁盘堆满。
+        if self.ocr_busy && self.ocr_queue.len() >= 6 {
+            tracing::info!("文字识别排队已满（6 单），本次触发忽略");
+            notify("Fraqon", "识别队列已满，等前面的结果出来再试");
+            self.end_capture();
+            return;
+        }
+        let seq = TEXT_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("fraqon-text-{}-{seq}.png", std::process::id()));
+        let Ok(bytes) = crate::output::encode(&frame, SaveFormat::Png, self.settings.quality)
+        else {
             tracing::error!("OCR 前编码 PNG 失败");
+            self.end_capture();
             return;
         };
         if let Err(err) = std::fs::write(&path, &bytes) {
             tracing::error!("OCR 临时图写盘失败：{err}");
+            self.end_capture();
             return;
         }
+        let job = OcrJob {
+            path,
+            title,
+            post,
+            continuous,
+            fixed,
+            options: TextOptions {
+                join_lines: self.settings.ocr_join_lines,
+                tidy_punct: self.settings.ocr_tidy_punct,
+                qr: self.settings.ocr_qr,
+                target: self.settings.translate_target,
+            },
+            generation: self.text_generation,
+        };
+        if self.ocr_busy {
+            tracing::info!("文字识别排队：前面还有 {} 单", self.ocr_queue.len() + 1);
+            self.ocr_queue.push_back(job);
+        } else {
+            self.ocr_busy = true;
+            Self::run_text_job(self.proxy.clone(), self.ocr_cancel.clone(), job);
+        }
+        self.end_capture();
+    }
+
+    /// 统一的入队口：正忙就排队，空闲就立刻起后台线程。
+    /// 返回 true 表示这一单立刻开跑；false 表示已排队。
+    fn enqueue_text_job(&mut self, job: OcrJob) -> bool {
+        if self.ocr_busy {
+            tracing::info!("文字识别排队：前面还有 {} 单", self.ocr_queue.len() + 1);
+            self.ocr_queue.push_back(job);
+            false
+        } else {
+            self.ocr_busy = true;
+            Self::run_text_job(self.proxy.clone(), self.ocr_cancel.clone(), job);
+            true
+        }
+    }
+
+    /// 自动化验收：直接把一张现成图片丢进 OCR 队列，跳过抓屏和框选。
+    /// 只给 `FRAQON_OCR_FILE` 用，正常交互不会走到这里。
+    fn dev_text_file(&mut self, source: std::path::PathBuf, post: PostProcess) {
+        let title = if post == PostProcess::Translate {
+            "翻译窗口"
+        } else {
+            "OCR 窗口"
+        };
+        // 后台任务结束会删临时图；验收钩子不能把用户给的样本也删掉，先拷一份。
+        let copy = std::env::temp_dir().join(format!(
+            "fraqon-dev-{}-{}.png",
+            std::process::id(),
+            TEXT_JOB_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        if let Err(err) = std::fs::copy(&source, &copy) {
+            tracing::error!("验收样本复制失败：{err}");
+            notify("Fraqon", "验收样本读不到");
+            return;
+        }
+        let path = copy;
+        let _ = self.enqueue_text_job(OcrJob {
+            path,
+            title,
+            post,
+            continuous: false,
+            fixed: false,
+            options: TextOptions {
+                join_lines: self.settings.ocr_join_lines,
+                tidy_punct: self.settings.ocr_tidy_punct,
+                qr: self.settings.ocr_qr,
+                target: self.settings.translate_target,
+            },
+            generation: self.text_generation,
+        });
+    }
+
+    /// 当前这单结束后再取下一单。队列严格按触发顺序执行。
+    fn start_next_text_job(&mut self) {
+        if self.ocr_busy {
+            return;
+        }
+        let Some(job) = self.ocr_queue.pop_front() else {
+            return;
+        };
+        self.ocr_busy = true;
+        tracing::info!("文字识别队列：开始下一单，还剩 {} 单", self.ocr_queue.len());
+        Self::run_text_job(self.proxy.clone(), self.ocr_cancel.clone(), job);
+    }
+
+    /// 关掉结果窗：停掉当前这一单，并清空排队任务。
+    ///
+    /// 用户关窗就是结束这次 OCR；继续把排队任务跑完再自动重开窗会打断用户。
+    /// 排队任务的临时图也一并删掉，避免堆在 /tmp。
+    fn cancel_text_jobs(&mut self, reason: &str) {
+        let running = self.ocr_busy;
+        let pending = self.ocr_queue.len();
+        if running {
+            self.ocr_cancel.store(true, Ordering::Relaxed);
+        }
+        for job in self.ocr_queue.drain(..) {
+            let _ = std::fs::remove_file(&job.path);
+        }
+        self.text_generation = self.text_generation.wrapping_add(1);
+        tracing::info!("关闭结果窗（{reason}）：停止当前 {running} 单，丢弃排队 {pending} 单");
+    }
+
+    fn run_text_job(proxy: EventLoopProxy<AppEvent>, cancel: Arc<AtomicBool>, job: OcrJob) {
+        let OcrJob {
+            path,
+            title,
+            post,
+            continuous,
+            fixed,
+            options,
+            generation,
+        } = job;
         std::thread::spawn(move || {
-            let text = match run_tool("fraqon-ocr", &[path.to_string_lossy().as_ref()]) {
-                Ok(text) if !text.trim().is_empty() => text,
-                Ok(_) => {
-                    notify("Fraqon", "没认出文字");
-                    return;
-                }
-                Err(err) => {
-                    tracing::error!("OCR 失败：{err}");
-                    notify("Fraqon", "OCR 失败，看日志");
-                    return;
-                }
-            };
-            let text = match post {
-                PostProcess::Translate => match run_tool("fraqon-tr", &[text.trim(), "zh-Hans"]) {
-                    Ok(out) if !out.trim().is_empty() => out,
-                    Ok(_) => text,
-                    Err(err) => {
-                        tracing::warn!("翻译失败：{err}");
-                        notify("Fraqon", "翻译语言包没装：系统设置 → 通用 → 语言与地区");
-                        text
+            tracing::info!(
+                "文字任务选项：拼行={} 整理标点={} 二维码={} 目标={}",
+                options.join_lines,
+                options.tidy_punct,
+                options.qr,
+                options.target.identifier()
+            );
+            let path_arg = path.to_string_lossy().to_string();
+            let mut ocr_args: Vec<&str> = Vec::with_capacity(2);
+            if options.qr {
+                ocr_args.push("--qr");
+            }
+            ocr_args.push(path_arg.as_str());
+            let raw =
+                match run_tool_limited("fraqon-ocr", &ocr_args, Duration::from_secs(30), &cancel) {
+                    Ok(text) if !text.trim().is_empty() => text,
+                    Ok(_) => {
+                        notify("Fraqon", "没认出文字或二维码");
+                        let _ = proxy.send_event(AppEvent::TextFinished);
+                        let _ = std::fs::remove_file(&path);
+                        return;
                     }
-                },
-                _ => text,
+                    Err(err) if err == "已取消" => {
+                        tracing::info!("OCR 已取消");
+                        let _ = proxy.send_event(AppEvent::TextFinished);
+                        let _ = std::fs::remove_file(&path);
+                        return;
+                    }
+                    Err(err) => {
+                        tracing::error!("OCR 失败：{err}");
+                        if err.contains("超时") {
+                            notify("Fraqon", "OCR 超时，已取消");
+                        } else {
+                            notify("Fraqon", "OCR 失败，看日志");
+                        }
+                        let _ = proxy.send_event(AppEvent::TextFinished);
+                        let _ = std::fs::remove_file(&path);
+                        return;
+                    }
+                };
+            if cancel.load(Ordering::Relaxed) {
+                tracing::info!("文字识别结果已取消，丢弃");
+                let _ = proxy.send_event(AppEvent::TextFinished);
+                let _ = std::fs::remove_file(&path);
+                return;
+            }
+
+            let (text, qr) = fraqon_core::text::split_qr_output(&raw);
+            let cleaned =
+                fraqon_core::text::finish_ocr(&text, options.join_lines, options.tidy_punct);
+            if cleaned.is_empty() && qr.is_empty() {
+                notify("Fraqon", "没认出文字或二维码");
+                let _ = proxy.send_event(AppEvent::TextFinished);
+                let _ = std::fs::remove_file(&path);
+                return;
+            }
+
+            let mut body = match post {
+                PostProcess::Translate if !cleaned.is_empty() => {
+                    tracing::info!(
+                        "翻译目标语言：{} ({})",
+                        options.target.identifier(),
+                        options.target.label()
+                    );
+                    match run_tool_limited(
+                        "fraqon-tr",
+                        &[cleaned.as_str(), options.target.identifier()],
+                        Duration::from_secs(15),
+                        &cancel,
+                    ) {
+                        Ok(out) if !out.trim().is_empty() => out.trim().to_owned(),
+                        Ok(_) => cleaned.clone(),
+                        Err(err) if err == "已取消" => {
+                            tracing::info!("翻译已取消");
+                            let _ = proxy.send_event(AppEvent::TextFinished);
+                            let _ = std::fs::remove_file(&path);
+                            return;
+                        }
+                        Err(err) => {
+                            tracing::warn!("翻译失败：{err}");
+                            notify(
+                                "Fraqon",
+                                &format!(
+                                    "翻译语言包没装（目标：{}）：系统设置 → 通用 → 语言与地区",
+                                    options.target.label()
+                                ),
+                            );
+                            cleaned.clone()
+                        }
+                    }
+                }
+                _ => cleaned,
             };
-            let body = text.trim().to_owned();
+            if !qr.is_empty() {
+                if !body.is_empty() {
+                    body.push_str("\n\n二维码：\n");
+                } else {
+                    body.push_str("二维码：\n");
+                }
+                body.push_str(&qr.join("\n"));
+            }
+
+            if cancel.load(Ordering::Relaxed) {
+                tracing::info!("文字识别结果已取消，丢弃");
+                let _ = proxy.send_event(AppEvent::TextFinished);
+                let _ = std::fs::remove_file(&path);
+                return;
+            }
+            let body = body.trim().to_owned();
             match copy_text(&body) {
                 Ok(()) => {
                     tracing::info!("已复制 {} 字到剪贴板", body.chars().count());
@@ -2420,11 +4094,19 @@ impl App {
             if post == PostProcess::Ocr {
                 let _ = proxy.send_event(AppEvent::IndexText(body.clone()));
             }
-            // 除了剪贴板，再开一个结果窗——长文本只看通知没法核对。
-            let _ = proxy.send_event(AppEvent::TextResult { title, body });
+            // append 不在这里定：结果到达主线程时再按「窗口是否还开着」判断，
+            // 排队中的第二单才能正确追加到第一单结果后面。
+            let _ = proxy.send_event(AppEvent::TextResult {
+                title,
+                body,
+                continuous,
+                fixed,
+                generation,
+            });
+            // 成功失败都要通知主线程收尾，否则队列会永远卡在 ocr_busy。
+            let _ = proxy.send_event(AppEvent::TextFinished);
             let _ = std::fs::remove_file(&path);
         });
-        self.end_capture();
     }
 
     /// 录屏开 / 关。用系统的 `screencapture -v`：拿到的是标准 .mov，
@@ -2478,7 +4160,9 @@ impl App {
                 .arg(if system_audio { "1" } else { "0" });
             command.arg("--mic").arg(if mic { "1" } else { "0" });
             let stop_file = std::path::PathBuf::from(format!("{}.stop", target.display()));
+            let pause_file = std::path::PathBuf::from(format!("{}.pause", target.display()));
             let _ = std::fs::remove_file(&stop_file);
+            let _ = std::fs::remove_file(&pause_file);
             match command
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::inherit())
@@ -2497,11 +4181,16 @@ impl App {
                     // 「脚本工具」，在活动监视器/权限提示里很突兀。菜单栏的
                     // 录制指示圆点和录完的右下角预览已经足够反馈。
                     let _ = (format.label(), system_audio, mic);
+                    let (cam_child, cam_stop) = self.spawn_cam_helper(region, &out);
                     self.recorder = Some(Recording {
                         child,
                         stop_file: Some(stop_file),
                         out,
                         temp: anim_temp,
+                        pause_file: Some(pause_file),
+                        cam_child,
+                        cam_stop,
+                        paused: false,
                     });
                     self.set_recording_indicator(true);
                 }
@@ -2535,11 +4224,111 @@ impl App {
                     stop_file: None,
                     out: path,
                     temp: None,
+                    pause_file: None,
+                    cam_child: None,
+                    cam_stop: None,
+                    paused: false,
                 });
                 self.set_recording_indicator(true);
             }
             Err(err) => tracing::error!("启动录屏失败：{err}"),
         }
+    }
+
+    /// 录屏增强 helper：摄像头浮窗 + 点击涟漪。起不来就只损失这两项，
+    /// 录屏本身照常继续。
+    fn spawn_cam_helper(
+        &self,
+        region: Option<(f64, f64, f64, f64)>,
+        out: &std::path::Path,
+    ) -> (Option<std::process::Child>, Option<std::path::PathBuf>) {
+        if !self.settings.record_camera && !self.settings.record_clicks {
+            return (None, None);
+        }
+        let Some(bin) = tool_path("fraqon-cam") else {
+            tracing::warn!("找不到 fraqon-cam，摄像头 / 点击高亮不可用");
+            return (None, None);
+        };
+        let stop = std::path::PathBuf::from(format!("{}.cam.stop", out.display()));
+        let _ = std::fs::remove_file(&stop);
+        let mut command = std::process::Command::new(bin);
+        command
+            .arg("--stop")
+            .arg(&stop)
+            .arg("--camera")
+            .arg(if self.settings.record_camera {
+                "1"
+            } else {
+                "0"
+            })
+            .arg("--clicks")
+            .arg(if self.settings.record_clicks {
+                "1"
+            } else {
+                "0"
+            });
+        if let Some((x, y, w, h)) = region {
+            command
+                .arg("--x")
+                .arg(format!("{x:.1}"))
+                .arg("--y")
+                .arg(format!("{y:.1}"))
+                .arg("--w")
+                .arg(format!("{w:.1}"))
+                .arg("--h")
+                .arg(format!("{h:.1}"));
+        }
+        match command
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+        {
+            Ok(child) => {
+                tracing::info!(
+                    "录屏增强：摄像头 {}，点击高亮 {}",
+                    if self.settings.record_camera {
+                        "开"
+                    } else {
+                        "关"
+                    },
+                    if self.settings.record_clicks {
+                        "开"
+                    } else {
+                        "关"
+                    },
+                );
+                (Some(child), Some(stop))
+            }
+            Err(err) => {
+                tracing::warn!("启动摄像头 / 点击高亮 helper 失败：{err}");
+                (None, None)
+            }
+        }
+    }
+
+    /// 暂停 / 继续当前录屏。暂停期间不写帧，恢复时 helper 把空洞从时间轴剪掉。
+    fn toggle_record_pause(&mut self) {
+        let Some(recording) = self.recorder.as_mut() else {
+            notify("Fraqon", "当前没有正在录制的录屏");
+            return;
+        };
+        let Some(path) = recording.pause_file.clone() else {
+            notify("Fraqon", "当前录屏后端不支持暂停");
+            return;
+        };
+        let paused = !recording.paused;
+        if paused {
+            if let Err(err) = std::fs::write(&path, b"pause") {
+                tracing::warn!("暂停哨兵写入失败：{err}");
+                notify("Fraqon", "暂停失败，请重试");
+                return;
+            }
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+        recording.paused = paused;
+        tracing::info!("录屏{}", if paused { "已暂停" } else { "已继续" });
+        self.set_recording_indicator(true);
     }
 
     /// 停录：等 helper 自己收尾，GIF 再跑一次转码。
@@ -2548,6 +4337,28 @@ impl App {
             return;
         };
         self.set_recording_indicator(false);
+        if let Some(pause) = &recording.pause_file {
+            let _ = std::fs::remove_file(pause);
+        }
+        // 先让摄像头/点击 helper 收窗，免得录屏最后一帧还留着浮窗。
+        if let Some(stop) = &recording.cam_stop {
+            let _ = std::fs::write(stop, b"stop");
+        }
+        if let Some(mut cam) = recording.cam_child.take() {
+            for _ in 0..40 {
+                if matches!(cam.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            if !matches!(cam.try_wait(), Ok(Some(_))) {
+                let _ = cam.kill();
+                let _ = cam.wait();
+            }
+        }
+        if let Some(stop) = &recording.cam_stop {
+            let _ = std::fs::remove_file(stop);
+        }
         match &recording.stop_file {
             Some(path) => {
                 let _ = std::fs::write(path, b"stop");
@@ -2617,8 +4428,16 @@ impl App {
             return;
         };
         if on {
-            let _ = tray.set_title(Some("● REC"));
-            let _ = tray.set_tooltip(Some("Fraqon · 正在录屏，点此停止"));
+            let paused = self
+                .recorder
+                .as_ref()
+                .is_some_and(|recording| recording.paused);
+            let _ = tray.set_title(Some(if paused { "● REC ⏸" } else { "● REC" }));
+            let _ = tray.set_tooltip(Some(if paused {
+                "Fraqon · 录屏已暂停，点此停止"
+            } else {
+                "Fraqon · 正在录屏，点此停止"
+            }));
         } else {
             let _ = tray.set_title(None::<&str>);
             let hotkey = self.settings.hotkeys.area.label();
@@ -3328,6 +5147,64 @@ impl App {
                     }
                 }
             }
+            crate::panels::Action::CopyTextExit => {
+                let body = self
+                    .panel
+                    .as_ref()
+                    .and_then(crate::panels::Panel::body)
+                    .map(str::to_owned);
+                if let Some(body) = body {
+                    match copy_text(&body) {
+                        Ok(()) => {
+                            notify("Fraqon", "已复制全部文字");
+                            self.close_panel();
+                        }
+                        Err(err) => tracing::error!("复制失败：{err}"),
+                    }
+                }
+            }
+            crate::panels::Action::ToggleOcrContinuous => {
+                if let Some(panel) = self.panel.as_mut() {
+                    let (continuous, fixed) = panel.text_modes();
+                    panel.set_text_modes(!continuous, fixed);
+                }
+                let (continuous, _) = self
+                    .panel
+                    .as_ref()
+                    .map(crate::panels::Panel::text_modes)
+                    .unwrap_or((false, false));
+                if let Some(session) = self.ocr_session.as_mut() {
+                    session.continuous = continuous;
+                }
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            crate::panels::Action::ToggleOcrFixed => {
+                if let Some(panel) = self.panel.as_mut() {
+                    let (continuous, fixed) = panel.text_modes();
+                    panel.set_text_modes(continuous, !fixed);
+                }
+                let (_, fixed) = self
+                    .panel
+                    .as_ref()
+                    .map(crate::panels::Panel::text_modes)
+                    .unwrap_or((false, false));
+                if let Some(session) = self.ocr_session.as_mut() {
+                    session.fixed = fixed;
+                }
+                if !fixed {
+                    self.reuse_ocr_rect = None;
+                }
+                let theme = self.panel_theme();
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.render(theme);
+                }
+            }
+            crate::panels::Action::OcrRedo => {
+                let _ = self.proxy.send_event(AppEvent::Menu(MenuAction::Ocr));
+            }
         }
     }
 
@@ -3366,6 +5243,15 @@ impl App {
         if self.panel.as_ref().is_some_and(|p| p.is_record_thumb()) {
             self.thumb_until = None;
         }
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(crate::panels::Panel::is_text)
+        {
+            self.text_open = false;
+            self.ocr_session = None;
+            self.cancel_text_jobs("结果窗关闭");
+        }
         self.panel = None;
         // 偏好窗还在的话保持 Regular，别把它的红绿灯变灰。
         if self.prefs.is_none() {
@@ -3373,15 +5259,56 @@ impl App {
         }
     }
 
-    /// OCR / 翻译结果窗：同一时刻只留一个。
-    fn open_text_panel(&mut self, event_loop: &ActiveEventLoop, title: &'static str, body: String) {
+    /// OCR / 翻译结果窗：同一时刻只留一个。连续识别时追加到现有文本。
+    fn open_text_panel(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        title: &'static str,
+        body: String,
+        continuous: bool,
+        fixed: bool,
+        append: bool,
+    ) {
+        if let Some(session) = self.ocr_session.as_mut() {
+            session.continuous = continuous;
+            session.fixed = fixed;
+        }
+        if append
+            && self
+                .panel
+                .as_ref()
+                .is_some_and(crate::panels::Panel::is_text)
+        {
+            if let Some(panel) = self.panel.as_mut() {
+                panel.append_text(body);
+                panel.set_text_modes(continuous, fixed);
+            }
+            let theme = self.panel_theme();
+            if let Some(panel) = self.panel.as_mut() {
+                panel.render(theme);
+            }
+            crate::prefs::set_activation_policy(true);
+            if let Some(panel) = self.panel.as_ref() {
+                panel.window.focus_window();
+            }
+            return;
+        }
         self.panel = None;
         crate::prefs::set_activation_policy(true);
-        let Some(panel) = crate::panels::Panel::new_text(event_loop, title, body) else {
+        let Some(mut panel) = crate::panels::Panel::new_text(event_loop, title, body) else {
             tracing::error!("文字结果窗建不出来");
             return;
         };
+        panel.set_text_modes(continuous, fixed);
         self.show_panel(panel);
+        self.text_open = true;
+        if let Some(panel) = self.panel.as_ref() {
+            panel.window.focus_window();
+        }
+        let theme = self.panel_theme();
+        if let Some(panel) = self.panel.as_mut() {
+            panel.render(theme);
+        }
     }
 
     /// 贴图窗自己的事件：拖动、缩放、关闭、复制。
@@ -3551,14 +5478,290 @@ impl App {
         let Some(window) = self.window.as_ref() else {
             return;
         };
-        if crate::drag::begin_file_from_window(window, &path) {
+        let proxy = self.proxy.clone();
+        let on_end = Box::new(move |accepted| {
+            let _ = proxy.send_event(AppEvent::DragFinished(accepted));
+        });
+        if crate::drag::begin_file_from_window(window, &path, on_end) {
             tracing::debug!("拖拽会话已发起：{}", path.display());
         } else {
             tracing::warn!("拖拽会话没能发起（可能不在鼠标事件里）");
         }
     }
 
-    fn commit(&mut self, rect: fraqon_core::geometry::Rect<Logical>) {
+    /// 打开 `.fraqon` 标注文档：底图和标注一起进覆盖层，直接继续编辑。
+    fn open_document(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            tracing::debug!("已有截图/文档会话在跑，忽略打开文档");
+            return;
+        }
+        let start = self.settings.target_dir();
+        let Some(path) = crate::prefs::choose_open_file(Some(&start), "选择 Fraqon 标注文档")
+        else {
+            return;
+        };
+        self.open_document_path(event_loop, std::path::Path::new(&path));
+    }
+
+    fn open_document_path(&mut self, event_loop: &ActiveEventLoop, path: &std::path::Path) {
+        // pending 也算会话：延时截图到点后会直接开覆盖层，这时再开文档
+        // 会两个会话抢同一个 window / mode 状态。
+        if self.capture_busy() {
+            tracing::debug!("已有截图/文档会话或延时任务在跑，忽略打开文档");
+            return;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::warn!("读文档失败 {}：{err}", path.display());
+                notify("Fraqon", "标注文档读取失败");
+                return;
+            }
+        };
+        let (doc, png) = match crate::document::unpack(&bytes) {
+            Ok(pair) => pair,
+            Err(err) => {
+                tracing::warn!("解包文档失败 {}：{err}", path.display());
+                notify("Fraqon", &format!("标注文档打不开：{err}"));
+                return;
+            }
+        };
+        let frame = match crate::document::decode_frame(&png, doc.scale) {
+            Ok(frame) => frame,
+            Err(err) => {
+                tracing::warn!("文档底图解码失败：{err}");
+                notify("Fraqon", "标注文档底图解码失败");
+                return;
+            }
+        };
+        if frame.size.width as u32 != doc.width || frame.size.height as u32 != doc.height {
+            tracing::warn!(
+                "文档尺寸不一致：JSON {}×{}，底图 {:.0}×{:.0}",
+                doc.width,
+                doc.height,
+                frame.size.width,
+                frame.size.height
+            );
+            notify("Fraqon", "标注文档尺寸不一致");
+            return;
+        }
+        self.begin_document(event_loop, Some(path), doc, frame);
+    }
+
+    /// 用文档里的底图铺一个可编辑窗口。和截图覆盖层的区别是不抓屏：
+    /// 窗口按图片尺寸居中，不铺满整屏，也不再等待 SCK 帧。
+    fn begin_document(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        path: Option<&std::path::Path>,
+        doc: crate::document::Document,
+        frame: Frame,
+    ) {
+        let scale = if doc.scale > 0.0 { doc.scale } else { 2.0 };
+        let px_w = doc.width.max(1);
+        let px_h = doc.height.max(1);
+        let image_logical_w = f64::from(px_w) / scale;
+        let image_logical_h = f64::from(px_h) / scale;
+        // 工具条尺寸固定，不随窗口缩放。窄图文档把窗口加宽到能放下整条工具条，
+        // 图片居中；底部再留固定工具条带，保证工具条落在截图区外面。
+        let logical_w =
+            image_logical_w.max(f64::from(fraqon_overlay::annotate::toolbar_width() + 16.0));
+        // 不再给工具条单独留一条底色带：窗口高度只等于图片，
+        // 工具条按布局浮在图片底部（或图片上方），下面没有遮罩层。
+        let _band = fraqon_overlay::annotate::toolbar_band_height(logical_w as f32);
+        let logical_h = image_logical_h;
+
+        let attrs = Window::default_attributes()
+            .with_title("Fraqon 文档")
+            .with_inner_size(LogicalSize::new(logical_w, logical_h))
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_transparent(true)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_visible(false);
+        let window = match event_loop.create_window(attrs) {
+            Ok(window) => Arc::new(window),
+            Err(err) => {
+                tracing::warn!("文档窗口创建失败：{err}");
+                notify("Fraqon", "标注文档窗口创建失败");
+                return;
+            }
+        };
+        if let Some(monitor) = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next())
+        {
+            let screen = monitor.size();
+            let mpos = monitor.position();
+            let mscale = monitor.scale_factor();
+            let screen_w = f64::from(screen.width) / mscale;
+            let screen_h = f64::from(screen.height) / mscale;
+            let x = f64::from(mpos.x) / mscale + (screen_w - logical_w) / 2.0;
+            let y = f64::from(mpos.y) / mscale + (screen_h - logical_h) / 2.0;
+            window.set_outer_position(LogicalPosition::new(x.max(0.0), y.max(0.0)));
+        }
+
+        // 四周补主题底色：图片居中放在上方，下面留固定工具条带。
+        // 渲染层仍按整窗铺底图，选区只保留图片本身，导出/保存只裁截图区。
+        let total_px_w = (logical_w * scale).ceil() as u32;
+        let total_px_h = (logical_h * scale).ceil() as u32 + 1;
+        let image_x = (total_px_w - px_w) / 2;
+        let theme = self.theme();
+        let bg = [theme.surface.r, theme.surface.g, theme.surface.b, 255];
+        let mut rgba = vec![0u8; total_px_w as usize * total_px_h as usize * 4];
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&bg);
+        }
+        for row in 0..px_h as usize {
+            let src = &frame.rgba[row * px_w as usize * 4..(row + 1) * px_w as usize * 4];
+            let dst = (row * total_px_w as usize + image_x as usize) * 4;
+            rgba[dst..dst + src.len()].copy_from_slice(src);
+        }
+        let frame = Frame {
+            size: Size::new(total_px_w as f64, total_px_h as f64),
+            scale,
+            rgba: rgba.into(),
+        };
+
+        self.size = PhysicalSize::new(total_px_w, total_px_h);
+        self.scale = scale;
+        self.display_origin = (0.0, 0.0);
+        self.display_index = 0;
+        self.return_pid = None;
+        self.document_path = path.map(std::path::Path::to_path_buf);
+        self.capture_in_flight = false;
+        self.pending_cursor = None;
+        self.snap_rect = None;
+        self.snap_checked = None;
+        self.patch_last = None;
+        self.snap_last = None;
+        self.selection.cancel();
+        self.selection_logical = Some(Rect::new(
+            f64::from(image_x) / scale,
+            0.0,
+            image_logical_w,
+            image_logical_h,
+        ));
+        self.resize_handle = None;
+        self.resize_from = None;
+        self.frame_move = None;
+        self.drawing = false;
+        self.mode = CaptureMode::Area;
+        self.scene.recording = false;
+        self.scene.crosshair = false;
+        self.scene.cursor = (
+            (f64::from(image_x) / scale + image_logical_w / 2.0) as f32,
+            (image_logical_h / 2.0) as f32,
+        );
+        self.scene.cursor_kind = CursorKind::Arrow;
+        // 渲染层的 scene.selection 一律是物理像素；工具栏/hit-test 里再除以
+        // scale 换回逻辑点。这里如果放逻辑点，Retina 文档的工具栏会算到图外。
+        let image_x_px = image_x as f32;
+        self.scene.selection =
+            skia_safe::Rect::from_ltrb(image_x_px, 0.0, image_x_px + px_w as f32, px_h as f32);
+        self.scene.backdrop = Some(Backdrop {
+            width: total_px_w,
+            height: total_px_h,
+            rgba: frame.rgba.clone(),
+        });
+        self.scene.scale = scale as f32;
+        self.scene.theme = self.theme();
+        self.scene.show_toolbar = true;
+        self.scene.annotate = None;
+        self.scene.hover = None;
+        self.scene.snap = None;
+        self.scene.marks.clear();
+        self.multi.clear();
+        self.scene.magnifier = None;
+        self.scene.aspect_label = None;
+        self.base_dirty = true;
+        self.scrim_dirty = true;
+        self.interactive_logged = false;
+        self.frame = Some(frame);
+
+        let presenter = Presenter::new(&window, total_px_w, total_px_h, scale);
+        if presenter.is_none() {
+            tracing::error!("取文档窗口图层失败，可能无法上屏");
+        }
+        self.renderer = Some(OverlayRenderer::new(total_px_w, total_px_h));
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_backdrop(self.scene.backdrop.as_ref());
+        }
+        self.presenter = presenter;
+        self.window = Some(window.clone());
+        self.annotator.clear();
+        self.annotator.load_shapes(doc.shapes);
+        self.sync_annotate_view();
+        self.pause_capture_hotkeys();
+        self.paint();
+        window.set_visible(true);
+        activate_app();
+        focus_overlay(&window);
+        window.set_cursor(CursorIcon::Default);
+        self.last_cursor = Some(CursorKind::Arrow);
+        tracing::info!(
+            "打开标注文档 {}：{}×{} px，{} 条标注",
+            path.map(|p| p.display().to_string())
+                .unwrap_or_else(|| "未命名".to_string()),
+            px_w,
+            px_h,
+            self.annotator.shapes().len()
+        );
+    }
+
+    /// 把当前标注和干净底图写成 `.fraqon`。写盘放后台，不拖慢截图收尾。
+    fn persist_document(&mut self, rect: Rect<Logical>) {
+        if self.annotator.shapes().is_empty() {
+            return;
+        }
+        if !self.settings.auto_save && self.document_path.is_none() {
+            return;
+        }
+        let Some(base) = self.cropped_frame(rect) else {
+            return;
+        };
+        let shapes = self.annotator.shapes().to_vec();
+        let doc = crate::document::Document::new(
+            self.scale,
+            base.size.width as u32,
+            base.size.height as u32,
+            shapes,
+        );
+        let target = self.document_path.clone();
+        let settings = self.settings.clone();
+        std::thread::spawn(move || {
+            let png = match crate::output::encode(&base, SaveFormat::Png, 100) {
+                Ok(png) => png,
+                Err(err) => {
+                    tracing::warn!("标注文档底图编码失败：{err}");
+                    return;
+                }
+            };
+            let packed = match crate::document::pack(&doc, &png) {
+                Ok(packed) => packed,
+                Err(err) => {
+                    tracing::warn!("标注文档打包失败：{err}");
+                    return;
+                }
+            };
+            let path = match target {
+                Some(path) => path,
+                None => match crate::output::save_document(&packed, &settings) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        tracing::warn!("标注文档落盘失败：{err}");
+                        return;
+                    }
+                },
+            };
+            match std::fs::write(&path, packed) {
+                Ok(()) => tracing::info!("标注文档已写入 {}", path.display()),
+                Err(err) => tracing::warn!("标注文档写盘失败 {}：{err}", path.display()),
+            }
+        });
+    }
+
+    fn commit(&mut self, event_loop: &ActiveEventLoop, rect: fraqon_core::geometry::Rect<Logical>) {
         if self.mode == CaptureMode::RecordArea {
             // 选区是窗口坐标，录屏要全局坐标。
             let (ox, oy) = self.display_origin;
@@ -3577,30 +5780,56 @@ impl App {
             return;
         }
         tracing::debug!("提交选区");
-        let Some(cropped) = self.composed_frame(rect, true) else {
+        self.persist_document(rect);
+        let Some(mut cropped) = self.composed_frame(rect, true) else {
             tracing::warn!("选区为空或越界");
             self.end_capture();
             return;
         };
-        self.commit_frame(cropped);
+        // 区域/窗口截图抓帧时不含系统指针；只有最终成品按偏好补一次。
+        // 编辑覆盖层上始终只显示系统原生指针，避免预览里出现双光标。
+        if self.settings.capture_cursor && self.mode != CaptureMode::Full {
+            if let Some(cursor) = self.pending_cursor.as_ref() {
+                cropped = composite_cursor(
+                    cropped,
+                    cursor,
+                    (
+                        self.display_origin.0 + rect.origin.x,
+                        self.display_origin.1 + rect.origin.y,
+                    ),
+                    self.scale,
+                );
+            }
+        }
+        if let Some(preview) = self.commit_frame(cropped) {
+            self.show_result_preview(event_loop, preview);
+        }
     }
 
     /// 把一张成品交出去：复制到剪贴板 + 按偏好落盘，然后收窗口。
     /// 长图没有经过覆盖层，所以单独抽出来复用这一段。
-    fn commit_frame(&mut self, cropped: Frame) {
+    /// 返回 `Some(frame)` 表示这张图在提交前被后处理改过（目前只有带壳），
+    /// 调用方应该把改后的成品钉成预览，别让用户只看到文件落盘。
+    fn commit_frame(&mut self, cropped: Frame) -> Option<Frame> {
         let post = std::mem::replace(&mut self.post, PostProcess::None);
+        let mut preview = None;
         let cropped = match post {
             PostProcess::None => cropped,
-            PostProcess::Shell => match fraqon_overlay::shell::wrap(&cropped) {
-                Some(shell) => shell,
-                None => {
-                    tracing::warn!("套壳失败，退回原图");
-                    cropped
+            PostProcess::Shell => {
+                match fraqon_overlay::shell::wrap(&cropped, self.settings.shell_model) {
+                    Some(shell) => {
+                        preview = Some(shell.clone());
+                        shell
+                    }
+                    None => {
+                        tracing::warn!("套壳失败，退回原图");
+                        cropped
+                    }
                 }
-            },
+            }
             PostProcess::Ocr | PostProcess::Translate => {
                 self.finish_text(cropped, post);
-                return;
+                return None;
             }
         };
 
@@ -3622,7 +5851,7 @@ impl App {
         if !self.settings.auto_save {
             tracing::debug!("偏好关闭了自动保存");
             self.end_capture();
-            return;
+            return preview;
         }
 
         // 编码几十毫秒，放后台：编完落盘，PNG 还要追加进同一个剪贴板条目。
@@ -3645,6 +5874,7 @@ impl App {
             }
         });
         self.end_capture();
+        preview
     }
 }
 
@@ -3662,13 +5892,38 @@ impl ApplicationHandler<AppEvent> for App {
                 .find_map(|arg| arg.strip_prefix("--prefs-tab=").map(str::to_string))
                 .and_then(|name| match name.as_str() {
                     "capture" => Some(PrefsTab::Capture),
+                    "effects" => Some(PrefsTab::Effects),
                     "output" => Some(PrefsTab::Output),
                     "annotate" => Some(PrefsTab::Annotate),
+                    "text" => Some(PrefsTab::Text),
                     "about" => Some(PrefsTab::About),
                     _ => None,
                 })
                 .unwrap_or(PrefsTab::General);
             self.open_prefs_tab(event_loop, tab);
+        }
+        // 联调钩子：`--open-doc=/path/to/x.fraqon` 直接打开标注文档。
+        if let Some(path) =
+            std::env::args().find_map(|arg| arg.strip_prefix("--open-doc=").map(str::to_owned))
+        {
+            self.open_document_path(event_loop, std::path::Path::new(&path));
+        }
+        // 验收钩子：`--ocr-file=/path/img.png` 直接跑一遍 OCR 流程。
+        // 环境变量同样支持，方便脚本里用。
+        let ocr_file = std::env::args()
+            .find_map(|arg| arg.strip_prefix("--ocr-file=").map(str::to_owned))
+            .or_else(|| {
+                std::env::var_os("FRAQON_OCR_FILE").map(|p| p.to_string_lossy().into_owned())
+            });
+        let tr_file = std::env::args()
+            .find_map(|arg| arg.strip_prefix("--tr-file=").map(str::to_owned))
+            .or_else(|| {
+                std::env::var_os("FRAQON_TR_FILE").map(|p| p.to_string_lossy().into_owned())
+            });
+        if let Some(path) = ocr_file {
+            self.dev_text_file(std::path::PathBuf::from(path), PostProcess::Ocr);
+        } else if let Some(path) = tr_file {
+            self.dev_text_file(std::path::PathBuf::from(path), PostProcess::Translate);
         }
         // 联调钩子：`FRAQON_NOTICE=…` 直接显示一条页内提示（截图验证用）。
         if let Ok(message) = std::env::var("FRAQON_NOTICE") {
@@ -3716,7 +5971,7 @@ impl ApplicationHandler<AppEvent> for App {
         if std::env::args().any(|arg| arg == "--text-demo") {
             self.open_text_panel(
                 event_loop,
-                "Fraqon OCR 识别",
+                "OCR 窗口",
                 concat!(
                     "这是一段用来验收结果窗的示例文本。\n\n",
                     "Fraqon 把 OCR 结果放进这个窗口：可以滚动，可以 Cmd+C 复制全部，",
@@ -3729,6 +5984,9 @@ impl ApplicationHandler<AppEvent> for App {
                     "· 行七\n· 行八\n· 行九\n· 行十\n\n结束。"
                 )
                 .to_owned(),
+                false,
+                false,
+                false,
             );
         }
         if std::env::args().any(|arg| arg == "--record-area") {
@@ -3758,6 +6016,63 @@ impl ApplicationHandler<AppEvent> for App {
         id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        if self
+            .long_click_window
+            .as_ref()
+            .is_some_and(|window| window.id() == id)
+        {
+            match event {
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    if let Some((gx, gy)) = global_cursor_points() {
+                        let (ox, oy) = self.display_origin;
+                        let scale = self.scale as f32;
+                        let at = (((gx - ox) as f32) * scale, ((gy - oy) as f32) * scale);
+                        let (vw, vh) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((1, 1));
+                        if let Some(button) = fraqon_overlay::annotate::hit_long_bar(
+                            vw as f32,
+                            vh as f32,
+                            self.scene.selection,
+                            scale,
+                            at,
+                        ) {
+                            match button {
+                                fraqon_overlay::annotate::LongButton::Close => self.cancel_long(),
+                                fraqon_overlay::annotate::LongButton::Ocr => {
+                                    self.ocr_long(event_loop)
+                                }
+                                fraqon_overlay::annotate::LongButton::Save => self.save_long(),
+                                fraqon_overlay::annotate::LongButton::Done => {
+                                    self.finish_long(event_loop)
+                                }
+                            }
+                        }
+                    }
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    // 小工具条窗是 key window，即使光标在选区里，滚轮也会
+                    // 先送到这里；必须原样交给主覆盖层的同一条转发路径，
+                    // 否则看起来就是「长截图完全滚不动」。
+                    self.long_wheel(delta);
+                }
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    if event.physical_key
+                        == winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Escape)
+                    {
+                        self.cancel_long();
+                    } else if event.logical_key == Key::Named(NamedKey::Enter) {
+                        self.finish_long(event_loop);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         // 下拉面板是独立小窗：自成一摊，不能落到覆盖层状态机上。
         if self.menu.as_ref().is_some_and(|m| m.window.id() == id) {
             self.menu_event(event_loop, event);
@@ -3789,6 +6104,9 @@ impl ApplicationHandler<AppEvent> for App {
                     presenter.resize(size.width.max(1), size.height.max(1), self.scale);
                 }
                 self.renderer = Some(OverlayRenderer::new(size.width, size.height));
+                self.scrim_dirty = true;
+                self.patch_last = None;
+                self.snap_last = None;
                 if let (Some(backdrop), Some(renderer)) =
                     (self.scene.backdrop.as_ref(), self.renderer.as_mut())
                 {
@@ -3799,8 +6117,20 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::RedrawRequested => self.paint(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.scene.cursor = (position.x as f32, position.y as f32);
+                // 长截图期间只更新光标，不跑编辑态分支；否则每次移动都会
+                // sync_annotate_view，把完整工具栏重新拉出来。
+                if self.long.is_some() {
+                    return;
+                }
                 if self.editing() {
                     let p = self.to_logical(position);
+                    if self.toolbar_drag.is_some() {
+                        self.drag_toolbar(p);
+                        self.scene.hover = self.hit_toolbar(position);
+                        self.update_cursor(position);
+                        self.redraw();
+                        return;
+                    }
                     if self.resize_handle.is_some()
                         && let Some(start) = self.resize_from
                         && let Some(handle) = self.resize_handle
@@ -3849,7 +6179,7 @@ impl ApplicationHandler<AppEvent> for App {
                             vh,
                             selection,
                             row,
-                            p.x as f32,
+                            p.x as f32 - self.scene.toolbar_offset.0,
                             self.annotator.tool(),
                         ) {
                             self.apply_style_hit(style);
@@ -3866,6 +6196,42 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.redraw();
             }
+            WindowEvent::MouseWheel { delta, .. } if self.long.is_some() => {
+                self.long_wheel(delta);
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.editing() => {
+                // Ctrl+滚轮（系统缩放/横向滚动）也算组合操作。
+                self.control_tap_pending = false;
+                self.control_tap_at = None;
+                self.stop_control_probe();
+                if self.style_open {
+                    return;
+                }
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 40.0,
+                };
+                let dir = if steps > 0.0 {
+                    1
+                } else if steps < 0.0 {
+                    -1
+                } else {
+                    0
+                };
+                if dir != 0
+                    && let Some(sel) = self.selection_logical
+                {
+                    let p = self.to_logical(PhysicalPosition::new(
+                        f64::from(self.scene.cursor.0),
+                        f64::from(self.scene.cursor.1),
+                    ));
+                    let at = Point::new(p.x - sel.left(), p.y - sel.top());
+                    if self.annotator.adjust_step_number_at(at, dir) {
+                        self.sync_annotate_view();
+                        self.redraw();
+                    }
+                }
+            }
             WindowEvent::CursorLeft { .. } => {
                 if let Some(window) = self.window.as_ref() {
                     window.set_cursor(CursorIcon::Default);
@@ -3879,11 +6245,40 @@ impl ApplicationHandler<AppEvent> for App {
                 ..
             } => match state {
                 ElementState::Pressed => {
+                    // Ctrl+点击不算独立按 Control，不切工具栏。
+                    self.control_tap_pending = false;
+                    self.control_tap_at = None;
+                    self.stop_control_probe();
                     let at = PhysicalPosition::new(
                         f64::from(self.scene.cursor.0),
                         f64::from(self.scene.cursor.1),
                     );
-                    if self.editing() {
+                    if self.long.is_some() {
+                        let vw = self.size.width as f32;
+                        let vh = self.size.height as f32;
+                        if let Some(button) = fraqon_overlay::annotate::hit_long_bar(
+                            vw,
+                            vh,
+                            self.scene.selection,
+                            self.scale as f32,
+                            (at.x as f32, at.y as f32),
+                        ) {
+                            match button {
+                                fraqon_overlay::annotate::LongButton::Close => {
+                                    self.cancel_long();
+                                }
+                                fraqon_overlay::annotate::LongButton::Ocr => {
+                                    self.ocr_long(event_loop);
+                                }
+                                fraqon_overlay::annotate::LongButton::Save => self.save_long(),
+                                fraqon_overlay::annotate::LongButton::Done => {
+                                    self.finish_long(event_loop);
+                                }
+                            }
+                        }
+                        self.redraw();
+                        return;
+                    } else if self.editing() {
                         if !self.begin_resize(at) {
                             self.edit_press(event_loop, at);
                         }
@@ -3896,8 +6291,34 @@ impl ApplicationHandler<AppEvent> for App {
                     self.redraw();
                 }
                 ElementState::Released => {
+                    if self.long.is_some() {
+                        return;
+                    }
                     if self.editing() {
                         self.style_drag = None;
+                        if self.toolbar_drag.take().is_some() {
+                            // 拖完立即落盘：下次截图按同一位置出现。
+                            self.settings.toolbar_offset = [
+                                self.scene.toolbar_offset.0.round() as i16,
+                                self.scene.toolbar_offset.1.round() as i16,
+                            ];
+                            self.persist();
+                            tracing::info!(
+                                "工具条位置已保存：({}, {})",
+                                self.settings.toolbar_offset[0],
+                                self.settings.toolbar_offset[1]
+                            );
+                            self.scene.hover = self.hit_toolbar(PhysicalPosition::new(
+                                f64::from(self.scene.cursor.0),
+                                f64::from(self.scene.cursor.1),
+                            ));
+                            self.update_cursor(PhysicalPosition::new(
+                                f64::from(self.scene.cursor.0),
+                                f64::from(self.scene.cursor.1),
+                            ));
+                            self.redraw();
+                            return;
+                        }
                         if self.frame_move.take().is_some() {
                             self.drawing = false;
                             self.persist_region();
@@ -3929,10 +6350,10 @@ impl ApplicationHandler<AppEvent> for App {
                         self.toggle_multi();
                     } else if let Some(rect) = self.selection.release() {
                         if self.mode == CaptureMode::Long {
-                            self.start_long(rect);
+                            self.begin_long_capture(rect, event_loop);
                         } else if self.mode == CaptureMode::RecordArea {
                             // 录屏选区松手即开录，不能进标注态，否则会弹出截图工具栏。
-                            self.commit(rect);
+                            self.commit(event_loop, rect);
                         } else {
                             self.enter_edit(rect);
                         }
@@ -3950,7 +6371,18 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             },
             WindowEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = modifiers.state();
+                let state = modifiers.state();
+                let was_control = self.modifiers.control_key();
+                let is_control = state.control_key();
+                self.modifiers = state;
+                if is_control && !was_control {
+                    // Control 按下：先只记一笔，等松开时再决定。
+                    self.control_tap_pending = true;
+                    self.control_tap_at = Some(Instant::now());
+                    self.start_control_probe();
+                } else if !is_control && was_control {
+                    self.finish_control_tap();
+                }
             }
             WindowEvent::Ime(ime) => match ime {
                 Ime::Commit(text) => {
@@ -3967,16 +6399,28 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 _ => {}
             },
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed {
+            WindowEvent::KeyboardInput { event, .. } => match event.state {
+                ElementState::Pressed => {
                     tracing::trace!(
                         "键 {:?} text={:?} typing={}",
                         event.logical_key,
                         event.text,
                         self.annotator.is_typing()
                     );
-                    self.handle_key(event_loop, &event.logical_key, event.text.as_deref());
+                    self.handle_key(
+                        event_loop,
+                        &event.logical_key,
+                        event.text.as_deref(),
+                        physical_char(&event.physical_key),
+                    );
                 }
+                ElementState::Released => self.handle_key_release(&event.logical_key),
+            },
+            WindowEvent::Focused(false) => {
+                self.control_tap_pending = false;
+                self.control_tap_at = None;
+                self.stop_control_probe();
+                self.stop_control_probe();
             }
             WindowEvent::CloseRequested => self.end_capture(),
             _ => {}
@@ -3989,6 +6433,14 @@ impl ApplicationHandler<AppEvent> for App {
         match event {
             AppEvent::Hotkey => self.schedule_capture(event_loop, CaptureMode::Area),
             AppEvent::HotkeyMode(mode) => self.schedule_capture(event_loop, mode),
+            AppEvent::DragFinished(accepted) => {
+                // 拖到别的应用并成功落点后，截图覆盖层就没有继续存在的意义了；
+                // 文档编辑窗保留，避免把用户正在改的 .fraqon 直接关掉。
+                if accepted && self.document_path.is_none() {
+                    tracing::info!("拖拽已落点，自动关闭截图覆盖层");
+                    self.end_capture();
+                }
+            }
             AppEvent::TogglePins => self.toggle_pins(),
             AppEvent::Menu(MenuAction::Capture) => {
                 self.schedule_capture(event_loop, CaptureMode::Area)
@@ -4036,8 +6488,14 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Menu(MenuAction::PinClipboard) => self.pin_from_clipboard(event_loop),
             AppEvent::Menu(MenuAction::DelayFull) => {
                 // 延时动作固定等 3 秒：这个入口本身就是「给我时间摆画面」。
-                self.post = PostProcess::None;
-                self.schedule_capture_after(event_loop, CaptureMode::Full, 3);
+                // 和 begin_post 一样，先看有没有会话；否则托盘在标注态点延时，
+                // post 会被提前改成 None，当前这张图的提交方式就丢了。
+                if self.capture_busy() {
+                    tracing::debug!("已有会话在跑，忽略延时整屏触发");
+                } else {
+                    self.post = PostProcess::None;
+                    self.schedule_capture_after(event_loop, CaptureMode::Full, 3);
+                }
             }
             AppEvent::Menu(MenuAction::Frame) => self.begin_post(
                 event_loop,
@@ -4051,6 +6509,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.begin_post(event_loop, CaptureMode::Area, PostProcess::Translate)
             }
             AppEvent::Menu(MenuAction::Record) => self.toggle_recording(None),
+            AppEvent::Menu(MenuAction::RecordPause) => self.toggle_record_pause(),
             AppEvent::Menu(MenuAction::RecordArea) => {
                 // 已经在录就当成「停」，否则框一块新的。
                 if self.recorder.is_some() {
@@ -4073,6 +6532,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Menu(MenuAction::Shelf) => self.shelf(event_loop),
+            AppEvent::Menu(MenuAction::OpenDocument) => self.open_document(event_loop),
             AppEvent::Menu(MenuAction::Search) => self.open_search(event_loop),
             AppEvent::Menu(MenuAction::Palette) => self.open_palette(event_loop),
             AppEvent::Menu(MenuAction::NewNote) => self.open_note(event_loop),
@@ -4180,8 +6640,78 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Menu(MenuAction::Reveal) => crate::output::reveal_dir(&self.settings),
-            AppEvent::TextResult { title, body } => self.open_text_panel(event_loop, title, body),
+            AppEvent::TextResult {
+                title,
+                body,
+                continuous,
+                fixed,
+                generation,
+            } => {
+                if generation != self.text_generation {
+                    // 用户关窗后，线程里已经跑完、但事件还在路上的旧结果：
+                    // 不能再把结果窗拉起来。新触发的 OCR 用的是新代数，不受影响。
+                    tracing::info!(
+                        "丢弃上一代 OCR 结果（gen {generation} != {}）",
+                        self.text_generation
+                    );
+                } else {
+                    let append = self.text_open && continuous;
+                    self.open_text_panel(event_loop, title, body, continuous, fixed, append);
+                }
+            }
+            AppEvent::TextFinished => {
+                self.ocr_busy = false;
+                // 上一单可能因为关窗被取消；队列里若已有新触发的任务，从干净状态接着跑。
+                self.ocr_cancel.store(false, Ordering::Relaxed);
+                self.start_next_text_job();
+            }
             AppEvent::LongDone(result) => self.handle_long_done(event_loop, result),
+            AppEvent::LongStep(result) => self.handle_long_step(event_loop, result),
+            AppEvent::LongGlobalClick(gx, gy) => {
+                if self.long.is_some() {
+                    let (ox, oy) = self.display_origin;
+                    let scale = self.scale as f32;
+                    let at = (((gx - ox) as f32) * scale, ((gy - oy) as f32) * scale);
+                    let (vw, vh) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((1, 1));
+                    if let Some(button) = fraqon_overlay::annotate::hit_long_bar(
+                        vw as f32,
+                        vh as f32,
+                        self.scene.selection,
+                        scale,
+                        at,
+                    ) {
+                        match button {
+                            fraqon_overlay::annotate::LongButton::Close => self.cancel_long(),
+                            fraqon_overlay::annotate::LongButton::Ocr => self.ocr_long(event_loop),
+                            fraqon_overlay::annotate::LongButton::Save => self.save_long(),
+                            fraqon_overlay::annotate::LongButton::Done => {
+                                self.finish_long(event_loop)
+                            }
+                        }
+                    }
+                }
+            }
+            // 全局监听兜底：覆盖层没接住时，滚轮也能转给目标进程。
+            AppEvent::LongScroll(pixels) => {
+                if self.long.is_some() {
+                    // 滚轮已经原生落到目标窗口，无需再合成一次。这里只记录
+                    // 滚动活动，停手后抓最后一帧参与拼接。
+                    let _ = pixels;
+                    let now = Instant::now();
+                    self.long_last_scroll = Some(now);
+                    let due = now + std::time::Duration::from_millis(80);
+                    self.long_due = Some(self.long_due.map_or(due, |at| at.min(due)));
+                }
+            }
+            AppEvent::LongGlobalKey(code) => {
+                if self.long.is_some() {
+                    if code == 53 {
+                        self.cancel_long();
+                    } else if code == 36 || code == 76 {
+                        self.finish_long(event_loop);
+                    }
+                }
+            }
             AppEvent::Menu(MenuAction::Preferences) => self.open_prefs(event_loop),
             AppEvent::OpenPrefs(tab) => self.open_prefs_tab(event_loop, tab),
             AppEvent::NewNote => self.open_note(event_loop),
@@ -4213,9 +6743,14 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::PluginDone { title, result } => match result {
-                Ok(out) if !out.is_empty() => {
-                    self.open_text_panel(event_loop, "插件输出", format!("{title}\n\n{out}"))
-                }
+                Ok(out) if !out.is_empty() => self.open_text_panel(
+                    event_loop,
+                    "插件输出",
+                    format!("{title}\n\n{out}"),
+                    false,
+                    false,
+                    false,
+                ),
                 Ok(_) => tracing::info!("插件 {title} 没有输出"),
                 Err(err) => {
                     tracing::error!("插件 {title} 失败：{err}");
@@ -4245,6 +6780,78 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(at) = self.toolbar_show_at
+            && Instant::now() >= at
+        {
+            self.toolbar_show_at = None;
+            if self.editing() {
+                self.scene.show_toolbar = true;
+                self.scene.hover = None;
+                tracing::debug!("工具条延迟弹出");
+                self.redraw();
+            }
+        }
+        if self.long.is_some() {
+            // 透明洞把实时页面透出来，鼠标命中默认关掉让滚轮原生穿透；
+            // 只有光标进到小工具条时打开命中，按钮才点得到。
+            // 覆盖层忽略鼠标时收不到 CursorMoved，点击处理读的是缓存光标，
+            // 这里每 16ms 把真实光标同步进来，点工具条才不会用旧坐标。
+            if let Some((gx, gy)) = global_cursor_points() {
+                let (ox, oy) = self.display_origin;
+                let scale = self.scale as f64;
+                let at = (((gx - ox) * scale) as f32, ((gy - oy) * scale) as f32);
+                self.scene.cursor = at;
+                // 小工具条也跟随悬停：只在跨到另一个按钮/离开时重绘一次，
+                // 不做逐帧动画，避免透明洞里的工具条跟着闪。
+                let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((1, 1));
+                let hover = fraqon_overlay::annotate::hit_long_bar(
+                    w as f32,
+                    h as f32,
+                    self.scene.selection,
+                    self.scale as f32,
+                    at,
+                );
+                if hover != self.scene.long_hover {
+                    self.scene.long_hover = hover;
+                    self.redraw();
+                }
+            }
+            // 命中始终保留：滚轮由覆盖层统一接收，再按光标是否在选区内
+            // 决定要不要转发给目标 App。不再来回切 hittest，避免闪烁。
+            // 用 16ms 的定时把循环叫醒，才能持续轮询光标和抓帧。
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + std::time::Duration::from_millis(16),
+            ));
+        }
+        if self.long.is_some()
+            && !self.long_busy
+            && self.long_due.is_some_and(|at| Instant::now() >= at)
+        {
+            tracing::debug!("长截图到点，开始抓帧");
+            self.long_due = None;
+            if let (Some(capture), Some(session)) = (self.capture.clone(), self.long.as_ref()) {
+                self.long_busy = true;
+                let window_id = session.window_id;
+                let window_rect = session.window_rect;
+                let (ox, oy) = self.display_origin;
+                let crop = fraqon_core::geometry::Rect::<fraqon_core::Global>::new(
+                    session.rect.origin.x + ox,
+                    session.rect.origin.y + oy,
+                    session.rect.size.width,
+                    session.rect.size.height,
+                );
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let result = match (window_id, window_rect) {
+                        (Some(id), Some(win)) => capture
+                            .grab_window_region(id, win, crop)
+                            .map_err(|e| e.to_string()),
+                        _ => Err("长截图找不到目标窗口".to_string()),
+                    };
+                    let _ = proxy.send_event(AppEvent::LongStep(result));
+                });
+            }
+        }
         self.poll_color_picker();
         // 刚录完的视频：先像系统一样浮一张缩略图，不抢前台。
         if let Some(path) = self.pending_thumb.take() {
@@ -4649,6 +7256,11 @@ impl App {
         push("贴图库", PaletteRun::Builtin(M::PinLib), "Fraqon");
         push("剪贴板历史", PaletteRun::Builtin(M::Clipboard), "Fraqon");
         push("晾衣绳", PaletteRun::Builtin(M::Shelf), "Fraqon");
+        push(
+            "打开标注文档…",
+            PaletteRun::Builtin(M::OpenDocument),
+            "Fraqon",
+        );
         push("新建便签", PaletteRun::Builtin(M::NewNote), "Fraqon");
         push("全局搜索", PaletteRun::Builtin(M::Search), "Fraqon");
         push("开始 / 停止录屏", PaletteRun::Builtin(M::Record), "Fraqon");
@@ -5355,9 +7967,32 @@ impl App {
     /// 主题变了：覆盖层与偏好窗口都跟着换，下一次截图也用新主题。
     fn sync_theme(&mut self) {
         self.scene.theme = self.theme();
+        self.scrim_dirty = true;
         if self.window.is_some() {
             self.redraw();
         }
+    }
+
+    /// 截图覆盖层出现：挂起全局热键。覆盖层自己的键盘事件照常收，只是不再
+    /// 经过 Carbon 热键，避免和选区比例键、系统组合键互相抢。
+    fn pause_capture_hotkeys(&mut self) {
+        if self.capture_hotkeys_paused {
+            return;
+        }
+        MacSystem::new().unregister_hotkeys();
+        self.capture_hotkeys_paused = true;
+        tracing::info!("截图会话开始，全局热键挂起");
+    }
+
+    /// 覆盖层收掉：把用户配置的全局热键重新挂回去。OCR 结果窗不算截图会话，
+    /// 否则固定区域模式没法再按 OCR 热键抓第二帧。
+    fn resume_capture_hotkeys(&mut self) {
+        if !self.capture_hotkeys_paused {
+            return;
+        }
+        self.resume_hotkeys();
+        self.capture_hotkeys_paused = false;
+        tracing::info!("截图会话结束，全局热键恢复");
     }
 
     /// 录制快捷键期间挂起全部全局热键。
@@ -5481,7 +8116,11 @@ impl App {
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
             return;
         };
-        app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+        app.unhide();
+        app.activateWithOptions(
+            NSApplicationActivationOptions::ActivateAllWindows
+                | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
+        );
     }
 
     /// 写回剪贴板后发一次 ⌘V。延迟到面板收起、焦点交回去再发。
@@ -5528,8 +8167,15 @@ impl App {
             self.close_menu();
             return;
         }
-        let entries =
-            fraqon_overlay::traymenu::entries(&self.settings.hotkeys, self.recorder.is_some());
+        let paused = self
+            .recorder
+            .as_ref()
+            .is_some_and(|recording| recording.paused);
+        let entries = fraqon_overlay::traymenu::entries(
+            &self.settings.hotkeys,
+            self.recorder.is_some(),
+            paused,
+        );
         let Some(mut menu) = crate::menu::MenuWindow::new(
             event_loop,
             entries,
@@ -6066,7 +8712,12 @@ impl App {
                 prefs.set_tab(tab);
                 return;
             }
-            I::AboutVersion | I::AboutBuild | I::AboutFeed | I::AboutPlugins => return,
+            I::AboutVersion
+            | I::AboutBuild
+            | I::AboutFeed
+            | I::AboutPlugins
+            | I::KeyGuide
+            | I::ColorGuide => return,
             I::PluginToggle(index) => {
                 if let Some(plugin) = prefs.plugins.get(index).cloned() {
                     self.toggle_plugin(&plugin.id);
@@ -6267,6 +8918,8 @@ impl App {
                 self.capture = None;
             }
             I::RecordMic => self.settings.record_mic = !self.settings.record_mic,
+            I::RecordCamera => self.settings.record_camera = !self.settings.record_camera,
+            I::RecordClicks => self.settings.record_clicks = !self.settings.record_clicks,
             I::RecordSystemAudio => {
                 self.settings.record_system_audio = !self.settings.record_system_audio
             }
@@ -6283,6 +8936,11 @@ impl App {
             I::RecordScale(index) => {
                 if let Some(scale) = fraqon_config::RECORD_SCALES.get(index) {
                     self.settings.record_scale = *scale;
+                }
+            }
+            I::ShellModel(index) => {
+                if let Some(model) = fraqon_config::ShellModel::ALL.get(index) {
+                    self.settings.shell_model = *model;
                 }
             }
             I::PresetSize(index) => {
@@ -6307,6 +8965,8 @@ impl App {
                 }
             }
             I::ShadowSize | I::Corner => {}
+            // 效果页预览块只画不点，命中也被 overlay 拦掉了。
+            I::EffectsPreview => {}
             I::AutoSave => self.settings.auto_save = !self.settings.auto_save,
             I::ChooseDir => {
                 if let Some(dir) = crate::prefs::choose_directory(Some(&self.settings.target_dir()))
@@ -6325,6 +8985,50 @@ impl App {
                 }
             }
             I::ResetHotkeys => self.reset_hotkeys(),
+            I::OcrJoinLines => self.settings.ocr_join_lines = !self.settings.ocr_join_lines,
+            I::OcrTidyPunct => self.settings.ocr_tidy_punct = !self.settings.ocr_tidy_punct,
+            I::OcrQr => self.settings.ocr_qr = !self.settings.ocr_qr,
+            I::ToolbarDelay(index) => {
+                if let Some(ms) = fraqon_config::TOOLBAR_DELAYS.get(index) {
+                    self.settings.toolbar_delay_ms = *ms;
+                }
+            }
+            I::ResetToolbarPos => {
+                self.settings.toolbar_offset = [0, 0];
+                self.scene.toolbar_offset = (0.0, 0.0);
+                self.toolbar_drag = None;
+                tracing::info!("工具条位置已恢复默认");
+            }
+            I::TranslateTarget(index) => {
+                if let Some(lang) = fraqon_config::TranslateLang::ALL.get(index) {
+                    self.settings.translate_target = *lang;
+                }
+            }
+            I::ColorSpace(index) => {
+                if let Some(space) = fraqon_core::color::ColorSpace::ALL.get(index) {
+                    self.settings.color_space = *space;
+                }
+            }
+            I::ColorPreset(index) => {
+                if let Some(preset) = fraqon_core::color::ColorPreset::ALL.get(index) {
+                    self.settings.color_preset = *preset;
+                }
+            }
+            I::ColorIncludeName => {
+                self.settings.color_include_name = !self.settings.color_include_name
+            }
+            I::ColorTemplate => {
+                let initial = self.settings.color_template.clone();
+                if let Some(text) = crate::prefs::edit_text(
+                    "自定义取色格式",
+                    "占位符：{hex} {r} {g} {b} {name} {space} {native} {srgb} {p3} {adobe}",
+                    &initial,
+                ) && !text.trim().is_empty()
+                {
+                    self.settings.color_template = text.trim().to_owned();
+                    tracing::info!("取色模板改为 {}", self.settings.color_template);
+                }
+            }
             I::PinButtons => self.settings.pin_buttons = !self.settings.pin_buttons,
             I::PinDoubleClick => self.settings.pin_double_click = !self.settings.pin_double_click,
             I::PinSingleSpace => self.settings.pin_single_space = !self.settings.pin_single_space,
@@ -6340,6 +9044,11 @@ impl App {
             I::Tool(index) => {
                 if let Some(tool) = DefaultTool::ALL.get(index) {
                     self.settings.default_tool = *tool;
+                }
+            }
+            I::AnnotateFont(index) => {
+                if let Some(font) = fraqon_core::annotate::TextFont::ALL.get(index) {
+                    self.settings.text_font = *font;
                 }
             }
             I::CheckUpdate => {
@@ -6370,13 +9079,13 @@ impl App {
     }
 
     /// C：把光标下那一点的颜色（`#RRGGBB`）放进剪贴板。
-    fn copy_cursor_color(&mut self) {
+    fn copy_cursor_color(&mut self, format: ColorFormat) {
         let Some(backdrop) = self.scene.backdrop.as_ref() else {
             return;
         };
         let x = self.scene.cursor.0.max(0.0) as usize;
         let y = self.scene.cursor.1.max(0.0) as usize;
-        let Some(hex) = magnifier::hex_at(
+        let Some((r, g, b)) = magnifier::rgb_at(
             &backdrop.rgba,
             backdrop.width as usize,
             backdrop.height as usize,
@@ -6385,10 +9094,164 @@ impl App {
         ) else {
             return;
         };
-        match crate::output::write_text(&hex) {
-            Ok(()) => tracing::info!("取色 {hex} 已复制"),
+        // 抓帧缓冲按 sRGB 解释。渲染函数内部会按所选色域换算一次，
+        // 这里只在十进制输出时自己换算，避免重复换算导致颜色被“洗淡”。
+        let rgb = self.settings.color_space.from_srgb([r, g, b]);
+        let srgb = [r, g, b];
+        let text = match format {
+            ColorFormat::Hex => fraqon_core::color::render(
+                ColorPreset::Hex,
+                srgb,
+                self.settings.color_space,
+                self.settings.color_include_name,
+                &self.settings.color_template,
+            ),
+            ColorFormat::Rgb => fraqon_core::color::render(
+                ColorPreset::Rgb,
+                srgb,
+                self.settings.color_space,
+                self.settings.color_include_name,
+                &self.settings.color_template,
+            ),
+            ColorFormat::Decimal => {
+                let name = self
+                    .settings
+                    .color_include_name
+                    .then(|| fraqon_core::color::color_name(srgb))
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    format!("{}, {}, {}", rgb[0], rgb[1], rgb[2])
+                } else {
+                    format!("{}, {}, {} · {name}", rgb[0], rgb[1], rgb[2])
+                }
+            }
+            ColorFormat::Preset => fraqon_core::color::render(
+                self.settings.color_preset,
+                srgb,
+                self.settings.color_space,
+                self.settings.color_include_name,
+                &self.settings.color_template,
+            ),
+        };
+        match crate::output::write_text(&text) {
+            Ok(()) => tracing::info!("取色 {text} 已复制"),
             Err(err) => tracing::warn!("取色复制失败：{err}"),
         }
+    }
+
+    /// Control 松手。中间没有按别的键、也不在输入文字，才把它当成
+    /// 「收起/展开工具栏」的独立轻按；Ctrl+C 这类组合键不会误触。
+    fn handle_key_release(&mut self, key: &Key) {
+        if matches!(key, Key::Named(NamedKey::Control)) {
+            self.finish_control_tap();
+        }
+    }
+
+    /// Control 已经松开：只有按住期间没碰别的键，才切换工具栏。
+    /// Control 按住期间轮询物理键状态。系统吞掉 `Ctrl+Space` 时覆盖层收不到
+    /// KeyboardInput，但 Space 的物理状态还在，探针能把它记下来。
+    fn start_control_probe(&mut self) {
+        self.control_other_key.store(false, Ordering::Relaxed);
+        let generation = self.control_probe_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let gen_ref = self.control_probe_gen.clone();
+        let found = self.control_other_key.clone();
+        std::thread::spawn(move || {
+            while gen_ref.load(Ordering::Relaxed) == generation {
+                if any_non_modifier_key_down() {
+                    found.store(true, Ordering::Relaxed);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        });
+    }
+
+    fn stop_control_probe(&self) {
+        self.control_probe_gen.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn finish_control_tap(&mut self) {
+        let toggle = std::mem::take(&mut self.control_tap_pending);
+        let held = self.control_tap_at.take().map(|at| at.elapsed());
+        let quick = held.is_some_and(|held| held <= Duration::from_millis(220));
+        tracing::debug!("Control 松手：held={held:?} quick={quick}");
+        // 系统级组合键可能把后面的字母键吃掉，覆盖层收不到 KeyboardInput，
+        // 只能再查一遍：仍按着其它修饰键，或还有非修饰键物理按下，都不算轻按。
+        let foreign_modifier =
+            self.modifiers.alt_key() || self.modifiers.shift_key() || self.modifiers.super_key();
+        self.stop_control_probe();
+        let other_key_down =
+            self.control_other_key.load(Ordering::Relaxed) || any_non_modifier_key_down();
+        if toggle && quick && !foreign_modifier && !other_key_down && !self.annotator.is_typing() {
+            self.toolbar_show_at = None;
+            self.scene.show_toolbar = !self.scene.show_toolbar;
+            if !self.scene.show_toolbar {
+                // 收起时一并清掉悬停提示，避免留下一个没有工具条的 tip。
+                self.scene.hover = None;
+                self.toolbar_drag = None;
+            }
+            tracing::info!(
+                "Control 轻按：工具栏{}",
+                if self.scene.show_toolbar {
+                    "展开"
+                } else {
+                    "收起"
+                }
+            );
+            self.redraw();
+        }
+    }
+
+    /// 数字键锁定框选比例。`0` 解除，其余按 iShot 的十档表。
+    fn apply_ratio(&mut self, digit: u8) {
+        let (aspect, label) = match digit {
+            0 => (None, None),
+            1 => (Some(1.0), Some("1:1")),
+            2 => (Some(2.0 / 3.0), Some("2:3")),
+            3 => (Some(3.0 / 4.0), Some("3:4")),
+            4 => (Some(4.0 / 5.0), Some("4:5")),
+            5 => (Some(5.0 / 7.0), Some("5:7")),
+            6 => (Some(9.0 / 16.0), Some("9:16")),
+            7 => (Some(16.0 / 9.0), Some("16:9")),
+            8 => (Some(3.0 / 2.0), Some("3:2")),
+            9 => (Some(4.0 / 3.0), Some("4:3")),
+            _ => return,
+        };
+        // 画到一半 / 拖标注 / 输入文字时，指针还在旧坐标系里，先不改比例。
+        if self.selection_logical.is_some() && self.annotator.is_interacting() {
+            tracing::debug!("标注操作进行中，比例键暂不处理");
+            return;
+        }
+        self.selection.set_aspect(aspect);
+        self.scene.aspect_label = label.map(str::to_owned);
+        if let Phase::Dragging { anchor, current } = self.selection.phase() {
+            self.scene.selection = self.to_skia(Rect::from_points(anchor, current));
+        } else if let Some(current) = self.selection_logical {
+            // 选区已经落定、进入标注态后改比例：保持中心，等比重排当前选区。
+            let vw = f64::from(self.size.width) / self.scale;
+            let vh = f64::from(self.size.height) / self.scale;
+            let fitted = refit_aspect(current, aspect, Rect::new(0.0, 0.0, vw, vh));
+            // 标注坐标相对选区左上角：新选区原点会移动，只做反向平移，
+            // 让框线、步骤点和文字继续压在原屏幕像素上，不被拉伸。
+            self.annotator.reframe_selection(current, fitted);
+            self.selection_logical = Some(fitted);
+            self.scene.selection = self.to_skia(fitted);
+            self.settings.last_region = Some([
+                (fitted.origin.x + self.display_origin.0).round().max(0.0) as u32,
+                (fitted.origin.y + self.display_origin.1).round().max(0.0) as u32,
+                fitted.size.width.round().max(1.0) as u32,
+                fitted.size.height.round().max(1.0) as u32,
+            ]);
+            self.persist();
+            self.sync_annotate_view();
+            tracing::info!(
+                "比例 {}：选区 {:.0}×{:.0}",
+                label.unwrap_or("自由"),
+                fitted.size.width,
+                fitted.size.height
+            );
+        }
+        self.redraw();
     }
 
     fn to_logical(&self, at: PhysicalPosition<f64>) -> Point<Logical> {
@@ -6442,6 +9305,17 @@ fn tool_path(name: &str) -> Option<std::path::PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// 当前是否还有非修饰键的物理按键按着。用于识别系统先吃掉的组合键：
+/// 覆盖层收不到 `Ctrl+Space` 的后续键，但键状态还在，可以据此取消轻按判定。
+fn any_non_modifier_key_down() -> bool {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+    // 54–63 是 Command / Shift / CapsLock / Option / Control / Fn，不参与判定。
+    (0u16..128).any(|code| {
+        !(54..=63).contains(&code)
+            && CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, code)
+    })
+}
+
 /// 跑一次小工具，拿 stdout；非零退出把 stderr 一起带回来。
 fn run_tool(name: &str, args: &[&str]) -> Result<String, String> {
     let Some(bin) = tool_path(name) else {
@@ -6455,6 +9329,64 @@ fn run_tool(name: &str, args: &[&str]) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+}
+
+/// 和小工具一样找同目录二进制，但允许超时与外部取消。
+fn run_tool_limited(
+    name: &str,
+    args: &[&str],
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let Some(bin) = tool_path(name) else {
+        return Err(format!("找不到 {name}"));
+    };
+    let mut command = std::process::Command::new(bin);
+    command.args(args);
+    run_command_limited(command, timeout, cancel)
+}
+
+/// 跑子进程并轮询：超时或取消就 kill，不能让它把队列永远卡住。
+/// stdout/stderr 都接管，退出后一次性读回。
+fn run_command_limited(
+    mut command: std::process::Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    use std::process::Stdio;
+
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|err| err.to_string())?;
+    let started = Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("已取消".to_owned());
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let out = child.wait_with_output().map_err(|err| err.to_string())?;
+                return if out.status.success() {
+                    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+                } else {
+                    Err(String::from_utf8_lossy(&out.stderr).into_owned())
+                };
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err.to_string());
+            }
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("超时（{} 秒）", timeout.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(40));
     }
 }
 
@@ -6625,11 +9557,13 @@ fn action_for(id: &str) -> Option<MenuAction> {
         "ocr" => MenuAction::Ocr,
         "translate" => MenuAction::Translate,
         "record" => MenuAction::Record,
+        "recordpause" => MenuAction::RecordPause,
         "recordarea" => MenuAction::RecordArea,
         "audio" => MenuAction::Audio,
         "pinlib" => MenuAction::PinLib,
         "clipboard" => MenuAction::Clipboard,
         "shelf" => MenuAction::Shelf,
+        "opendoc" => MenuAction::OpenDocument,
         "search" => MenuAction::Search,
         "palette" => MenuAction::Palette,
         "reveal" => MenuAction::Reveal,
@@ -6883,6 +9817,16 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64, origin: (f
         // 会把这些地方填成死灰。鼠标命中和 hover 由激活状态决定，不靠 opaque。
         ns_window.setOpaque(false);
         ns_window.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+        // 内容视图的图层默认可能仍按不透明合成，把透明洞填成黑色；
+        // 显式给根图层一个全透明底色，长截图才能透出下面的实时页面。
+        if let Some(content) = ns_window.contentView() {
+            content.setWantsLayer(true);
+            if let Some(layer) = content.layer() {
+                layer.setOpaque(false);
+                let clear = objc2_core_graphics::CGColor::new_srgb(0.0, 0.0, 0.0, 0.0);
+                layer.setBackgroundColor(Some(&clear));
+            }
+        }
         // 遮罩要贴到屏幕物理边缘；系统投影会在窗口四周留 1px 透明边，
         // 看上去就是蒙版没铺满，顶部和右侧尤其明显。
         ns_window.setHasShadow(false);
@@ -7088,8 +10032,59 @@ fn run_long(
     })
 }
 
-/// 在指定点合成一次滚轮事件。用像素单位，滚动条位置没变的话也能感知到。
-fn scroll_at(at: Point<fraqon_core::Global>, pixels: i32) {
+/// 把滚轮定向投递给页面所属进程：覆盖层仍是前台，普通 HID 滚轮会被
+/// 覆盖层自己吃掉，定向投递才能让下面的页面动。
+fn scroll_pid(at: Point<fraqon_core::Global>, pid: i32, lines: i32) {
+    use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+    let Some(event) =
+        CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, lines, 0, 0)
+    else {
+        tracing::warn!("合成定向滚轮事件失败");
+        return;
+    };
+    CGEvent::set_location(
+        Some(&event),
+        objc2_core_foundation::CGPoint::new(at.x, at.y),
+    );
+    CGEvent::post_to_pid(pid, Some(&event));
+}
+
+/// 定向投递像素级滚轮事件：触控板的小增量也能逐帧还原，
+/// 不会像按「行」投递那样一顿一顿。
+fn scroll_pid_pixels(at: Point<fraqon_core::Global>, pid: i32, pixels: i32) {
+    use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+    let Some(event) =
+        CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, pixels, 0, 0)
+    else {
+        tracing::warn!("合成定向像素滚轮失败");
+        return;
+    };
+    CGEvent::set_location(
+        Some(&event),
+        objc2_core_foundation::CGPoint::new(at.x, at.y),
+    );
+    CGEvent::post_to_pid(pid, Some(&event));
+}
+
+/// 向系统 HID 层注入一次按行滚轮。PageUp/PageDown 与自动滚动用。
+fn scroll_at_hid_lines(at: Point<fraqon_core::Global>, lines: i32) {
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGScrollEventUnit};
+    let Some(event) =
+        CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, lines, 0, 0)
+    else {
+        tracing::warn!("合成滚轮事件失败，长截图可能滚不动");
+        return;
+    };
+    CGEvent::set_location(
+        Some(&event),
+        objc2_core_foundation::CGPoint::new(at.x, at.y),
+    );
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+}
+
+/// 向系统 HID 层注入一次像素滚轮。必需走这一层：PostToPid 对 Safari
+/// 不生效，而 SessionEventTap 在覆盖层/工具条窗为 key 时会被吞掉。
+fn scroll_at_hid(at: Point<fraqon_core::Global>, pixels: i32) {
     use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGScrollEventUnit};
     let Some(event) =
         CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, pixels, 0, 0)
@@ -7104,6 +10099,24 @@ fn scroll_at(at: Point<fraqon_core::Global>, pixels: i32) {
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
 }
 
+/// 在指定点合成一次滚轮事件。用像素单位，滚动条位置没变的话也能感知到。
+fn scroll_at(at: Point<fraqon_core::Global>, pixels: i32) {
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGScrollEventUnit};
+    // 用会话层而不是 HID 层投递：打包版由 LaunchServices 启动时，
+    // HID 合成滚轮会被前台窗口吞掉；会话层配合辅助功能授权在两版都稳定。
+    let Some(event) =
+        CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, pixels, 0, 0)
+    else {
+        tracing::warn!("合成滚轮事件失败，长截图可能滚不动");
+        return;
+    };
+    CGEvent::set_location(
+        Some(&event),
+        objc2_core_foundation::CGPoint::new(at.x, at.y),
+    );
+    CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
+}
+
 fn global_cursor_points() -> Option<(f64, f64)> {
     use objc2_app_kit::{NSEvent, NSScreen};
 
@@ -7112,6 +10125,99 @@ fn global_cursor_points() -> Option<(f64, f64)> {
     let height = screen.frame().size.height;
     let at = NSEvent::mouseLocation();
     Some((at.x, height - at.y))
+}
+
+/// 拍一张当前系统指针。先转 PNG 交给 Skia 解码，省得自己判断 NSBitmapImageRep
+/// 的通道顺序与预乘格式。
+fn snapshot_cursor() -> Option<CursorSnapshot> {
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSCursor};
+    use objc2_foundation::NSDictionary;
+
+    let cursor = NSCursor::currentSystemCursor()?;
+    let image = cursor.image();
+    let tiff = image.TIFFRepresentation()?;
+    let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
+    // SAFETY: `representationUsingType:properties:` 只是读取位图并编码，入参为空字典。
+    let png = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }?;
+    let bytes = png.to_vec();
+    let decoded = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&bytes))?;
+    let width = decoded.width().max(1) as u32;
+    let height = decoded.height().max(1) as u32;
+    let info = skia_safe::ImageInfo::new(
+        (width as i32, height as i32),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Unpremul,
+        None,
+    );
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    if !decoded.read_pixels(
+        &info,
+        &mut rgba,
+        width as usize * 4,
+        (0, 0),
+        skia_safe::image::CachingHint::Allow,
+    ) {
+        return None;
+    }
+    let hot = cursor.hotSpot();
+    let (at_x, at_y) = global_cursor_points()?;
+    Some(CursorSnapshot {
+        rgba,
+        width,
+        height,
+        hot_x: hot.x,
+        hot_y: hot.y,
+        at_x,
+        at_y,
+    })
+}
+
+/// 把指针按热点贴到帧上。指针原图是预乘? 这里统一按非预乘 RGBA 做 alpha 混合。
+fn composite_cursor(
+    frame: Frame,
+    cursor: &CursorSnapshot,
+    display_origin: (f64, f64),
+    scale: f64,
+) -> Frame {
+    let width = frame.size.width as usize;
+    let height = frame.size.height as usize;
+    if width == 0 || height == 0 || frame.rgba.len() < width * height * 4 {
+        return frame;
+    }
+    let mut pixels = frame.rgba.to_vec();
+    let origin_x = ((cursor.at_x - display_origin.0) * scale - cursor.hot_x * scale).round() as i64;
+    let origin_y = ((cursor.at_y - display_origin.1) * scale - cursor.hot_y * scale).round() as i64;
+    for row in 0..cursor.height as i64 {
+        let dy = origin_y + row;
+        if dy < 0 || dy >= height as i64 {
+            continue;
+        }
+        for col in 0..cursor.width as i64 {
+            let dx = origin_x + col;
+            if dx < 0 || dx >= width as i64 {
+                continue;
+            }
+            let src = ((row as usize * cursor.width as usize) + col as usize) * 4;
+            let dst = ((dy as usize * width) + dx as usize) * 4;
+            let a = f64::from(cursor.rgba[src + 3]) / 255.0;
+            if a <= 0.0 {
+                continue;
+            }
+            for channel in 0..3 {
+                let under = f64::from(pixels[dst + channel]);
+                let over = f64::from(cursor.rgba[src + channel]);
+                pixels[dst + channel] = (over * a + under * (1.0 - a)).round() as u8;
+            }
+            pixels[dst + 3] = 255;
+        }
+    }
+    Frame {
+        size: frame.size,
+        scale: frame.scale,
+        rgba: std::sync::Arc::from(pixels.into_boxed_slice()),
+    }
 }
 
 /// 光标落在哪块 winit 显示器上。命中不到就返回 `None`（调用方退回主屏）。
@@ -7133,6 +10239,33 @@ fn pick_monitor(
             cx >= x0 && cx < x0 + w && cy >= y0 && cy < y0 + h
         })
         .cloned()
+}
+
+/// 把固定 OCR 区域从一块屏映射到另一块屏。
+///
+/// 保留区域中心在屏幕上的相对位置和原有尺寸；新屏放不下时缩到屏内并夹住原点。
+fn map_fixed_region(
+    rect: Rect<Logical>,
+    from_size: (f64, f64),
+    to_size: (f64, f64),
+) -> Rect<Logical> {
+    let (from_w, from_h) = from_size;
+    let (to_w, to_h) = to_size;
+    if from_w <= 0.0 || from_h <= 0.0 || to_w <= 0.0 || to_h <= 0.0 {
+        return rect;
+    }
+    // 新屏放不下时按「同一个缩放系数」等比缩小，不能宽高各自夹一遍：
+    // 那样会把 4:3 的区域压成 16:9，OCR 截到的内容就偏了。
+    let fit = (to_w / rect.size.width)
+        .min(to_h / rect.size.height)
+        .min(1.0);
+    let width = (rect.size.width * fit).clamp(1.0, to_w);
+    let height = (rect.size.height * fit).clamp(1.0, to_h);
+    let center_x = (rect.left() + rect.size.width / 2.0) / from_w * to_w;
+    let center_y = (rect.top() + rect.size.height / 2.0) / from_h * to_h;
+    let x = (center_x - width / 2.0).clamp(0.0, to_w - width);
+    let y = (center_y - height / 2.0).clamp(0.0, to_h - height);
+    Rect::new(x, y, width, height)
 }
 
 /// 把 winit 显示器的「原点 + 尺寸」映射到 `MacCapture` 的显示器下标。
@@ -7196,13 +10329,422 @@ fn is_image_path(path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn annotated_scene(width: u32, height: u32, style_open: bool) -> fraqon_overlay::OverlayScene {
+        use fraqon_overlay::{AnnotateView, OverlayScene};
+        use fraqon_ui::Theme;
+
+        let mut scene = OverlayScene::sample(width, height, Theme::LIGHT);
+        scene.annotate = Some(AnnotateView {
+            scale: scene.scale,
+            shapes: Vec::new(),
+            draft: None,
+            text: None,
+            tool: fraqon_core::annotate::Tool::Rect,
+            can_undo: false,
+            can_redo: false,
+            selected: None,
+            tool_keys: "12345678".to_owned(),
+            stroke: 4.0,
+            color: [0, 0, 0, 255],
+            fill: false,
+            round: true,
+            highlight_round: false,
+            style_open,
+        });
+        scene
+    }
+
+    #[test]
+    fn toolbar_patch_covers_the_hover_tooltip() {
+        use fraqon_overlay::annotate::ToolbarButton;
+
+        let (width, height) = (1920, 1200);
+        let mut scene = annotated_scene(width, height, false);
+        scene.hover = None;
+        let base = super::App::decor_patch_rect(&scene, width, height).expect("应有补丁");
+        scene.hover = Some(ToolbarButton::Cancel);
+        let patch = super::App::decor_patch_rect(&scene, width, height).expect("应有补丁");
+        let s = scene.scale.max(0.1);
+        let sel = scene.selection;
+        let sel_logical = skia_safe::Rect::from_ltrb(
+            sel.left() / s,
+            sel.top() / s,
+            sel.right() / s,
+            sel.bottom() / s,
+        );
+        let tip = fraqon_overlay::annotate::hover_tooltip_rect(
+            width as f32 / s,
+            height as f32 / s,
+            sel_logical,
+            ToolbarButton::Cancel,
+            &scene.annotate.as_ref().expect("标注态").tool_keys,
+        )
+        .expect("应有提示卡");
+        let (x, y, w, h) = (patch[0], patch[1], patch[2], patch[3]);
+        assert!(x as f32 <= tip.left() * s, "补丁左边没盖住提示卡");
+        assert!(y as f32 <= tip.top() * s, "补丁上边没盖住提示卡");
+        assert!((x + w) as f32 >= tip.right() * s, "补丁右边没盖住提示卡");
+        assert!((y + h) as f32 >= tip.bottom() * s, "补丁下边没盖住提示卡");
+        assert!(patch[0] <= base[0], "左侧没有为提示卡扩出去");
+    }
+
+    #[test]
+    fn toolbar_patch_covers_the_style_menu() {
+        let (width, height) = (1920, 1200);
+        let scene = annotated_scene(width, height, true);
+        let patch = super::App::decor_patch_rect(&scene, width, height).expect("应有补丁");
+        let s = scene.scale.max(0.1);
+        let sel = scene.selection;
+        let sel_logical = skia_safe::Rect::from_ltrb(
+            sel.left() / s,
+            sel.top() / s,
+            sel.right() / s,
+            sel.bottom() / s,
+        );
+        let menu = fraqon_overlay::annotate::style_menu_rect(
+            width as f32 / s,
+            height as f32 / s,
+            sel_logical,
+        );
+        let (x, y, w, h) = (patch[0], patch[1], patch[2], patch[3]);
+        assert!(x as f32 <= menu.left() * s, "补丁左边没盖住菜单");
+        assert!(y as f32 <= menu.top() * s, "补丁上边没盖住菜单");
+        assert!((x + w) as f32 >= menu.right() * s, "补丁右边没盖住菜单");
+        assert!((y + h) as f32 >= menu.bottom() * s, "补丁下边没盖住菜单");
+    }
+
+    fn annotated_scene_at(
+        width: u32,
+        height: u32,
+        scale: f32,
+        selection_logical: [f32; 4],
+        style_open: bool,
+        hover: Option<fraqon_overlay::annotate::ToolbarButton>,
+    ) -> fraqon_overlay::OverlayScene {
+        use fraqon_overlay::{AnnotateView, OverlayScene};
+        use fraqon_ui::Theme;
+
+        let mut scene = OverlayScene::sample(width, height, Theme::LIGHT);
+        scene.scale = scale;
+        scene.selection = skia_safe::Rect::from_xywh(
+            selection_logical[0] * scale,
+            selection_logical[1] * scale,
+            selection_logical[2] * scale,
+            selection_logical[3] * scale,
+        );
+        scene.hover = hover;
+        scene.annotate = Some(AnnotateView {
+            scale,
+            shapes: Vec::new(),
+            draft: None,
+            text: None,
+            tool: fraqon_core::annotate::Tool::Rect,
+            can_undo: false,
+            can_redo: false,
+            selected: None,
+            tool_keys: "12345678".to_owned(),
+            stroke: 4.0,
+            color: [0, 0, 0, 255],
+            fill: false,
+            round: true,
+            highlight_round: false,
+            style_open,
+        });
+        scene
+    }
+
+    #[test]
+    #[should_panic(expected = "超出补丁")]
+    fn decor_assertion_panics_when_decor_escapes_patch() {
+        let (width, height) = (1920, 1200);
+        let scene = annotated_scene(width, height, true);
+        super::App::assert_decor_within_patch(&scene, width, height, [0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn toolbar_patch_matrix_covers_toolbar_menu_and_tooltip() {
+        use fraqon_overlay::annotate::{
+            ToolbarButton, hover_tooltip_rect, style_menu_rect, toolbar_bar,
+        };
+        use skia_safe::Rect;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Placement {
+            Below,
+            Above,
+            Fallback,
+        }
+
+        let (vw, vh) = (960.0_f32, 700.0_f32);
+        // 每种 case 都同时跑 1x 和 2x；selection 用逻辑点描述。
+        let cases = [
+            (
+                "下方-贴左",
+                [0.0, 150.0, 700.0, 300.0],
+                false,
+                None,
+                Placement::Below,
+            ),
+            (
+                "下方-贴右",
+                [vw - 700.0, 150.0, 700.0, 300.0],
+                false,
+                None,
+                Placement::Below,
+            ),
+            (
+                "下方-贴顶",
+                [300.0, 0.0, 700.0, 300.0],
+                false,
+                None,
+                Placement::Below,
+            ),
+            (
+                "上方-贴底",
+                [300.0, vh - 300.0, 700.0, 300.0],
+                true,
+                None,
+                Placement::Above,
+            ),
+            (
+                "菜单+提示卡",
+                [300.0, 200.0, 700.0, 300.0],
+                true,
+                Some(ToolbarButton::Cancel),
+                Placement::Below,
+            ),
+            (
+                "四边全贴",
+                [0.0, 0.0, vw, vh],
+                false,
+                None,
+                Placement::Fallback,
+            ),
+        ];
+
+        for scale in [1.0_f32, 2.0] {
+            for (name, sel, style_open, hover, placement) in cases {
+                let width = (vw * scale) as u32;
+                let height = (vh * scale) as u32;
+                let scene = annotated_scene_at(width, height, scale, sel, style_open, hover);
+                let patch = super::App::decor_patch_rect(&scene, width, height).expect("应有补丁");
+
+                let sel = Rect::from_xywh(sel[0], sel[1], sel[2], sel[3]);
+                let bar = toolbar_bar(vw, vh, sel);
+                match placement {
+                    Placement::Below => assert!(
+                        bar.top() >= sel.bottom(),
+                        "{name}@{scale}x: 工具条应在选区下方，bar={bar:?} sel={sel:?}"
+                    ),
+                    Placement::Above => assert!(
+                        bar.bottom() <= sel.top(),
+                        "{name}@{scale}x: 工具条应在选区上方，bar={bar:?} sel={sel:?}"
+                    ),
+                    Placement::Fallback => assert!(
+                        bar.bottom() <= vh - 16.0 && bar.top() >= 34.0,
+                        "{name}@{scale}x: 工具条应落进屏幕底部安全区，bar={bar:?}"
+                    ),
+                }
+
+                let mut checks = vec![("工具条", bar)];
+                if let Some(button) = hover {
+                    checks.push((
+                        "提示卡",
+                        hover_tooltip_rect(vw, vh, sel, button, "12345678").expect("提示卡"),
+                    ));
+                }
+                if style_open {
+                    checks.push(("样式菜单", style_menu_rect(vw, vh, sel)));
+                }
+
+                let (px, py, pw, ph) = (patch[0], patch[1], patch[2], patch[3]);
+                assert!(px as f32 == 0.0 || px <= width, "{name}@{scale}x: 补丁越界");
+                assert!(
+                    py as f32 == 0.0 || py <= height,
+                    "{name}@{scale}x: 补丁越界"
+                );
+                assert!(
+                    px + pw <= width && py + ph <= height,
+                    "{name}@{scale}x: 补丁越界"
+                );
+                for (label, rect) in checks {
+                    let (l, t, r, b) = (
+                        rect.left() * scale,
+                        rect.top() * scale,
+                        rect.right() * scale,
+                        rect.bottom() * scale,
+                    );
+                    assert!(
+                        px as f32 <= l
+                            && py as f32 <= t
+                            && (px + pw) as f32 >= r
+                            && (py + ph) as f32 >= b,
+                        "{name}@{scale}x: 补丁没盖住{label}；patch=({px},{py},{pw},{ph}) rect=({l},{t},{r},{b})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn patch_matrix_covers_selection_at_screen_edges() {
+        use fraqon_overlay::OverlayScene;
+        use fraqon_overlay::renderer::{selection_label_rect, toolbar_placeholder_rect};
+        use fraqon_ui::Theme;
+        use skia_safe::Rect;
+
+        let (vw, vh) = (960.0_f32, 700.0_f32);
+        let cases = [
+            ("贴左", [0.0, 200.0, 220.0, 160.0]),
+            ("贴顶", [300.0, 0.0, 220.0, 160.0]),
+            ("贴右", [vw - 220.0, 200.0, 220.0, 160.0]),
+            ("贴底", [300.0, vh - 160.0, 220.0, 160.0]),
+        ];
+
+        for scale in [1.0_f32, 2.0] {
+            for (name, sel) in cases {
+                let width = (vw * scale) as u32;
+                let height = (vh * scale) as u32;
+                let mut scene = OverlayScene::sample(width, height, Theme::LIGHT);
+                scene.scale = scale;
+                scene.annotate = None;
+                scene.show_toolbar = true;
+                scene.selection = Rect::from_xywh(
+                    sel[0] * scale,
+                    sel[1] * scale,
+                    sel[2] * scale,
+                    sel[3] * scale,
+                );
+                let patch = super::App::decor_patch_rect(&scene, width, height).expect("应有补丁");
+                let (px, py, pw, ph) = (patch[0], patch[1], patch[2], patch[3]);
+                assert!(
+                    px + pw <= width && py + ph <= height,
+                    "{name}@{scale}x: 补丁越界"
+                );
+
+                let screen = Rect::from_wh(width as f32, height as f32);
+                let intersect = |r: Rect| {
+                    let left = r.left().max(screen.left());
+                    let top = r.top().max(screen.top());
+                    let right = r.right().min(screen.right());
+                    let bottom = r.bottom().min(screen.bottom());
+                    Rect::from_ltrb(left, top, right.max(left), bottom.max(top))
+                };
+                let mut checks = vec![
+                    ("选区", scene.selection),
+                    ("尺寸标签", selection_label_rect(&scene, width as f32)),
+                    ("占位工具条", toolbar_placeholder_rect(width as f32, &scene)),
+                ];
+                checks = checks
+                    .into_iter()
+                    .map(|(label, rect)| (label, intersect(rect)))
+                    .filter(|(_, rect)| !rect.is_empty())
+                    .collect();
+                for (label, rect) in checks {
+                    assert!(
+                        px as f32 <= rect.left()
+                            && py as f32 <= rect.top()
+                            && (px + pw) as f32 >= rect.right()
+                            && (py + ph) as f32 >= rect.bottom(),
+                        "{name}@{scale}x: 补丁没盖住{label}；patch=({px},{py},{pw},{ph}) rect={rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_patch_covers_the_whole_toolbar() {
+        // 工具条放大后约 626pt 宽；用 1920px@2x（960pt 视口）验证正常屏幕下
+        // 整条工具条都落在补丁里。400/600pt 这种比工具条还窄的视口不属于
+        // 支持范围（文档窗最小宽度本身就会把窗口撑到工具条宽度 + 16）。
+        let scene = annotated_scene(1920, 1200, false);
+        let patch = super::App::decor_patch_rect(&scene, 1920, 1200).expect("应有补丁");
+        let s = scene.scale.max(0.1);
+        let sel = scene.selection;
+        let sel_logical = skia_safe::Rect::from_ltrb(
+            sel.left() / s,
+            sel.top() / s,
+            sel.right() / s,
+            sel.bottom() / s,
+        );
+        let bar = fraqon_overlay::annotate::toolbar_bar(1920.0 / s, 1200.0 / s, sel_logical);
+        let (x, _y, w, _h) = (patch[0], patch[1], patch[2], patch[3]);
+        assert!(
+            x as f32 <= bar.left() * s,
+            "补丁左边 {x} 没盖住工具条 {}",
+            bar.left() * s
+        );
+        assert!(
+            (x + w) as f32 >= bar.right() * s,
+            "补丁右边 {} 没盖住工具条 {}",
+            x + w,
+            bar.right() * s
+        );
+    }
+
+    #[test]
+    fn limited_command_returns_output() {
+        use std::process::Command;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf ok"]);
+        let out = super::run_command_limited(cmd, Duration::from_secs(2), &AtomicBool::new(false))
+            .expect("应有输出");
+        assert_eq!(out, "ok");
+    }
+
+    #[test]
+    fn limited_command_times_out() {
+        use std::process::Command;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 2"]);
+        let started = Instant::now();
+        let err =
+            super::run_command_limited(cmd, Duration::from_millis(120), &AtomicBool::new(false))
+                .expect_err("应超时");
+        assert!(err.contains("超时"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(1), "应尽快 kill");
+    }
+
+    #[test]
+    fn limited_command_cancels() {
+        use std::process::Command;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 2"]);
+        let started = Instant::now();
+        let err =
+            super::run_command_limited(cmd, Duration::from_secs(2), &cancel).expect_err("应取消");
+        assert_eq!(err, "已取消");
+        assert!(started.elapsed() < Duration::from_secs(1), "应尽快 kill");
+    }
+
     #[test]
     fn digit_two_selects_ellipse() {
         use fraqon_overlay::ToolbarButton as B;
-        assert_eq!(super::tool_button_for_key("1234567", "2"), Some(B::Ellipse));
-        assert_eq!(super::tool_button_for_key("1234567", "1"), Some(B::Rect));
-        assert_eq!(super::tool_button_for_key("1234567", "3"), Some(B::Text));
-        assert_eq!(super::tool_button_for_key("1234567", "4"), Some(B::Arrow));
+        assert_eq!(
+            super::tool_button_for_key("12345678", "2"),
+            Some(B::Ellipse)
+        );
+        assert_eq!(super::tool_button_for_key("12345678", "1"), Some(B::Rect));
+        assert_eq!(super::tool_button_for_key("12345678", "3"), Some(B::Text));
+        assert_eq!(super::tool_button_for_key("12345678", "4"), Some(B::Arrow));
+        assert_eq!(super::tool_button_for_key("12345678", "8"), Some(B::Zoom));
     }
 
     #[test]
@@ -7379,5 +10921,90 @@ mod tests {
         );
         // 离开边线 10pt 就回到普通光标。
         assert_eq!(resize_hit_rect(sel, Point::new(110.0, 250.0)), None);
+    }
+
+    #[test]
+    fn fixed_ocr_region_keeps_relative_center_across_displays() {
+        // 老屏 1512×982，区域在中右侧；新屏 960×540，应落在同样的相对位置。
+        let mapped = map_fixed_region(
+            Rect::new(900.0, 400.0, 300.0, 180.0),
+            (1512.0, 982.0),
+            (960.0, 540.0),
+        );
+        assert_eq!(
+            (
+                mapped.origin.x.round(),
+                mapped.origin.y.round(),
+                mapped.size.width,
+                mapped.size.height
+            ),
+            (517.0, 179.0, 300.0, 180.0)
+        );
+    }
+
+    #[test]
+    fn fixed_ocr_region_clamps_and_shrinks_on_smaller_display() {
+        let clamped = map_fixed_region(
+            Rect::new(1300.0, 900.0, 200.0, 80.0),
+            (1512.0, 982.0),
+            (960.0, 540.0),
+        );
+        assert_eq!(
+            (
+                clamped.origin.x.round(),
+                clamped.origin.y.round(),
+                clamped.size.width,
+                clamped.size.height
+            ),
+            (760.0, 460.0, 200.0, 80.0)
+        );
+
+        let shrunk = map_fixed_region(
+            Rect::new(0.0, 0.0, 1600.0, 900.0),
+            (1512.0, 982.0),
+            (960.0, 540.0),
+        );
+        assert_eq!(
+            (
+                shrunk.origin.x,
+                shrunk.origin.y,
+                shrunk.size.width,
+                shrunk.size.height
+            ),
+            (0.0, 0.0, 960.0, 540.0)
+        );
+    }
+
+    #[test]
+    fn fixed_ocr_region_keeps_aspect_when_one_axis_shrinks() {
+        // 1600×600 在 960×540 里只能按宽度缩到 0.6，高度也必须同步缩到
+        // 360，否则宽高独立夹取会把 8:3 拉成 16:9。
+        let wide = map_fixed_region(
+            Rect::new(0.0, 0.0, 1600.0, 600.0),
+            (1512.0, 982.0),
+            (960.0, 540.0),
+        );
+        assert_eq!(
+            (wide.size.width, wide.size.height),
+            (960.0, 360.0),
+            "宽高必须同倍率缩小"
+        );
+
+        // 800×900 则受高度限制，宽度同步得到 480，避免被单独压成 540。
+        let tall = map_fixed_region(
+            Rect::new(0.0, 0.0, 800.0, 900.0),
+            (1512.0, 982.0),
+            (960.0, 540.0),
+        );
+        assert_eq!((tall.size.width, tall.size.height), (480.0, 540.0));
+    }
+
+    #[test]
+    fn fixed_ocr_region_is_stable_on_same_display() {
+        let rect = Rect::new(200.0, 150.0, 320.0, 220.0);
+        assert_eq!(
+            map_fixed_region(rect, (1512.0, 982.0), (1512.0, 982.0)),
+            rect
+        );
     }
 }

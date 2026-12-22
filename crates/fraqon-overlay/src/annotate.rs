@@ -7,10 +7,165 @@
 //! 都是逻辑点。
 
 use fraqon_config::DEFAULT_TOOL_KEYS;
+use fraqon_core::annotate::TextFont;
 use fraqon_core::geometry::{Logical, Point};
 use fraqon_core::{Shape, TextDraft, Tool};
 use fraqon_ui::{Color, Radius, Theme};
-use skia_safe::{Canvas, Font, FontMgr, FontStyle, Paint, PaintStyle, PathBuilder, Rect};
+use skia_safe::{
+    Canvas, ColorType, Data, FilterMode, Font, FontMgr, FontStyle, ImageInfo, Paint, PaintStyle,
+    PathBuilder, Rect, SamplingOptions,
+};
+
+/// 长截图滚动框的底部小工具条按钮。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LongButton {
+    Close,
+    Ocr,
+    Save,
+    Done,
+}
+
+/// 长截图小工具条外框（物理像素）。
+pub fn long_bar_rect(viewport_w: f32, viewport_h: f32, selection: Rect, scale: f32) -> Rect {
+    let s = scale.max(1.0);
+    let w = 216.0 * s;
+    let h = 40.0 * s;
+    let below = selection.bottom() + 12.0 * s;
+    let above = selection.top() - 12.0 * s - h;
+    let y = if below + h <= viewport_h - 12.0 * s {
+        below
+    } else if above >= 12.0 * s {
+        above
+    } else {
+        (selection.bottom() - h - 8.0 * s).max(8.0 * s)
+    };
+    let x = ((selection.left() + selection.right()) / 2.0 - w / 2.0)
+        .clamp(8.0 * s, (viewport_w - w - 8.0 * s).max(8.0 * s));
+    Rect::from_xywh(x, y, w, h)
+}
+
+/// 小工具条里每个按钮的真实矩形（物理像素）。
+pub fn long_button_rects(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    scale: f32,
+) -> [(LongButton, Rect); 4] {
+    let s = scale.max(1.0);
+    let bar = long_bar_rect(viewport_w, viewport_h, selection, s);
+    let pad = 8.0 * s;
+    let side = 42.0 * s;
+    let gap = 6.0 * s;
+    let y = bar.top() + (bar.height() - side) / 2.0;
+    let close = Rect::from_xywh(bar.left() + pad, y, side, side);
+    let ocr = Rect::from_xywh(close.right() + gap, y, side, side);
+    let save = Rect::from_xywh(ocr.right() + gap, y, side, side);
+    let done = Rect::from_xywh(save.right() + gap, y, side, side);
+    [
+        (LongButton::Close, close),
+        (LongButton::Ocr, ocr),
+        (LongButton::Save, save),
+        (LongButton::Done, done),
+    ]
+}
+
+/// 命中测试：坐标是物理像素。
+pub fn hit_long_bar(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    scale: f32,
+    at: (f32, f32),
+) -> Option<LongButton> {
+    for (button, rect) in long_button_rects(viewport_w, viewport_h, selection, scale) {
+        if at.0 >= rect.left() && at.0 < rect.right() && at.1 >= rect.top() && at.1 < rect.bottom()
+        {
+            return Some(button);
+        }
+    }
+    None
+}
+
+/// 画长截图小工具条。坐标全是物理像素。
+pub fn draw_long_bar(
+    canvas: &Canvas,
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    theme: Theme,
+    scale: f32,
+    _height_px: usize,
+    hover: Option<LongButton>,
+) {
+    let s = scale.max(1.0);
+    let bar = long_bar_rect(viewport_w, viewport_h, selection, s);
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(skia_color(theme.surface_raised));
+    canvas.draw_round_rect(bar, bar.height() / 2.0, bar.height() / 2.0, &paint);
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(1.0);
+    paint.set_color(skia_color(theme.border));
+    canvas.draw_round_rect(bar, bar.height() / 2.0, bar.height() / 2.0, &paint);
+
+    for (button, rect) in long_button_rects(viewport_w, viewport_h, selection, s) {
+        // 悬停不再铺任何底色或投影：按钮比工具条高，铺色会从圆角两端
+        // 溢出成一块白方块；工具条自身的阴影保留即可。
+        let cx = rect.center_x();
+        let cy = rect.center_y();
+        paint.set_style(PaintStyle::Fill);
+        paint.set_color(skia_color(theme.text_primary));
+        match button {
+            // 与完整工具栏的 OCR 图标保持一致：纯文字，不做黑色胶囊。
+            LongButton::Ocr => {
+                let font = ui_font(10.0 * s, true);
+                let (w, _) = font.measure_str("OCR", None);
+                canvas.draw_str("OCR", (cx - w / 2.0, cy + 3.2 * s), &font, &paint);
+            }
+            // 与完整工具栏「另存为」同款：下载箭头 + 托盘。
+            LongButton::Save => {
+                paint.set_style(PaintStyle::Stroke);
+                paint.set_stroke_width(1.2 * s);
+                canvas.draw_line((cx, cy - 8.0 * s), (cx, cy + 3.0 * s), &paint);
+                let mut head = PathBuilder::new();
+                head.move_to((cx - 4.0 * s, cy - 1.0 * s));
+                head.line_to((cx, cy + 3.0 * s));
+                head.line_to((cx + 4.0 * s, cy - 1.0 * s));
+                canvas.draw_path(&head.detach(), &paint);
+                let mut tray = PathBuilder::new();
+                tray.move_to((cx - 7.0 * s, cy + 3.0 * s));
+                tray.line_to((cx - 7.0 * s, cy + 7.0 * s));
+                tray.line_to((cx + 7.0 * s, cy + 7.0 * s));
+                tray.line_to((cx + 7.0 * s, cy + 3.0 * s));
+                canvas.draw_path(&tray.detach(), &paint);
+            }
+            // 与完整工具栏 Done 同款对勾。
+            LongButton::Done => {
+                paint.set_style(PaintStyle::Stroke);
+                paint.set_stroke_width(1.5 * s);
+                let mut check = PathBuilder::new();
+                check.move_to((cx - 6.0 * s, cy));
+                check.line_to((cx - 1.0 * s, cy + 5.0 * s));
+                check.line_to((cx + 6.0 * s, cy - 6.0 * s));
+                canvas.draw_path(&check.detach(), &paint);
+            }
+            LongButton::Close => {
+                paint.set_style(PaintStyle::Stroke);
+                paint.set_stroke_width(1.5 * s);
+                canvas.draw_line(
+                    (cx - 6.0 * s, cy - 6.0 * s),
+                    (cx + 6.0 * s, cy + 6.0 * s),
+                    &paint,
+                );
+                canvas.draw_line(
+                    (cx + 6.0 * s, cy - 6.0 * s),
+                    (cx - 6.0 * s, cy + 6.0 * s),
+                    &paint,
+                );
+            }
+        }
+    }
+}
 
 /// 工具栏按钮。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +178,7 @@ pub enum ToolbarButton {
     Pen,
     Highlight,
     Mosaic,
+    Zoom,
     Step,
     Undo,
     Redo,
@@ -34,8 +190,8 @@ pub enum ToolbarButton {
     Cancel,
 }
 
-/// 绘图工具的数字键顺序：1 矩形、2 椭圆、3 文字、4 箭头、5 画笔、6 荧光笔、7 马赛克。
-pub const TOOL_ORDER: [ToolbarButton; 7] = [
+/// 绘图工具的数字键顺序：1 矩形、2 椭圆、3 文字、4 箭头、5 画笔、6 荧光笔、7 马赛克、8 局部放大。
+pub const TOOL_ORDER: [ToolbarButton; 8] = [
     ToolbarButton::Rect,
     ToolbarButton::Ellipse,
     ToolbarButton::Text,
@@ -43,6 +199,7 @@ pub const TOOL_ORDER: [ToolbarButton; 7] = [
     ToolbarButton::Pen,
     ToolbarButton::Highlight,
     ToolbarButton::Mosaic,
+    ToolbarButton::Zoom,
 ];
 
 impl ToolbarButton {
@@ -57,6 +214,7 @@ impl ToolbarButton {
             ToolbarButton::Pen => Some(Tool::Pen),
             ToolbarButton::Highlight => Some(Tool::Highlight),
             ToolbarButton::Mosaic => Some(Tool::Mosaic),
+            ToolbarButton::Zoom => Some(Tool::Zoom),
             ToolbarButton::Step => Some(Tool::Step),
             _ => None,
         }
@@ -75,6 +233,7 @@ impl ToolbarButton {
             ToolbarButton::Pen => "画笔工具",
             ToolbarButton::Highlight => "荧光笔工具",
             ToolbarButton::Mosaic => "马赛克工具",
+            ToolbarButton::Zoom => "局部放大工具",
             ToolbarButton::Step => "步骤标注工具",
             ToolbarButton::Undo => "撤销",
             ToolbarButton::Redo => "重做",
@@ -107,6 +266,7 @@ impl ToolbarButton {
             ToolbarButton::Pen => digit(4),
             ToolbarButton::Highlight => digit(5),
             ToolbarButton::Mosaic => digit(6),
+            ToolbarButton::Zoom => digit(7),
             ToolbarButton::Undo => Some("Cmd Z".to_owned()),
             ToolbarButton::Redo => Some("Shift Cmd Z".to_owned()),
             ToolbarButton::Drag => None,
@@ -128,6 +288,7 @@ impl ToolbarButton {
             ToolbarButton::Pen => Some(4),
             ToolbarButton::Highlight => Some(5),
             ToolbarButton::Mosaic => Some(6),
+            ToolbarButton::Zoom => Some(7),
             _ => None,
         }
     }
@@ -174,6 +335,8 @@ pub enum StyleHit {
     ToggleFill,
     ToggleRound,
     ToggleHighlightRound,
+    /// 点二级菜单右上角的关闭按钮。
+    Close,
 }
 
 /// 二级菜单里的颜色盘，沿用系统强调色的高饱和版本。
@@ -187,7 +350,8 @@ pub const STYLE_COLORS: [fraqon_core::annotate::Rgba; 5] = [
 
 const STYLE_W: f32 = 308.0;
 const STYLE_H: f32 = 70.0;
-const STYLE_GAP: f32 = 5.0;
+/// 和工具条之间留一点缝，避免二级菜单看起来压住了工具条。
+const STYLE_GAP: f32 = 8.0;
 /// 二级菜单整体缩到设计尺寸的 88%，贴着工具条但不抢画面。
 const STYLE_SCALE: f32 = 0.88;
 
@@ -230,11 +394,16 @@ fn style_color_rect(menu: Rect, index: usize) -> Rect {
 
 fn style_toggle_rect(menu: Rect, row: usize) -> Rect {
     Rect::from_xywh(
-        menu.left() + 256.0,
+        menu.left() + 248.0,
         menu.top() + 16.0 + row as f32 * 28.0,
         40.0,
         16.0,
     )
+}
+
+/// 二级菜单右上角的关闭按钮；单独放在菜单里，用户不用猜「点外面」能不能关。
+fn style_close_rect(menu: Rect) -> Rect {
+    Rect::from_xywh(menu.right() - 18.0, menu.top() + 4.0, 14.0, 14.0)
 }
 
 fn slider_style(row: usize, t: f32, tool: Tool) -> StyleHit {
@@ -302,6 +471,10 @@ pub fn hit_style_menu(
     let px = (px - menu_screen.left()) / STYLE_SCALE;
     let py = (py - menu_screen.top()) / STYLE_SCALE;
     let menu = Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H);
+    let close = style_close_rect(menu);
+    if px >= close.left() && px <= close.right() && py >= close.top() && py <= close.bottom() {
+        return Some(StyleHit::Close);
+    }
     // 颜色盘下方是「实心 / 圆角」开关。椭圆没有圆角，箭头和画笔也不适用。
     if matches!(tool, Tool::Rect | Tool::Ellipse) {
         let fill_rect = style_toggle_rect(menu, 0);
@@ -382,11 +555,15 @@ const TOOLTIP_KEY_PAD_X: f32 = 5.0;
 const TOOLTIP_KEY_GAP: f32 = 8.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
-/// 工具栏整体缩到设计尺寸的三分之二。所有几何都按设计值排，
-/// 绘制与命中时统一乘这个系数，图标和提示卡一起等比缩小。
-pub const TOOLBAR_SCALE: f32 = 2.0 / 3.0;
+/// 左侧拖动握把宽度（设计坐标）。它同样是一个可拖动区域，
+/// 占位与普通工具按钮保持一致，避免比左侧第一个工具窄一截。
+const GRIP: f32 = BTN;
+/// 工具栏整体在 0.8667 的基础上再缩到五分之四（约 0.6933）。
+/// 所有几何都按设计值排，绘制与命中时统一乘这个系数；
+/// 宽高严格由这个常量决定，不随选区或窗口变化。
+pub const TOOLBAR_SCALE: f32 = (2.0 / 3.0) * 1.3 * 0.8;
 
-fn buttons() -> [ToolbarButton; 17] {
+fn buttons() -> [ToolbarButton; 18] {
     [
         ToolbarButton::Select,
         ToolbarButton::Rect,
@@ -396,6 +573,7 @@ fn buttons() -> [ToolbarButton; 17] {
         ToolbarButton::Pen,
         ToolbarButton::Highlight,
         ToolbarButton::Mosaic,
+        ToolbarButton::Zoom,
         ToolbarButton::Step,
         ToolbarButton::Undo,
         ToolbarButton::Redo,
@@ -410,7 +588,9 @@ fn buttons() -> [ToolbarButton; 17] {
 
 fn button_width(button: ToolbarButton) -> f32 {
     match button {
-        ToolbarButton::Drag | ToolbarButton::Pin => 52.0,
+        // 拖动是纯图标动作，和普通按钮同宽才能保证图标间距一致、
+        // 悬停底色也是一致的方形，不会横向拉长。
+        ToolbarButton::Pin => 52.0,
         _ => BTN,
     }
 }
@@ -423,9 +603,31 @@ pub const SAFE_BOTTOM: f32 = 16.0;
 
 fn toolbar_base_size() -> (f32, f32) {
     let w = PAD * 2.0
+        + GRIP
         + buttons().iter().map(|b| button_width(*b)).sum::<f32>()
         + GAP * (buttons().len() as f32 - 1.0);
     (w, BTN + PAD * 2.0)
+}
+
+/// 工具条尺寸固定：不随选区或窗口宽度缩放。窄文档窗应该把窗口加宽到
+/// 能容纳整条工具条，而不是把工具条压小。
+pub fn toolbar_width() -> f32 {
+    toolbar_base_size().0 * TOOLBAR_SCALE
+}
+
+/// 工具条固定高度（设计高度 × 固定缩放）。
+pub fn toolbar_height() -> f32 {
+    toolbar_base_size().1 * TOOLBAR_SCALE
+}
+
+pub fn toolbar_scale(_viewport_w: f32) -> f32 {
+    TOOLBAR_SCALE
+}
+
+/// 文档窗底部要让出的完整条带：工具条 + 12pt 间距 + 16pt 安全边。
+/// 让工具条落在截图区外面，而不是压在图片内容上。
+pub fn toolbar_band_height(_viewport_w: f32) -> f32 {
+    12.0 * TOOLBAR_SCALE + toolbar_height() + SAFE_BOTTOM
 }
 
 /// 工具栏外框（显示坐标，已按 2/3 缩放）。
@@ -435,11 +637,12 @@ fn toolbar_base_size() -> (f32, f32) {
 /// 这时候宁可把工具栏放到屏幕最下面，也不能压在刘海下。
 pub fn toolbar_bar(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
     let (base_w, base_h) = toolbar_base_size();
-    let width = base_w * TOOLBAR_SCALE;
-    let height = base_h * TOOLBAR_SCALE;
+    let scale = toolbar_scale(viewport_w);
+    let width = base_w * scale;
+    let height = base_h * scale;
     let bottom_limit = viewport_h - SAFE_BOTTOM;
-    let below = selection.bottom() + 12.0 * TOOLBAR_SCALE;
-    let above = selection.top() - 12.0 * TOOLBAR_SCALE - height;
+    let below = selection.bottom() + 12.0 * scale;
+    let above = selection.top() - 12.0 * scale - height;
     let y = if below + height <= bottom_limit {
         below
     } else if above >= SAFE_TOP {
@@ -449,12 +652,7 @@ pub fn toolbar_bar(viewport_w: f32, viewport_h: f32, selection: Rect) -> Rect {
     };
     let x = ((selection.left() + selection.right()) / 2.0 - width / 2.0)
         .clamp(8.0, (viewport_w - width - 8.0).max(8.0));
-    Rect::from_xywh(
-        x.max(8.0),
-        y.max(SAFE_TOP),
-        width.min(viewport_w - 16.0).max(1.0),
-        height,
-    )
+    Rect::from_xywh(x.max(8.0), y.max(SAFE_TOP), width, height)
 }
 
 /// 命中测试：返回按钮与它自己的矩形。
@@ -465,20 +663,70 @@ pub fn hit_toolbar(
     (px, py): (f32, f32),
 ) -> Option<ToolbarButton> {
     let bar = toolbar_bar(viewport_w, viewport_h, selection);
-    let mut x = bar.left() + PAD * TOOLBAR_SCALE;
-    let y = bar.top() + PAD * TOOLBAR_SCALE;
+    let scale = toolbar_scale(viewport_w);
+    let mut x = bar.left() + (PAD + GRIP) * scale;
+    let y = bar.top() + PAD * scale;
     for button in buttons() {
-        let w = button_width(button) * TOOLBAR_SCALE;
-        let rect = Rect::from_xywh(x, y, w, BTN * TOOLBAR_SCALE);
+        let w = button_width(button) * scale;
+        let rect = Rect::from_xywh(x, y, w, BTN * scale);
         if px >= rect.left() && px < rect.right() && py >= rect.top() && py < rect.bottom() {
             return Some(button);
         }
-        x += w + GAP * TOOLBAR_SCALE;
+        x += w + GAP * scale;
     }
     None
 }
 
-/// 画工具栏。
+/// 点是否落在工具条外框内（包括按钮间的空白，用来拖动整条工具条）。
+pub fn toolbar_contains(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    (px, py): (f32, f32),
+) -> bool {
+    let bar = toolbar_bar(viewport_w, viewport_h, selection);
+    px >= bar.left() && px < bar.right() && py >= bar.top() && py < bar.bottom()
+}
+
+/// 某个按钮在屏幕（逻辑点）上的真实矩形。
+///
+/// 绘制、命中、悬停提示卡和补丁脏区都共用这一份几何，避免各自按不同
+/// 常量推算后出现「画面在这里、补丁以为在那里」的偏移。
+pub fn toolbar_button_rect(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    button: ToolbarButton,
+) -> Option<Rect> {
+    let bar = toolbar_bar(viewport_w, viewport_h, selection);
+    let scale = toolbar_scale(viewport_w);
+    let mut x = bar.left() + (PAD + GRIP) * scale;
+    let y = bar.top() + PAD * scale;
+    for current in buttons() {
+        let w = button_width(current) * scale;
+        let rect = Rect::from_xywh(x, y, w, BTN * scale);
+        if current == button {
+            return Some(rect);
+        }
+        x += w + GAP * scale;
+    }
+    None
+}
+
+/// 悬停提示卡的真实矩形（逻辑点）；没有悬停按钮时返回 `None`。
+pub fn hover_tooltip_rect(
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    button: ToolbarButton,
+    tool_keys: &str,
+) -> Option<Rect> {
+    let button_rect = toolbar_button_rect(viewport_w, viewport_h, selection, button)?;
+    let (w, h) = tooltip_size(button, tool_keys);
+    Some(tooltip_rect(button_rect, w, h, viewport_w, viewport_h))
+}
+
+/// 画工具栏（默认位置）。保留给探针/示例使用。
 pub fn draw_toolbar(
     canvas: &Canvas,
     viewport_w: f32,
@@ -487,6 +735,29 @@ pub fn draw_toolbar(
     theme: Theme,
     view: &AnnotateView,
     hover: Option<ToolbarButton>,
+) {
+    draw_toolbar_at(
+        canvas,
+        viewport_w,
+        viewport_h,
+        selection,
+        theme,
+        view,
+        hover,
+        (0.0, 0.0),
+    );
+}
+
+/// 画工具栏，并整体平移用户拖出来的偏移（逻辑点）。
+pub fn draw_toolbar_at(
+    canvas: &Canvas,
+    viewport_w: f32,
+    viewport_h: f32,
+    selection: Rect,
+    theme: Theme,
+    view: &AnnotateView,
+    hover: Option<ToolbarButton>,
+    offset: (f32, f32),
 ) {
     // 画布是物理像素，工具条按逻辑点设计，这里统一缩放一次，
     // 布局与命中测试（hit_toolbar，逻辑点）才能对齐。
@@ -501,6 +772,7 @@ pub fn draw_toolbar(
     );
     canvas.save();
     canvas.scale((s, s));
+    canvas.translate((offset.0, offset.1));
     draw_toolbar_scaled(
         canvas, viewport_w, viewport_h, selection, theme, view, hover,
     );
@@ -569,6 +841,24 @@ fn draw_style_menu(
     bg.set_stroke_width(1.0);
     bg.set_color(skia_color(theme.border.with_alpha(160)));
     canvas.draw_round_rect(menu, Radius::MD as f32, Radius::MD as f32, &bg);
+
+    // 右上角关闭按钮：两条细线足够，不抢颜色盘。
+    let close = style_close_rect(menu);
+    let mut close_paint = Paint::default();
+    close_paint.set_anti_alias(true);
+    close_paint.set_style(PaintStyle::Stroke);
+    close_paint.set_stroke_width(1.3);
+    close_paint.set_color(skia_color(theme.text_secondary));
+    canvas.draw_line(
+        (close.left() + 2.5, close.top() + 2.5),
+        (close.right() - 2.5, close.bottom() - 2.5),
+        &close_paint,
+    );
+    canvas.draw_line(
+        (close.right() - 2.5, close.top() + 2.5),
+        (close.left() + 2.5, close.bottom() - 2.5),
+        &close_paint,
+    );
 
     let font = ui_font(11.0, false);
     let title = ui_font(11.0, false);
@@ -758,8 +1048,9 @@ fn draw_toolbar_scaled(
     // 在显示位置铺开后按设计坐标绘制：之后的图标、圆角都随 transform 等比缩小。
     canvas.save();
     canvas.translate((bar_screen.left(), bar_screen.top()));
-    canvas.scale((TOOLBAR_SCALE, TOOLBAR_SCALE));
     let (base_w, base_h) = toolbar_base_size();
+    let scale = (bar_screen.width() / base_w).min(TOOLBAR_SCALE);
+    canvas.scale((scale, scale));
     let bar = Rect::from_xywh(0.0, 0.0, base_w, base_h);
 
     let mut paint = Paint::default();
@@ -771,8 +1062,28 @@ fn draw_toolbar_scaled(
     paint.set_color(skia_color(theme.border));
     canvas.draw_round_rect(bar, Radius::MD as f32, Radius::MD as f32, &paint);
 
-    let mut x = bar.left() + PAD;
+    let mut x = bar.left() + PAD + GRIP;
     let y = bar.top() + PAD;
+    // 左侧握把：两列小圆点，提示整条工具条可以拖动。
+    let mut grip = Paint::default();
+    grip.set_anti_alias(true);
+    grip.set_color(skia_color(theme.text_secondary.with_alpha(130)));
+    // 握把点阵以工具条中线和握把区中心为基准排布：
+    // 三行点围绕中线上下对称，两列点在 GRIP 宽度内左右居中。
+    let grip_center_x = PAD + GRIP / 2.0;
+    let grip_center_y = bar.center_y();
+    for row in 0..3 {
+        for col in 0..2 {
+            canvas.draw_circle(
+                (
+                    grip_center_x - 2.5 + col as f32 * 5.0,
+                    grip_center_y + (row as f32 - 1.0) * 8.0,
+                ),
+                1.5,
+                &grip,
+            );
+        }
+    }
     // 循环里顺手记下悬停的那个按钮，循环外再画提示卡——不然会被后面的按钮盖住。
     let mut hovered: Option<(ToolbarButton, Rect)> = None;
     for button in buttons() {
@@ -801,11 +1112,6 @@ fn draw_toolbar_scaled(
             bg.set_anti_alias(true);
             bg.set_color(skia_color(theme.accent));
             canvas.draw_round_rect(rect, Radius::SM as f32, Radius::SM as f32, &bg);
-        } else if hover == Some(button) && enabled {
-            let mut bg = Paint::default();
-            bg.set_anti_alias(true);
-            bg.set_color(skia_color(theme.surface));
-            canvas.draw_round_rect(rect, Radius::SM as f32, Radius::SM as f32, &bg);
         }
 
         let fg = if !enabled {
@@ -829,10 +1135,10 @@ fn draw_toolbar_scaled(
     // 按钮的局部 y 只有 4，判断「上方放不下」后总是翻到工具条下面。
     if let Some((button, rect)) = hovered {
         let screen = Rect::from_xywh(
-            bar_screen.left() + rect.left() * TOOLBAR_SCALE,
-            bar_screen.top() + rect.top() * TOOLBAR_SCALE,
-            rect.width() * TOOLBAR_SCALE,
-            rect.height() * TOOLBAR_SCALE,
+            bar_screen.left() + rect.left() * scale,
+            bar_screen.top() + rect.top() * scale,
+            rect.width() * scale,
+            rect.height() * scale,
         );
         draw_tooltip(
             canvas,
@@ -844,6 +1150,29 @@ fn draw_toolbar_scaled(
             &view.tool_keys,
         );
     }
+}
+
+/// 悬停提示卡的内容尺寸：卡片足够包住标题和快捷键行。
+pub fn tooltip_size(button: ToolbarButton, tool_keys: &str) -> (f32, f32) {
+    let title_font = ui_font(14.0, false);
+    let meta_font = ui_font(11.5, false);
+    let (title_w, _) = title_font.measure_str(button.label(), None);
+    let shortcut = button.shortcut(tool_keys);
+    let (meta_w, _) = meta_font.measure_str("快捷键", None);
+    let key_w = shortcut
+        .as_deref()
+        .map_or(0.0, |key| meta_font.measure_str(key, None).0);
+    let row2_w = meta_w + TOOLTIP_KEY_GAP + key_w + TOOLTIP_KEY_PAD_X * 2.0;
+    let content_w = title_w.max(row2_w);
+    let content_h = if shortcut.is_some() {
+        TOOLTIP_TITLE_H + TOOLTIP_ROW_GAP + TOOLTIP_KEY_H
+    } else {
+        TOOLTIP_TITLE_H
+    };
+    (
+        content_w + TOOLTIP_PAD_X * 2.0,
+        content_h + TOOLTIP_PAD_Y * 2.0,
+    )
 }
 
 /// 悬停提示卡：白色卡片 + 工具名 + 「快捷键」+ 键帽。
@@ -860,24 +1189,8 @@ fn draw_tooltip(
 ) {
     let title_font = ui_font(14.0, false);
     let meta_font = ui_font(11.5, false);
-    let (title_w, _) = title_font.measure_str(button.label(), None);
-
     let shortcut = button.shortcut(tool_keys);
-    // 第二行 = 「快捷键」 + 间距 + 键帽
-    let (meta_w, _) = meta_font.measure_str("快捷键", None);
-    let key_w = shortcut
-        .as_deref()
-        .map_or(0.0, |key| meta_font.measure_str(key, None).0);
-    let row2_w = meta_w + TOOLTIP_KEY_GAP + key_w + TOOLTIP_KEY_PAD_X * 2.0;
-
-    let content_w = title_w.max(row2_w);
-    let content_h = if shortcut.is_some() {
-        TOOLTIP_TITLE_H + TOOLTIP_ROW_GAP + TOOLTIP_KEY_H
-    } else {
-        TOOLTIP_TITLE_H
-    };
-    let w = content_w + TOOLTIP_PAD_X * 2.0;
-    let h = content_h + TOOLTIP_PAD_Y * 2.0;
+    let (w, h) = tooltip_size(button, tool_keys);
     let rect = tooltip_rect(button_rect, w, h, viewport_w, viewport_h);
 
     // 阴影：一层大范围低透明 + 一层贴边，接近 macOS 的浮层投影。
@@ -940,6 +1253,8 @@ fn draw_tooltip(
     );
 
     // 键帽：浅底 + 细边，数字/组合键读起来像一颗实体键。
+    let (meta_w, _) = meta_font.measure_str("快捷键", None);
+    let key_w = meta_font.measure_str(&key, None).0;
     let key_rect = Rect::from_xywh(
         rect.left() + TOOLTIP_PAD_X + meta_w + TOOLTIP_KEY_GAP,
         row2_top,
@@ -1136,6 +1451,30 @@ fn draw_mosaic_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color)
     }
 }
 
+/// 选择图标：用户提供的指针 SVG（viewBox 1024，路径带内凹缺口），按内容包围盒归一化填充。
+fn draw_select_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
+    const MIN_X: f32 = 118.112;
+    const MIN_Y: f32 = 117.6;
+    const EXTENT: f32 = 746.0;
+    let left = cx - size / 2.0;
+    let top = cy - size / 2.0;
+    let p = |x: f32, y: f32| {
+        (
+            left + (x - MIN_X) / EXTENT * size,
+            top + (y - MIN_Y) / EXTENT * size,
+        )
+    };
+    let mut path = PathBuilder::new();
+    path.move_to(p(118.112, 117.6));
+    path.line_to(p(377.6, 864.384));
+    path.line_to(p(486.016, 525.184));
+    path.line_to(p(496.256, 496.192));
+    path.line_to(p(525.056, 485.952));
+    path.line_to(p(864.0, 377.6));
+    path.close();
+    fill(canvas, &mut path, color);
+}
+
 /// 箭头图标：细长斜杆 + 大三角头（头部后缘带内凹倒钩），尾部平切。
 /// 比例取自用户参考图：杆身约占全长 70%，头宽约为对角线的 40%。
 fn draw_arrow_glyph(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
@@ -1195,18 +1534,8 @@ pub(crate) fn draw_button_glyph(
 
     match button {
         ToolbarButton::Select => {
-            // 鼠标指针：选择工具的直觉符号。
             paint.set_style(PaintStyle::Fill);
-            let mut path = PathBuilder::new();
-            path.move_to((cx - 4.0, cy - 8.0));
-            path.line_to((cx + 6.5, cy + 1.0));
-            path.line_to((cx + 1.0, cy + 2.0));
-            path.line_to((cx + 4.0, cy + 7.5));
-            path.line_to((cx + 1.5, cy + 9.0));
-            path.line_to((cx - 1.0, cy + 3.5));
-            path.line_to((cx - 4.0, cy + 7.0));
-            path.close();
-            canvas.draw_path(&path.detach(), &paint);
+            draw_select_glyph(canvas, cx, cy, 20.0, fg);
         }
         ToolbarButton::Pin => draw_pin_glyph(canvas, cx, cy, 18.0, fg),
         ToolbarButton::Drag => {
@@ -1231,6 +1560,16 @@ pub(crate) fn draw_button_glyph(
         ToolbarButton::Pen => draw_brush_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Highlight => draw_highlighter_glyph(canvas, cx, cy, 20.0, fg),
         ToolbarButton::Mosaic => draw_mosaic_glyph(canvas, cx, cy, 19.0, fg),
+        ToolbarButton::Zoom => {
+            // 放大镜：圆环 + 右下手柄，里面再点一个小十字表示放大中心。
+            paint.set_style(PaintStyle::Stroke);
+            paint.set_stroke_width(1.8);
+            canvas.draw_circle((cx - 1.5, cy - 1.5), 6.8, &paint);
+            canvas.draw_line((cx + 3.2, cy + 3.2), (cx + 8.5, cy + 8.5), &paint);
+            paint.set_stroke_width(1.0);
+            canvas.draw_line((cx - 4.0, cy - 1.5), (cx + 1.0, cy - 1.5), &paint);
+            canvas.draw_line((cx - 1.5, cy - 4.0), (cx - 1.5, cy + 1.0), &paint);
+        }
         ToolbarButton::Arrow => draw_arrow_glyph(canvas, cx, cy, 19.5, fg),
         ToolbarButton::Text => {
             paint.set_style(PaintStyle::Fill);
@@ -1468,6 +1807,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             size,
             color,
             label,
+            font: label_font,
         } => {
             let cx = center.x as f32;
             let cy = center.y as f32;
@@ -1496,8 +1836,24 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                     *color,
                     theme,
                     false,
+                    *label_font,
                 );
             }
+        }
+        Shape::Zoom {
+            lens,
+            source,
+            stroke,
+            color,
+        } => {
+            draw_zoom(
+                canvas,
+                to_skia_rect(*lens),
+                to_skia_rect(*source),
+                *stroke,
+                rgba(*color),
+                mosaic,
+            );
         }
         Shape::Mosaic { rect, block } => {
             if let Some(source) = mosaic {
@@ -1525,6 +1881,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
             text,
             size,
             color,
+            font,
         } => {
             draw_text(
                 canvas,
@@ -1534,6 +1891,7 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
                 None,
                 false,
                 rgba(*color),
+                *font,
             );
         }
     }
@@ -1541,16 +1899,16 @@ fn draw_shape(canvas: &Canvas, shape: &Shape, theme: Theme, mosaic: Option<Mosai
 
 /// 文字排版的基本量：宽度、上/下沿留白、内边距。
 /// 画、量、命中三处都走这里，避免「看得到的框」和「点得到的框」不一致。
-fn text_metrics(text: &str, size: f32) -> (f32, f32, f32) {
-    let font = ui_font(size, false);
+fn text_metrics(text: &str, size: f32, font: TextFont) -> (f32, f32, f32) {
+    let font = annotation_font(size, false, font);
     let (width, _) = font.measure_str(text, None);
     let metrics = font.metrics().1;
     (width, metrics.ascent, metrics.descent)
 }
 
 /// 一条文字在逻辑点坐标下的包围盒（含半透明底衬的那圈内边距）。
-pub fn text_bounds(text: &str, size: f32, origin: (f32, f32)) -> Rect {
-    let (width, ascent, descent) = text_metrics(text, size);
+pub fn text_bounds(text: &str, size: f32, origin: (f32, f32), font: TextFont) -> Rect {
+    let (width, ascent, descent) = text_metrics(text, size, font);
     let pad = size * 0.25;
     Rect::from_xywh(
         origin.0 - pad,
@@ -1564,12 +1922,16 @@ pub fn text_bounds(text: &str, size: f32, origin: (f32, f32)) -> Rect {
 pub fn text_hit(shapes: &[Shape], at: (f32, f32)) -> Option<usize> {
     shapes.iter().enumerate().rev().find_map(|(index, shape)| {
         let Shape::Text {
-            origin, text, size, ..
+            origin,
+            text,
+            size,
+            font,
+            ..
         } = shape
         else {
             return None;
         };
-        let bounds = text_bounds(text, *size, (origin.x as f32, origin.y as f32));
+        let bounds = text_bounds(text, *size, (origin.x as f32, origin.y as f32), *font);
         let padded = Rect::from_ltrb(
             bounds.left() - 3.0,
             bounds.top() - 3.0,
@@ -1602,6 +1964,156 @@ fn draw_polyline(canvas: &Canvas, points: &[Point<Logical>], paint: &Paint) {
         path.line_to((point.x as f32, point.y as f32));
     }
     canvas.draw_path(&path.detach(), paint);
+}
+
+/// 局部放大：原细节留一圈细框，旁边画一块真正取样的放大镜。
+///
+/// 放大镜不是重新编码一份图片，而是按 `source` 从底图里裁一小块现画；
+/// 这样预览和导出用的是同一份像素，也不占标注文档内存。
+fn draw_zoom(
+    canvas: &Canvas,
+    lens: Rect,
+    source: Rect,
+    stroke: f32,
+    color: Color,
+    pixels: Option<MosaicSource<'_>>,
+) {
+    if lens.width() <= 1.0 || lens.height() <= 1.0 {
+        return;
+    }
+    let radius = (lens.height() / 2.0).min(18.0_f32.max(stroke * 3.0));
+    let rrect = skia_safe::RRect::new_rect_xy(lens, radius, radius);
+
+    // 原位置：细框标出「这一块被放大了」。线宽单独收窄，避免压住正文。
+    let mut source_paint = Paint::default();
+    source_paint.set_anti_alias(true);
+    source_paint.set_style(PaintStyle::Stroke);
+    source_paint.set_stroke_width((stroke * 0.7).clamp(1.0, 2.5));
+    source_paint.set_color(skia_color(color));
+    let source_r = Rect::from_ltrb(
+        source.left().max(0.0),
+        source.top().max(0.0),
+        source.right(),
+        source.bottom(),
+    );
+    if source_r.width() > 0.0 && source_r.height() > 0.0 {
+        canvas.draw_round_rect(source_r, 6.0, 6.0, &source_paint);
+    }
+
+    // 投影：让放大镜从截图内容上浮起来，白底截图也能看出边界。
+    let mut shadow = Paint::default();
+    shadow.set_anti_alias(true);
+    shadow.set_color(skia_color(Color::rgba(0, 0, 0, 40)));
+    shadow.set_mask_filter(skia_safe::MaskFilter::blur(
+        skia_safe::BlurStyle::Normal,
+        8.0,
+        None,
+    ));
+    canvas.draw_round_rect(
+        Rect::from_ltrb(
+            lens.left() + 1.0,
+            lens.top() + 6.0,
+            lens.right() + 1.0,
+            lens.bottom() + 8.0,
+        ),
+        radius,
+        radius,
+        &shadow,
+    );
+
+    // 底板：底图暂时没准备好时也不会露出一块透明洞。
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_color(skia_color(Color::rgba(28, 28, 30, 255)));
+    canvas.draw_rrect(rrect, &fill);
+
+    if let Some(source_px) = pixels {
+        draw_zoom_pixels(canvas, lens, source, &source_px);
+    }
+
+    // 白圈垫底 + 用户颜色描边：浅色内容上靠白边分离，深色内容上靠彩色边识别。
+    let mut rim = Paint::default();
+    rim.set_anti_alias(true);
+    rim.set_style(PaintStyle::Stroke);
+    rim.set_stroke_width(stroke + 3.0);
+    rim.set_color(skia_color(Color::rgba(255, 255, 255, 235)));
+    canvas.draw_rrect(rrect, &rim);
+    rim.set_stroke_width(stroke);
+    rim.set_color(skia_color(color));
+    canvas.draw_rrect(rrect, &rim);
+}
+
+/// 把底图上 `source` 区域的像素画进 `lens`。区域碰到屏幕边缘时只画交集，
+/// 其余留底板色，不拉伸剩余像素。
+fn draw_zoom_pixels(canvas: &Canvas, lens: Rect, source: Rect, source_px: &MosaicSource<'_>) {
+    if source.width() <= 0.0 || source.height() <= 0.0 || source_px.width == 0 {
+        return;
+    }
+    let ppp = source_px.pixels_per_point.max(0.01);
+    let origin = source_px.origin;
+    let src_left = source.left().max(origin.0);
+    let src_top = source.top().max(origin.1);
+    let src_right = source.right().min(origin.0 + source_px.width as f32 / ppp);
+    let src_bottom = source
+        .bottom()
+        .min(origin.1 + source_px.height as f32 / ppp);
+    if src_right - src_left < 0.5 || src_bottom - src_top < 0.5 {
+        return;
+    }
+
+    let px = ((src_left - origin.0) * ppp).floor().max(0.0) as usize;
+    let py = ((src_top - origin.1) * ppp).floor().max(0.0) as usize;
+    let pw = (((src_right - origin.0) * ppp).ceil() as usize)
+        .saturating_sub(px)
+        .min(source_px.width - px);
+    let ph = (((src_bottom - origin.1) * ppp).ceil() as usize)
+        .saturating_sub(py)
+        .min(source_px.height - py);
+    if pw == 0 || ph == 0 {
+        return;
+    }
+
+    let mut rgba = vec![0u8; pw * ph * 4];
+    for row in 0..ph {
+        let src = ((py + row) * source_px.width + px) * 4;
+        let dst = row * pw * 4;
+        rgba[dst..dst + pw * 4].copy_from_slice(&source_px.rgba[src..src + pw * 4]);
+    }
+    let info = ImageInfo::new(
+        (pw as i32, ph as i32),
+        ColorType::RGBA8888,
+        skia_safe::AlphaType::Unpremul,
+        None,
+    );
+    let Some(image) = skia_safe::images::raster_from_data(&info, Data::new_copy(&rgba), pw * 4)
+    else {
+        return;
+    };
+
+    // 交集在 source 内的相对位置，映射成 lens 里同一块位置。
+    let dx0 = lens.left() + (src_left - source.left()) / source.width() * lens.width();
+    let dy0 = lens.top() + (src_top - source.top()) / source.height() * lens.height();
+    let dx1 = lens.left() + (src_right - source.left()) / source.width() * lens.width();
+    let dy1 = lens.top() + (src_bottom - source.top()) / source.height() * lens.height();
+    let dest = Rect::from_ltrb(dx0, dy0, dx1, dy1);
+
+    canvas.save();
+    let radius = (lens.height() / 2.0).min(18.0_f32.max(4.0));
+    canvas.clip_rrect(
+        skia_safe::RRect::new_rect_xy(lens, radius, radius),
+        skia_safe::ClipOp::Intersect,
+        true,
+    );
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    canvas.draw_image_rect_with_sampling_options(
+        &image,
+        None,
+        dest,
+        SamplingOptions::from(FilterMode::Nearest),
+        &paint,
+    );
+    canvas.restore();
 }
 
 // 马赛克：按块取样，块内填同一个颜色。
@@ -1666,8 +2178,9 @@ fn draw_text(
     preedit: Option<&str>,
     caret: bool,
     color: Color,
+    text_font: TextFont,
 ) {
-    let font = ui_font(size, false);
+    let font = annotation_font(size, false, text_font);
     let pad = size * 0.25;
     let line_h = size * 1.3;
     let mut paint = Paint::default();
@@ -1686,10 +2199,10 @@ fn draw_text(
         }
     }
 
-    let (_, ascent, _) = text_metrics("国Ay", size);
+    let (_, ascent, _) = text_metrics("国Ay", size, text_font);
     let box_w = lines
         .iter()
-        .map(|line| text_metrics(line, size).0)
+        .map(|line| text_metrics(line, size, text_font).0)
         .fold(size * 0.4, f32::max);
     let box_h = line_h * lines.len() as f32;
     let top = origin.1 - ascent + pad * 0.5 - line_h * 0.15;
@@ -1718,8 +2231,8 @@ fn draw_text(
     // 预编辑串下面画一条下划线，提示「还没上屏」。
     if !pre.is_empty() {
         let committed = text.split('\n').last().unwrap_or("");
-        let (committed_w, _, _) = text_metrics(committed, size);
-        let (full_w, _, _) = text_metrics(last_line, size);
+        let (committed_w, _, _) = text_metrics(committed, size, text_font);
+        let (full_w, _, _) = text_metrics(last_line, size, text_font);
         let mut underline = Paint::default();
         underline.set_anti_alias(true);
         underline.set_color(skia_color(Color::rgb(255, 255, 255)));
@@ -1736,7 +2249,7 @@ fn draw_text(
         return;
     }
     // 光标停在最后一行的末尾；空串时也画，告诉用户「可以打字了」。
-    let (shown_w, _, _) = text_metrics(last_line, size);
+    let (shown_w, _, _) = text_metrics(last_line, size, text_font);
     let mut caret = Paint::default();
     caret.set_anti_alias(true);
     caret.set_color(skia_color(Color::rgb(255, 255, 255)));
@@ -1759,8 +2272,9 @@ fn draw_step_caption(
     color: fraqon_core::annotate::Rgba,
     theme: Theme,
     editing: bool,
+    text_font: TextFont,
 ) {
-    let font = ui_font(size, true);
+    let font = annotation_font(size, true, text_font);
     let line_height = size * 1.35;
     let placeholder = "输入说明，回车完成";
     let shown = if editing && text.is_empty() {
@@ -1861,6 +2375,7 @@ fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
             draft.color,
             _theme,
             true,
+            draft.font,
         );
         return;
     }
@@ -1872,6 +2387,7 @@ fn draw_text_draft(canvas: &Canvas, draft: &TextDraft, _theme: Theme) {
         preedit,
         true,
         rgba(draft.color),
+        draft.font,
     );
 }
 
@@ -1964,6 +2480,55 @@ pub(crate) fn ui_font(size: f32, bold: bool) -> Font {
     let mut font = match typeface.as_ref() {
         Some(tf) => Font::new(tf.clone(), size),
         None => Font::default(),
+    };
+    font.set_size(size);
+    font.set_subpixel(true);
+    font.set_edging(skia_safe::font::Edging::AntiAlias);
+    if bold {
+        font.set_embolden(true);
+    }
+    font
+}
+
+/// 标注文字字体。字体族只在这里映射，核心模型存的是枚举。
+pub(crate) fn annotation_font(size: f32, bold: bool, choice: TextFont) -> Font {
+    use std::sync::OnceLock;
+    if choice == TextFont::Sans {
+        return ui_font(size, bold);
+    }
+    static SERIF: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
+    static KAI: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
+    static ROUNDED: OnceLock<Option<skia_safe::Typeface>> = OnceLock::new();
+
+    let typeface = match choice {
+        TextFont::Sans => unreachable!(),
+        TextFont::Serif => SERIF.get_or_init(|| {
+            let manager = FontMgr::new();
+            [
+                "Songti SC",
+                "STSong",
+                "Hiragino Mincho ProN",
+                "Times New Roman",
+            ]
+            .iter()
+            .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+        }),
+        TextFont::Kai => KAI.get_or_init(|| {
+            let manager = FontMgr::new();
+            ["Kaiti SC", "STKaiti", "Xingkai SC", "KaiTi"]
+                .iter()
+                .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+        }),
+        TextFont::Rounded => ROUNDED.get_or_init(|| {
+            let manager = FontMgr::new();
+            ["Yuanti SC", "Hiragino Maru Gothic ProN", "PingFang SC"]
+                .iter()
+                .find_map(|name| manager.match_family_style(name, FontStyle::normal()))
+        }),
+    };
+    let mut font = match typeface.as_ref() {
+        Some(tf) => Font::new(tf.clone(), size),
+        None => return ui_font(size, bold),
     };
     font.set_size(size);
     font.set_subpixel(true);
@@ -2138,7 +2703,7 @@ mod tests {
             .filter(|b| b.tool().is_some() && **b != ToolbarButton::Select)
             .filter_map(|b| b.shortcut(DEFAULT_TOOL_KEYS))
             .collect();
-        assert_eq!(keys, ["1", "2", "3", "4", "5", "6", "7"]);
+        assert_eq!(keys, ["1", "2", "3", "4", "5", "6", "7", "8"]);
     }
 
     #[test]
@@ -2151,6 +2716,7 @@ mod tests {
             (ToolbarButton::Pen, "5"),
             (ToolbarButton::Highlight, "6"),
             (ToolbarButton::Mosaic, "7"),
+            (ToolbarButton::Zoom, "8"),
         ];
         for (button, key) in pairs {
             assert_eq!(
@@ -2176,7 +2742,7 @@ mod tests {
 
     #[test]
     fn text_bounds_cover_the_glyphs_and_their_padding() {
-        let b = text_bounds("测试文本", 14.0, (10.0, 20.0));
+        let b = text_bounds("测试文本", 14.0, (10.0, 20.0), TextFont::Sans);
         assert!(b.width() > 40.0, "四个汉字至少要四十来点宽：{}", b.width());
         assert!(b.height() >= 14.0);
         // 底衬向原点左上各扩了 1/4 字号，文字落点在框内。
@@ -2200,6 +2766,7 @@ mod tests {
                 text: "上层".into(),
                 size: 14.0,
                 color: fraqon_core::annotate::DEFAULT_INK,
+                font: TextFont::Sans,
             },
         ];
         assert_eq!(text_hit(&shapes, (30.0, 24.0)), Some(1));
@@ -2271,8 +2838,8 @@ mod tests {
         assert_eq!(ToolbarButton::Step.tool(), Some(Tool::Step));
         assert_eq!(ToolbarButton::Ocr.tool(), None);
         assert_eq!(ToolbarButton::Ocr.label(), "OCR 识别");
-        assert!(ToolbarButton::Step.shortcut("1432567").is_none());
-        assert!(ToolbarButton::Ocr.shortcut("1432567").is_none());
+        assert!(ToolbarButton::Step.shortcut("14325678").is_none());
+        assert!(ToolbarButton::Ocr.shortcut("14325678").is_none());
     }
 
     #[test]
@@ -2285,6 +2852,85 @@ mod tests {
             slider_style(0, 1.0, Tool::Step),
             StyleHit::Stroke(fraqon_core::annotate::MAX_STEP_SIZE)
         );
+    }
+
+    #[test]
+    fn drag_button_uses_a_standard_toolbar_slot() {
+        // 拖动是图标动作，占位必须和普通工具一致，否则悬停底色会横向拉长、
+        // 左右间距也会比相邻按钮更松。
+        assert_eq!(button_width(ToolbarButton::Drag), BTN);
+        assert_eq!(GRIP, BTN, "左侧拖动握把也应占一个标准按钮位");
+        let w = toolbar_width() + 16.0;
+        let selection = Rect::from_xywh(0.0, 0.0, w.min(400.0), 250.0);
+        let drag = toolbar_button_rect(w, 250.0, selection, ToolbarButton::Drag).unwrap();
+        let save = toolbar_button_rect(w, 250.0, selection, ToolbarButton::SaveAs).unwrap();
+        assert!((drag.width() - BTN * TOOLBAR_SCALE).abs() < 0.01);
+        assert!((drag.center_y() - save.center_y()).abs() < 0.01);
+    }
+
+    #[test]
+    fn toolbar_size_is_always_fixed() {
+        let base = toolbar_base_size();
+        for w in [400.0_f32, 800.0, 1200.0] {
+            let selection = Rect::from_xywh(0.0, 0.0, w.min(400.0), 250.0);
+            let bar = toolbar_bar(w, 250.0, selection);
+            assert!(
+                (bar.width() - base.0 * TOOLBAR_SCALE).abs() < 0.01,
+                "{w}: 工具条宽度变了 {}",
+                bar.width()
+            );
+            assert!(
+                (bar.height() - base.1 * TOOLBAR_SCALE).abs() < 0.01,
+                "{w}: 工具条高度变了 {}",
+                bar.height()
+            );
+            let scale = toolbar_scale(w);
+            assert!((scale - TOOLBAR_SCALE).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn toolbar_band_keeps_toolbar_below_the_document_image() {
+        let w = toolbar_width() + 16.0;
+        let image_h = 250.0_f32;
+        let selection = Rect::from_xywh(0.0, 0.0, w, image_h);
+        let viewport_h = image_h + toolbar_band_height(w);
+        let bar = toolbar_bar(w, viewport_h, selection);
+        assert!(
+            bar.top() >= selection.bottom(),
+            "工具条不能压进截图区：{bar:?} vs {selection:?}"
+        );
+        assert!(bar.bottom() <= viewport_h - SAFE_BOTTOM + 0.01);
+    }
+
+    #[test]
+    fn style_menu_has_a_hit_close_button() {
+        let selection = Rect::from_xywh(0.0, 0.0, 400.0, 250.0);
+        let menu = style_menu_rect(400.0, 250.0, selection);
+        let local = Rect::from_xywh(0.0, 0.0, STYLE_W, STYLE_H);
+        let close = style_close_rect(local);
+        let point = (
+            menu.left() + close.center_x() * STYLE_SCALE,
+            menu.top() + close.center_y() * STYLE_SCALE,
+        );
+        assert_eq!(
+            hit_style_menu(400.0, 250.0, selection, point, Tool::Ellipse, 3.0),
+            Some(StyleHit::Close)
+        );
+    }
+
+    #[test]
+    fn style_menu_does_not_cover_the_toolbar_in_document_window() {
+        // 文档窗常见 400×250；二级菜单必须落在工具条外面，不能把按钮盖住。
+        for (w, h) in [(400.0, 250.0), (800.0, 500.0), (1200.0, 779.0)] {
+            let selection = Rect::from_xywh(0.0, 0.0, w, h);
+            let bar = toolbar_bar(w, h, selection);
+            let menu = style_menu_rect(w, h, selection);
+            assert!(
+                menu.bottom() <= bar.top() || menu.top() >= bar.bottom(),
+                "{w}×{h}: 菜单 {menu:?} 压住了工具条 {bar:?}"
+            );
+        }
     }
 
     #[test]

@@ -17,12 +17,16 @@ cp packaging/Info.plist "$APP/Contents/Info.plist"
 cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp target/release/fraqon-app "$APP/Contents/MacOS/fraqon-app"
 
-# 小工具（OCR / 录音 / 翻译 / 录屏 / 动图）用 Swift 写，编译进 MacOS 目录挨着主程序。
-# 主程序按「和自己同目录」找它们，开发版和打包版都能用。
-for tool in fraqon-ocr fraqon-rec fraqon-tr fraqon-cap fraqon-anim fraqon-video; do
-    if [ tools/$tool.swift -nt "$APP/Contents/MacOS/$tool" ]; then
-        swiftc -O "tools/$tool.swift" -o "$APP/Contents/MacOS/$tool" 2>/dev/null || \
-            echo "$tool 编译失败（对应功能会不可用）"
+# 小工具（OCR / 录音 / 翻译 / 录屏 / 动图）用 Swift 写，先统一编译到
+# target/release，再复制进 MacOS 目录。这样直接跑 target/release/fraqon-app
+# 和打包后的 app 都能按「和自己同目录」找到 sidecar，不会出现开发版 OCR
+# 永远报「找不到 fraqon-ocr」。
+./scripts/build-tools.sh
+for tool in fraqon-ocr fraqon-rec fraqon-tr fraqon-cap fraqon-cam fraqon-anim fraqon-video; do
+    if [ -x "target/release/$tool" ]; then
+        cp "target/release/$tool" "$APP/Contents/MacOS/$tool"
+    else
+        echo "$tool 编译失败（对应功能会不可用）"
     fi
 done
 
@@ -40,7 +44,7 @@ fi
 
 # 小工具也要单独签：TCC 按「签名身份」记账，没签的 helper 拿不到录屏权限，
 # 表现是 SCShareableContent 返回 0 个显示器。
-for tool in fraqon-cap fraqon-anim fraqon-video fraqon-ocr fraqon-rec fraqon-tr; do
+for tool in fraqon-cap fraqon-cam fraqon-anim fraqon-video fraqon-ocr fraqon-rec fraqon-tr; do
     codesign --force --sign "$SIGN_ID" --timestamp=none "$APP/Contents/MacOS/$tool" >/dev/null 2>&1 || true
 done
 

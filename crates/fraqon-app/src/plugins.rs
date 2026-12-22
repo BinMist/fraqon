@@ -83,10 +83,17 @@ pub(crate) fn scan() -> Vec<Plugin> {
             path.join(&manifest.exec)
         };
         if !exec.exists() {
-            tracing::warn!("插件 {} 的可执行文件不存在：{}", manifest.id, exec.display());
+            tracing::warn!(
+                "插件 {} 的可执行文件不存在：{}",
+                manifest.id,
+                exec.display()
+            );
             continue;
         }
-        out.push(Plugin { dir: path, manifest });
+        out.push(Plugin {
+            dir: path,
+            manifest,
+        });
     }
     out.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
     out
@@ -118,10 +125,11 @@ pub(crate) fn run(plugin: &Plugin, command_id: &str) -> Result<(String, String),
         // 给插件一点上下文：数据目录、版本、它自己的 id。
         .env("FRAQON_PLUGIN_ID", &plugin.manifest.id)
         .env("FRAQON_PLUGIN_DIR", &plugin.dir)
-        .env("FRAQON_DATA_DIR", crate::search::path().parent().unwrap_or(Path::new(".")));
-    let output = cmd
-        .output()
-        .map_err(|err| format!("启动插件失败：{err}"))?;
+        .env(
+            "FRAQON_DATA_DIR",
+            crate::search::path().parent().unwrap_or(Path::new(".")),
+        );
+    let output = cmd.output().map_err(|err| format!("启动插件失败：{err}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if output.status.success() {
@@ -181,7 +189,10 @@ mod tests {
             r#"{"id":"t","name":"T","exec":"run.sh","commands":[{"id":"hi","title":"Hi"}]}"#,
         )
         .unwrap();
-        let plugin = Plugin { dir: dir.clone(), manifest };
+        let plugin = Plugin {
+            dir: dir.clone(),
+            manifest,
+        };
         let (out, _) = run(&plugin, "hi").unwrap();
         assert_eq!(out, "hello-from-plugin");
         let _ = std::fs::remove_dir_all(&dir);
@@ -189,11 +200,13 @@ mod tests {
 
     #[test]
     fn command_lookup_rejects_unknown() {
-        let manifest: Manifest = serde_json::from_str(
-            r#"{"id":"demo","name":"Demo","exec":"run.sh","commands":[]}"#,
-        )
-        .unwrap();
-        let plugin = Plugin { dir: PathBuf::from("/tmp"), manifest };
+        let manifest: Manifest =
+            serde_json::from_str(r#"{"id":"demo","name":"Demo","exec":"run.sh","commands":[]}"#)
+                .unwrap();
+        let plugin = Plugin {
+            dir: PathBuf::from("/tmp"),
+            manifest,
+        };
         assert!(run(&plugin, "nope").is_err());
     }
 }

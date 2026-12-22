@@ -10,7 +10,15 @@ use fraqon_capture_mac::MacCapture;
 use fraqon_core::geometry::Rect;
 
 /// 在 `full` 里找 `patch` 的最佳左上角，搜索半径 `radius` 像素。
-fn best_offset(full: &[u8], fw: usize, patch: &[u8], pw: usize, ph: usize, want: (i64, i64), radius: i64) -> (i64, i64, f64) {
+fn best_offset(
+    full: &[u8],
+    fw: usize,
+    patch: &[u8],
+    pw: usize,
+    ph: usize,
+    want: (i64, i64),
+    radius: i64,
+) -> (i64, i64, f64) {
     let mut best = (want.0, want.1, f64::MAX);
     for dy in -radius..=radius {
         for dx in -radius..=radius {
@@ -91,15 +99,8 @@ fn main() {
                 ((roi.bottom() - roi.top()) * info.scale).round() as i64,
             );
             let size_ok = (pw as i64, ph as i64) == expect_px;
-            let (bx, by, err) = best_offset(
-                &frame_rgba(&full),
-                fw,
-                &frame_rgba(&frame),
-                pw,
-                ph,
-                want,
-                3,
-            );
+            let (bx, by, err) =
+                best_offset(&frame_rgba(&full), fw, &frame_rgba(&frame), pw, ph, want, 3);
             let shift = ((bx - want.0).abs()).max((by - want.1).abs());
             if size_ok {
                 worst = worst.max(shift);
@@ -108,16 +109,26 @@ fn main() {
             }
             println!(
                 "  {label}: {}×{}（期望 {}×{} {}）· 理论偏移 {:?} · 实测 {:?} · 偏移 {} px · 平均色差 {:.1}",
-                pw, ph, expect_px.0, expect_px.1,
+                pw,
+                ph,
+                expect_px.0,
+                expect_px.1,
                 if size_ok { "✓" } else { "✗" },
-                want, (bx, by), shift, err
+                want,
+                (bx, by),
+                shift,
+                err
             );
         }
     }
 
     println!(
         "\n最差偏移 {worst} px（验收：≤1 px）{}",
-        if size_failed { "，且有选区尺寸对不上" } else { "" }
+        if size_failed {
+            "，且有选区尺寸对不上"
+        } else {
+            ""
+        }
     );
     if size_failed || worst > 1 {
         std::process::exit(1);

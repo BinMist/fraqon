@@ -2,9 +2,9 @@
 //!
 //! 只画不建窗；列表数据由 app 层从 `NSWorkspace` 取出来，转成 [`Row`]。
 
-use skia_safe::{Canvas, Paint, Rect, RRect};
+use skia_safe::{Canvas, Paint, RRect, Rect};
 
-use fraqon_i18n::{t, Key};
+use fraqon_i18n::{Key, t};
 use fraqon_ui::{Color, Theme};
 
 use crate::annotate::ui_font;
@@ -64,7 +64,9 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout
         .rows
         .iter()
-        .find(|(_, rect)| x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom())
+        .find(|(_, rect)| {
+            x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom()
+        })
         .map(|(index, _)| *index)
 }
 
@@ -103,7 +105,14 @@ pub fn render(dst: &mut [u32], width: u32, height: u32, scene: &Scene) {
     fill(canvas, Rect::from_wh(lw, lh), scene.theme.background);
     let layout = layout(lw, lh, scene.rows.len(), scene.scroll);
 
-    text_at(canvas, t(Key::ClipExcludeTitle), PAD, 30.0, 15.0, scene.theme.text_primary);
+    text_at(
+        canvas,
+        t(Key::ClipExcludeTitle),
+        PAD,
+        30.0,
+        15.0,
+        scene.theme.text_primary,
+    );
     text_at(
         canvas,
         fraqon_i18n::tr("勾选的应用，它复制的内容不会进历史"),

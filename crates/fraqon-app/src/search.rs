@@ -98,7 +98,11 @@ mod tests {
     use super::*;
 
     fn entry(id: u64, text: &str, at: i64) -> Entry {
-        Entry { id, text: text.into(), at }
+        Entry {
+            id,
+            text: text.into(),
+            at,
+        }
     }
 
     #[test]

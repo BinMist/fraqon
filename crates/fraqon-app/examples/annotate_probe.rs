@@ -49,6 +49,7 @@ fn shapes() -> Vec<Shape> {
             text: "Fraqon 标注".into(),
             size: 14.0,
             color: fraqon_core::annotate::DEFAULT_INK,
+            font: fraqon_core::annotate::TextFont::Sans,
         },
         Shape::Ellipse {
             rect: Rect::new(420.0, 40.0, 170.0, 110.0),

@@ -53,15 +53,26 @@ pub fn layout(cursor: Point<Logical>, viewport: Size, zoom: f32) -> Magnifier {
     }
 }
 
-/// 把 RGBA 缓冲里的一点格式化成 `#RRGGBB`。
-///
-/// 越界返回 `None`——放大镜贴在屏幕边缘时源矩形一定会出血。
-pub fn hex_at(rgba: &[u8], width: usize, height: usize, x: usize, y: usize) -> Option<String> {
+/// 把 RGBA 缓冲里的一点取成 `(r, g, b)`。
+pub fn rgb_at(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+) -> Option<(u8, u8, u8)> {
     if x >= width || y >= height {
         return None;
     }
     let i = (y * width + x) * 4;
-    let (r, g, b) = (*rgba.get(i)?, *rgba.get(i + 1)?, *rgba.get(i + 2)?);
+    Some((*rgba.get(i)?, *rgba.get(i + 1)?, *rgba.get(i + 2)?))
+}
+
+/// 把 RGBA 缓冲里的一点格式化成 `#RRGGBB`。
+///
+/// 越界返回 `None`——放大镜贴在屏幕边缘时源矩形一定会出血。
+pub fn hex_at(rgba: &[u8], width: usize, height: usize, x: usize, y: usize) -> Option<String> {
+    let (r, g, b) = rgb_at(rgba, width, height, x, y)?;
     Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 

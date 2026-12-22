@@ -22,6 +22,10 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>录屏时在右下角显示摄像头浮窗。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>录屏或录音时收录麦克风声音。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

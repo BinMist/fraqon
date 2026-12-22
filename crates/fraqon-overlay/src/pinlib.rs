@@ -2,9 +2,7 @@
 //!
 //! 和 `prefs` 一样只画不建窗——窗口、事件、滚动都由 app 层负责。
 
-use skia_safe::{
-    AlphaType, Canvas, ClipOp, ColorType, Font, Image, ImageInfo, Paint, Rect, RRect,
-};
+use skia_safe::{AlphaType, Canvas, ClipOp, ColorType, Font, Image, ImageInfo, Paint, RRect, Rect};
 
 use fraqon_ui::Color;
 

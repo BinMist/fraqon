@@ -24,7 +24,7 @@ use objc2_foundation::{MainThreadMarker, NSArray, NSData, NSPoint, NSRect};
 
 /// 拖拽源的私有状态：结束时回调一次。
 pub(crate) struct DragSourceIvars {
-    on_end: RefCell<Option<Box<dyn Fn()>>>,
+    on_end: RefCell<Option<Box<dyn Fn(bool)>>>,
 }
 
 define_class!(
@@ -51,18 +51,24 @@ define_class!(
             &self,
             _session: &NSDraggingSession,
             _screen_point: NSPoint,
-            _operation: NSDragOperation,
+            operation: NSDragOperation,
         ) {
-            tracing::debug!("拖拽结束 op={:?} at {:?}", _operation, _screen_point);
+            // 落点是否真的接收了这次拖拽：None 表示用户取消或拖到不接受文件的地方。
+            let accepted = operation != NSDragOperation::None;
+            tracing::debug!(
+                "拖拽结束 op={:?} accepted={accepted} at {:?}",
+                operation,
+                _screen_point
+            );
             if let Some(callback) = self.ivars().on_end.borrow_mut().take() {
-                callback();
+                callback(accepted);
             }
         }
     }
 );
 
 impl DragSource {
-    fn new(mtm: MainThreadMarker, on_end: Box<dyn Fn()>) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, on_end: Box<dyn Fn(bool)>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DragSourceIvars {
             on_end: RefCell::new(Some(on_end)),
         });
@@ -92,7 +98,11 @@ pub(crate) fn begin_from_window(window: &winit::window::Window, png: &[u8]) -> b
 /// 把一个落盘文件拖出去（Finder 认文件 URL，比拖 NSImage 稳得多）。
 ///
 /// 从某个 winit 窗口发起；`path` 已经写好，拖拽期间由系统读取。
-pub(crate) fn begin_file_from_window(window: &winit::window::Window, path: &std::path::Path) -> bool {
+pub(crate) fn begin_file_from_window(
+    window: &winit::window::Window,
+    path: &std::path::Path,
+    on_end: Box<dyn Fn(bool)>,
+) -> bool {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = window.window_handle() else {
         return false;
@@ -105,11 +115,16 @@ pub(crate) fn begin_file_from_window(window: &winit::window::Window, path: &std:
     let Some(ns_window) = view.window() else {
         return false;
     };
-    begin_file(view, &ns_window, path)
+    begin_file(view, &ns_window, path, on_end)
 }
 
 /// 用文件 URL 起一次拖拽会话。语义同 [`begin`]：必须在一次真实鼠标事件里调用。
-pub(crate) fn begin_file(view: &NSView, window: &NSWindow, path: &std::path::Path) -> bool {
+pub(crate) fn begin_file(
+    view: &NSView,
+    window: &NSWindow,
+    path: &std::path::Path,
+    on_end: Box<dyn Fn(bool)>,
+) -> bool {
     use objc2_foundation::NSString;
     use objc2_foundation::NSURL;
 
@@ -132,7 +147,13 @@ pub(crate) fn begin_file(view: &NSView, window: &NSWindow, path: &std::path::Pat
     };
     window.setIgnoresMouseEvents(true);
     let restore: Retained<NSWindow> = window.retain();
-    let source = DragSource::new(mtm, Box::new(move || restore.setIgnoresMouseEvents(false)));
+    let source = DragSource::new(
+        mtm,
+        Box::new(move |accepted| {
+            restore.setIgnoresMouseEvents(false);
+            on_end(accepted);
+        }),
+    );
     let source_obj: &ProtocolObject<dyn NSDraggingSource> = ProtocolObject::from_ref(&*source);
     let session = view.beginDraggingSessionWithItems_event_source(&items, &event, source_obj);
     std::mem::forget(session);
@@ -166,7 +187,10 @@ pub(crate) fn begin(view: &NSView, window: &NSWindow, png: &[u8]) -> bool {
     // 覆盖层让出鼠标：否则全屏窗口自己吃掉 drop，目标 App 永远收不到。
     window.setIgnoresMouseEvents(true);
     let restore: Retained<NSWindow> = window.retain();
-    let source = DragSource::new(mtm, Box::new(move || restore.setIgnoresMouseEvents(false)));
+    let source = DragSource::new(
+        mtm,
+        Box::new(move |_accepted| restore.setIgnoresMouseEvents(false)),
+    );
     let source_obj: &ProtocolObject<dyn NSDraggingSource> = ProtocolObject::from_ref(&*source);
     let session = view.beginDraggingSessionWithItems_event_source(&items, &event, source_obj);
     // 会话对象生命周期由 AppKit 管到拖拽结束，别在这里释放。

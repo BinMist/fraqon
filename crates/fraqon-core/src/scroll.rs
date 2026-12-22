@@ -19,7 +19,7 @@ pub enum Merge {
 }
 
 /// 比较用的横带高度（物理像素）。太薄容易被同一块纯色骗过去。
-const BAND: usize = 120;
+const BAND: usize = 96;
 /// 每帧最多长到这么多行，防页面无限滚动把内存吃掉。
 const MAX_ROWS: usize = 20_000;
 /// 再长也不超过这么多字节：按 4 字节/像素算，96 MB 已经够一张极端长图了。
@@ -31,7 +31,7 @@ pub fn max_rows(width: usize) -> usize {
     MAX_ROWS.min(by_bytes)
 }
 /// 平均灰度差超过这个值就不认这块重叠。
-const TOLERANCE: f32 = 6.0;
+const TOLERANCE: f32 = 7.0;
 
 /// 逐帧累加的长图。
 #[derive(Debug)]
@@ -63,6 +63,11 @@ impl Stitcher {
         (self.width, self.height, self.rgba)
     }
 
+    /// 不消费会话的快照，给 OCR / 直接保存用。
+    pub fn snapshot(&self) -> (usize, usize, Vec<u8>) {
+        (self.width, self.height, self.rgba.clone())
+    }
+
     /// 追加一帧。尺寸不一致直接算接不上。
     pub fn push(&mut self, width: usize, height: usize, rgba: &[u8]) -> Merge {
         if width != self.width || height == 0 || rgba.len() != width * height * 4 {
@@ -90,47 +95,58 @@ impl Stitcher {
     }
 
     /// 找上一帧尾部横带在下一帧里的位置，也就是重叠行数。
+    ///
+    /// 默认拿最后 96 行去比；如果选区底部有固定页脚/状态栏，这块行永远
+    /// 不会跟下一页匹配，于是依次往上跳过 32/64/96 行再试。找到的最优点
+    /// 会换算回真正的重叠行数。
     fn find_overlap(&self, height: usize, next: &[u8]) -> Option<usize> {
         if self.height < BAND || height < BAND {
             return None;
         }
-        let band_top = self.height - BAND;
         let max_overlap = height.min(self.height);
         if max_overlap <= BAND {
             return None;
         }
-        // 纯白/纯灰的横带（分页到底、大面积空白）匹配谁都是 0 分，
-        // 放任不管会一路把空白行接上去。这里直接判定接不上，就此收工。
-        if band_is_flat(&self.rgba, band_top, BAND, self.width) {
-            return None;
-        }
-        // 重叠太少说明一帧里页面跳了小半屏（贴底回弹、点了跳转），
-        // 这时接上去只会把中间那段悄悄吞掉，宁可不接。
-        let min_overlap = (height as f32 * 0.25) as usize;
+        let min_overlap = ((height as f32) * 0.06) as usize;
         let mut best = (f32::MAX, 0usize);
-        // 粗扫固定从 BAND 起、步长 4：从 min_overlap 起会错开 4 的倍数，
-        // 真重叠恰好是 840 这种值时整条扫描都碰不到它。
-        let mut scan = BAND;
-        while scan <= max_overlap {
-            if scan < min_overlap {
+        for skip in [0usize, 32, 64, 96] {
+            if self.height < skip + BAND {
+                continue;
+            }
+            let band_top = self.height - skip - BAND;
+            if band_is_flat(&self.rgba, band_top, BAND, self.width) {
+                continue;
+            }
+            let max_at = max_overlap.saturating_sub(skip);
+            let min_at = min_overlap.saturating_sub(skip).max(BAND);
+            if max_at < min_at {
+                continue;
+            }
+            // 粗扫步长 4，最优点附近再逐行细找。
+            let mut local = (f32::MAX, 0usize);
+            let mut scan = BAND;
+            while scan <= max_at {
+                if scan < min_at {
+                    scan += 4;
+                    continue;
+                }
+                let score = self.score_band(band_top, scan, BAND, next);
+                if score < local.0 {
+                    local = (score, scan);
+                }
                 scan += 4;
-                continue;
             }
-            let score = self.score_band(band_top, scan, next);
-            if score < best.0 {
-                best = (score, scan);
+            for probe in local.1.saturating_sub(4)..=(local.1 + 4).min(max_at) {
+                if probe < min_at {
+                    continue;
+                }
+                let score = self.score_band(band_top, probe, BAND, next);
+                if score < local.0 {
+                    local = (score, probe);
+                }
             }
-            scan += 4;
-        }
-        // 粗扫最优点附近 ±4 行细找，滚动量一般不是 4 的倍数。
-        let center = best.1;
-        for probe in center.saturating_sub(4)..=(center + 4).min(max_overlap) {
-            if probe < min_overlap.max(BAND) {
-                continue;
-            }
-            let score = self.score_band(band_top, probe, next);
-            if score < best.0 {
-                best = (score, probe);
+            if local.0 < best.0 {
+                best = (local.0, local.1 + skip);
             }
         }
         if best.0 <= TOLERANCE {
@@ -144,12 +160,12 @@ impl Stitcher {
     ///
     /// 列方向隔 4 个像素采样、行方向隔 2 行采样，512 × 40 的带一次不到
     /// 万次比较，放在 200 ms 的抓帧节奏里完全不占时间。
-    fn score_band(&self, band_top: usize, at: usize, next: &[u8]) -> f32 {
-        let start = at - BAND;
+    fn score_band(&self, band_top: usize, at: usize, band: usize, next: &[u8]) -> f32 {
+        let start = at - band;
         let mut sum = 0.0f32;
         let mut count = 0.0f32;
         let mut row = 0;
-        while row < BAND {
+        while row < band {
             let a = (band_top + row) * self.width * 4;
             let b = (start + row) * self.width * 4;
             let mut col = 0;
@@ -204,7 +220,11 @@ mod tests {
             let global = top_row + y;
             // 每行一个稳定的颜色；再叠一条 8 行周期的小格，避免纯色行骗过比较。
             let base = (global % 97) as u8 * 2;
-            let stripe = if (global / 8).is_multiple_of(2) { 40 } else { 0 };
+            let stripe = if (global / 8).is_multiple_of(2) {
+                40
+            } else {
+                0
+            };
             for x in 0..width {
                 let i = (y * width + x) * 4;
                 rgba[i] = base.wrapping_add(stripe);

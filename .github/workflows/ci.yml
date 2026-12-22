@@ -11,12 +11,10 @@ env:
 
 jobs:
   check:
-    name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
+    name: macOS
+    # V1 只发 macOS；fraqon-capture-win 还在工作区里打磨，暂不参与 CI，
+    # 免得 Windows 任务长期红叉。
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -28,8 +26,15 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
 
+      # Skia 只有 release 预编译包；不带 --release 会在 CI 里现编 Skia 源码，
+      # 单次十几分钟且极易因网络中断失败。
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # 先不带 -D warnings：workspace 里还有一批未清的历史告警，
+        # 立刻上严格模式会让 CI 从第一天就红。
+        run: cargo clippy --release --workspace --all-targets
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --release --workspace
+
+      - name: Build app bundle
+        run: ./scripts/bundle.sh

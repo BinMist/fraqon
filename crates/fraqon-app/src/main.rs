@@ -6,6 +6,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused))]
 
 #[cfg(target_os = "macos")]
+mod document;
 mod drag;
 mod history;
 #[cfg(target_os = "macos")]

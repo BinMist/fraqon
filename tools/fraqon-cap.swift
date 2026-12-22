@@ -73,7 +73,17 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     var sessionStart = CMTime.zero
     var firstVideo = false
     var firstAudio = false
-    var lastPts = CMTime.zero
+    /// 已接受帧的最后原始时间戳；暂停时从这里开始裁掉。
+    var lastRawPts = CMTime.zero
+    /// 已经裁掉的总暂停时长。
+    var pausedOffset = CMTime.zero
+    /// 暂停起点（原始时间戳）。
+    var pauseAt = CMTime.zero
+    var paused = false
+    /// 暂停后第一帧到达时，把这段空洞补进 offset。
+    var resumePending = false
+    /// 成品时间轴上的最后一帧。
+    var lastOutPts = CMTime.zero
     let lock = NSLock()
     var finished = false
 
@@ -87,15 +97,22 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard CMSampleBufferDataIsReady(buffer) else { return }
         lock.lock(); defer { lock.unlock() }
-        guard !finished else { return }
-        let pts = CMSampleBufferGetPresentationTimeStamp(buffer)
+        guard !finished, !paused else { return }
+        let rawPts = CMSampleBufferGetPresentationTimeStamp(buffer)
+        if resumePending {
+            // 暂停结束后的第一帧：把暂停区间从时间轴里剪掉，而不是留一段静止。
+            pausedOffset = pausedOffset + (rawPts - pauseAt)
+            resumePending = false
+        }
+        let pts = rawPts - pausedOffset
         if !started {
             // 会话从第一条视频的时间戳起算；音频比它早的丢掉，免得时间轴为负。
             guard type == .screen else { return }
             writer.startSession(atSourceTime: pts)
             started = true
             sessionStart = pts
-            lastPts = pts
+            lastRawPts = rawPts
+            lastOutPts = pts
         }
         if type == .screen {
             if firstVideo == false {
@@ -118,7 +135,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             } else {
                 FileHandle.standardError.write("视频帧没有像素缓冲\n".data(using: .utf8)!)
             }
-            lastPts = CMTimeMaximum(lastPts, pts)
+            lastRawPts = CMTimeMaximum(lastRawPts, rawPts)
+            lastOutPts = CMTimeMaximum(lastOutPts, pts)
         } else if type == .audio, let input = audioInput {
             if !firstAudio {
                 firstAudio = true
@@ -136,6 +154,19 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         FileHandle.standardError.write("stream 停止：\(error)\n".data(using: .utf8)!)
     }
 
+    func setPaused(_ value: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard !finished, value != paused else { return }
+        paused = value
+        if value {
+            pauseAt = lastRawPts
+            FileHandle.standardError.write("PAUSE\n".data(using: .utf8)!)
+        } else {
+            resumePending = true
+            FileHandle.standardError.write("RESUME\n".data(using: .utf8)!)
+        }
+    }
+
     func finish(_ stream: SCStream) {
         lock.lock()
         if finished { lock.unlock(); return }
@@ -144,7 +175,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         stream.stopCapture { _ in
             self.videoInput.markAsFinished()
             self.audioInput?.markAsFinished()
-            self.writer.endSession(atSourceTime: self.lastPts)
+            self.writer.endSession(atSourceTime: self.lastOutPts)
             self.writer.finishWriting {
                 if self.writer.status != .completed {
                     FileHandle.standardError.write(
@@ -327,11 +358,21 @@ let (recorder, stream) = await record(opts)
 // 停止靠「哨兵文件」：上层 touch <out>.stop 即可。
 // 不走信号是因为 helper 常被当成后台进程启动，SIGINT 的处置不可靠。
 let stopPath = opts.out + ".stop"
+let pausePath = opts.out + ".pause"
 try? FileManager.default.removeItem(atPath: stopPath)
+try? FileManager.default.removeItem(atPath: pausePath)
+var wasPaused = false
 while !FileManager.default.fileExists(atPath: stopPath) {
-    try? await Task.sleep(nanoseconds: 100_000_000)
+    let paused = FileManager.default.fileExists(atPath: pausePath)
+    if paused != wasPaused {
+        recorder.setPaused(paused)
+        wasPaused = paused
+    }
+    try? await Task.sleep(nanoseconds: 50_000_000)
 }
 try? FileManager.default.removeItem(atPath: stopPath)
+try? FileManager.default.removeItem(atPath: pausePath)
+recorder.setPaused(false)
 recorder.finish(stream)
 // finish 里收尾完会 exit(0)；这里多等一会儿再兜底退出。
 try? await Task.sleep(nanoseconds: 8_000_000_000)

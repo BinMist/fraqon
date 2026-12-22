@@ -7,6 +7,7 @@
 
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::{
     Hotkey, Key, Modifiers, Permission, PermissionState, PlatformError, SystemIntegration,
@@ -79,6 +80,197 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+    fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
+    fn AXUIElementCopyElementAtPosition(
+        app: *const c_void,
+        x: f32,
+        y: f32,
+        out: *mut *const c_void,
+    ) -> i32;
+    fn AXUIElementCopyAttributeValue(
+        element: *const c_void,
+        attribute: *const c_void,
+        out: *mut *const c_void,
+    ) -> i32;
+    fn AXUIElementPerformAction(element: *const c_void, action: *const c_void) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: *const c_void,
+        attribute: *const c_void,
+        value: *const c_void,
+    ) -> i32;
+    fn CFNumberCreate(
+        alloc: *const c_void,
+        the_type: i32,
+        value_ptr: *const c_void,
+    ) -> *const c_void;
+    fn CFNumberGetValue(number: *const c_void, the_type: i32, value_ptr: *mut c_void) -> bool;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFStringCreateWithCString(
+        alloc: *const c_void,
+        c_str: *const std::ffi::c_char,
+        encoding: u32,
+    ) -> *const c_void;
+    fn CFRelease(value: *const c_void);
+}
+
+const CF_UTF8: u32 = 0x0800_0100;
+
+/// 长截图滚动：直接给目标 App 的 AX 滚动区发「下一页 / 上一页」动作。
+/// 覆盖层是前台时，合成滚轮会被窗口自己吃掉或投递无效；AX 动作不依赖焦点，
+/// 页面在后台也能滚，这正是框内长截图需要的效果。
+unsafe fn ax_attr(element: *const c_void, name: &str) -> *const c_void {
+    let mut c = name.as_bytes().to_vec();
+    c.push(0);
+    let key = CFStringCreateWithCString(
+        std::ptr::null(),
+        c.as_ptr().cast::<std::ffi::c_char>(),
+        CF_UTF8,
+    );
+    if key.is_null() {
+        return std::ptr::null();
+    }
+    let mut value: *const c_void = std::ptr::null();
+    let err = AXUIElementCopyAttributeValue(element, key, &mut value);
+    CFRelease(key);
+    if err != 0 { std::ptr::null() } else { value }
+}
+
+unsafe fn ax_action(element: *const c_void, name: &str) -> i32 {
+    let mut c = name.as_bytes().to_vec();
+    c.push(0);
+    let key = CFStringCreateWithCString(
+        std::ptr::null(),
+        c.as_ptr().cast::<std::ffi::c_char>(),
+        CF_UTF8,
+    );
+    if key.is_null() {
+        return -1;
+    }
+    let status = AXUIElementPerformAction(element, key);
+    CFRelease(key);
+    status
+}
+
+/// 直接设置目标 App 垂直滚动条的位置（0.0–1.0）。
+///
+/// 滚轮事件在覆盖层存在时会被 Fraqon 自己的窗口吃掉；AX 改滚动条值
+/// 不依赖焦点和事件路由，页面在后台也能动，适合框内手动长截图。
+pub fn ax_set_scroll_fraction(pid: i32, x: f32, y: f32, fraction: f64) -> bool {
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return false;
+        }
+        let mut element: *const c_void = std::ptr::null();
+        let err = AXUIElementCopyElementAtPosition(app, x, y, &mut element);
+        if err != 0 || element.is_null() {
+            CFRelease(app);
+            return false;
+        }
+        let mut current = element;
+        let mut ok = false;
+        for _ in 0..14 {
+            if current.is_null() {
+                break;
+            }
+            let bar = ax_attr(current, "AXVerticalScrollBar");
+            if !bar.is_null() {
+                let key = CFStringCreateWithCString(
+                    std::ptr::null(),
+                    c"AXValue".as_ptr().cast::<std::ffi::c_char>(),
+                    CF_UTF8,
+                );
+                let frac = fraction.clamp(0.0, 1.0);
+                let number = CFNumberCreate(
+                    std::ptr::null(),
+                    6, // kCFNumberFloat64Type
+                    (&frac as *const f64).cast::<c_void>(),
+                );
+                let status = AXUIElementSetAttributeValue(bar, key, number);
+                tracing::debug!("AX 设定滚动比例 {frac:.3} status={status}");
+                CFRelease(number);
+                CFRelease(key);
+                CFRelease(bar);
+                if status == 0 {
+                    ok = true;
+                    break;
+                }
+            }
+            let parent = ax_attr(current, "AXParent");
+            if parent.is_null() {
+                break;
+            }
+            current = parent;
+        }
+        CFRelease(app);
+        ok
+    }
+}
+
+pub fn ax_scroll_at(pid: i32, x: f32, y: f32, down: bool) -> bool {
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return false;
+        }
+        let mut element: *const c_void = std::ptr::null();
+        let err = AXUIElementCopyElementAtPosition(app, x, y, &mut element);
+        tracing::debug!("AX 命中元素 ({x},{y}) err={err} null={}", element.is_null());
+        if err != 0 || element.is_null() {
+            CFRelease(app);
+            return false;
+        }
+        let action_name = if down {
+            "AXScrollDownByPage"
+        } else {
+            "AXScrollUpByPage"
+        };
+        let action = CFStringCreateWithCString(
+            std::ptr::null(),
+            action_name.as_ptr().cast::<std::ffi::c_char>(),
+            CF_UTF8,
+        );
+        let mut current = element;
+        let mut ok = false;
+        // 只认垂直滚动条：点在正文上时命中的是 AXStaticText / AXWebArea，
+        // 对这些元素发 AXScrollDownByPage 会返回 success 但页面不动。
+        for _ in 0..14 {
+            if current.is_null() {
+                break;
+            }
+            let bar = ax_attr(current, "AXVerticalScrollBar");
+            if !bar.is_null() {
+                let act = if down { "AXIncrement" } else { "AXDecrement" };
+                let status = ax_action(bar, act);
+                tracing::debug!("AX 滚动条动作 {act} status={status}");
+                CFRelease(bar);
+                if status == 0 {
+                    ok = true;
+                    break;
+                }
+            }
+            let parent = ax_attr(current, "AXParent");
+            if parent.is_null() {
+                break;
+            }
+            current = parent;
+        }
+        if !action.is_null() {
+            CFRelease(action);
+        }
+        CFRelease(app);
+        ok
+    }
 }
 
 /// 热键回调。Carbon 的 handler 是 C 函数指针，拿不到上下文，只能放全局。
@@ -86,6 +278,10 @@ unsafe extern "C" {
 static HOTKEY_CALLBACK: OnceLock<Box<dyn Fn(u32) + Send + Sync>> = OnceLock::new();
 /// 已注册的热键引用，进程存活期间不注销（V1 只注册一个，够用）。
 static REGISTERED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// 同一个热键的按键防抖：按住 Opt+A 时 Carbon 会持续重复派发，
+/// 一次按键会被当成连续多次截图。
+static LAST_HOTKEY: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+const HOTKEY_DEBOUNCE: Duration = Duration::from_millis(200);
 
 unsafe extern "C" fn hotkey_handler(
     _call_ref: *mut c_void,
@@ -115,6 +311,17 @@ unsafe extern "C" fn hotkey_handler(
     if status != 0 {
         tracing::warn!("读取热键 id 失败：OSStatus {status}");
         return 0;
+    }
+    let now = Instant::now();
+    if let Ok(mut last) = LAST_HOTKEY.lock() {
+        if let Some((last_id, at)) = *last
+            && last_id == hotkey_id.id
+            && now.duration_since(at) < HOTKEY_DEBOUNCE
+        {
+            // 按住热键产生的重复事件：丢掉，别让它变成第二次截图。
+            return 0;
+        }
+        *last = Some((hotkey_id.id, now));
     }
     if let Some(callback) = HOTKEY_CALLBACK.get() {
         callback(hotkey_id.id);
@@ -169,6 +376,18 @@ impl MacSystem {
         // SAFETY: 纯查询，无副作用。
         unsafe { CGPreflightScreenCaptureAccess() }
     }
+
+    /// 是否允许合成并投递事件（滚动长截图依赖它）。
+    pub fn has_post_event_permission() -> bool {
+        // SAFETY: 纯查询，无副作用。
+        unsafe { CGPreflightPostEventAccess() }
+    }
+
+    /// 向系统申请事件投递权限；已授权时直接返回 true。
+    pub fn request_post_event_permission() -> bool {
+        // SAFETY: 可能弹系统授权对话框，只在主线程调用。
+        unsafe { CGRequestPostEventAccess() }
+    }
 }
 
 impl SystemIntegration for MacSystem {
@@ -182,7 +401,14 @@ impl SystemIntegration for MacSystem {
                     PermissionState::Denied
                 }
             }
-            Permission::Accessibility => PermissionState::Unknown,
+            Permission::Accessibility => {
+                // SAFETY: 纯查询。
+                if unsafe { AXIsProcessTrusted() } {
+                    PermissionState::Granted
+                } else {
+                    PermissionState::Denied
+                }
+            }
         }
     }
 
@@ -198,7 +424,7 @@ impl SystemIntegration for MacSystem {
                     PermissionState::Denied
                 }
             }
-            Permission::Accessibility => PermissionState::Unknown,
+            Permission::Accessibility => self.permission_state(Permission::Accessibility),
         }
     }
 

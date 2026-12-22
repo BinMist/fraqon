@@ -34,8 +34,8 @@ const SLIDE_SECONDS: f64 = 0.7;
 /// 删除后其余卡片重新排位的时长（秒）。
 const SHELF_MOVE_SECONDS: f32 = 0.34;
 const LIBRARY_H: f64 = 520.0;
-const TEXT_W: f64 = 540.0;
-const TEXT_H: f64 = 420.0;
+const TEXT_W: f64 = 750.0;
+const TEXT_H: f64 = 518.0;
 
 pub(crate) enum Kind {
     Library,
@@ -98,6 +98,14 @@ pub(crate) enum Action {
     SaveNote,
     /// 复制文字窗的全部内容。
     CopyText,
+    /// 复制文字窗的全部内容并关闭窗口。
+    CopyTextExit,
+    /// 固定区域模式：按上一次区域再识别一次。
+    OcrRedo,
+    /// 切换文字窗的连续识别。
+    ToggleOcrContinuous,
+    /// 切换文字窗的固定区域。
+    ToggleOcrFixed,
     /// 搜索命中：把这条索引的文字写回剪贴板（id 是索引条目 id）。
     CopySearch(u64),
     /// 命令面板选中第 n 条命令。
@@ -160,10 +168,7 @@ struct ShelfMove {
 /// 两张卡是不是同一张：用于找出「被新内容挤掉」的那张旧卡。
 fn same_shelf_card(a: &ShelfCard, b: &ShelfCard) -> bool {
     match (a, b) {
-        (
-            ShelfCard::Photo { bytes: ab, .. },
-            ShelfCard::Photo { bytes: bb, .. },
-        ) => ab == bb,
+        (ShelfCard::Photo { bytes: ab, .. }, ShelfCard::Photo { bytes: bb, .. }) => ab == bb,
         (ShelfCard::Note { index: ai, .. }, ShelfCard::Note { index: bi, .. }) => ai == bi,
         (ShelfCard::Manual { id: ai, .. }, ShelfCard::Manual { id: bi, .. }) => ai == bi,
         (ShelfCard::Add, ShelfCard::Add) => true,
@@ -186,6 +191,9 @@ pub(crate) struct Panel {
     record_hover: bool,
     record_close: bool,
     hover_button: Option<textview::Button>,
+    /// OCR 结果窗的模式开关。
+    text_continuous: bool,
+    text_fixed: bool,
     scroll: f32,
     /// 键盘选中（点过或用方向键移过）的那张。
     pub(crate) selected: Option<usize>,
@@ -699,6 +707,8 @@ impl Panel {
             record_hover: false,
             record_close: false,
             hover_button: None,
+            text_continuous: false,
+            text_fixed: false,
             scroll: 0.0,
             selected: None,
             record: None,
@@ -998,16 +1008,21 @@ impl Panel {
                 self.scroll = self.scroll.min(max);
             }
             Kind::Text { body } => {
+                // 先夹住滚动范围再渲染。若先画后夹，越过底部的那一帧会把
+                // 正文整体上移露出空白，下一帧再弹回来，形成抖动。
+                let max = textview::layout(self.lw(), self.lh(), body).max_scroll;
+                self.scroll = self.scroll.clamp(0.0, max);
+                // 只参考布局；配色跟随软件当前主题（浅色 / 深色 / 材质）。
                 let scene = textview::Scene {
                     body,
                     scroll: self.scroll,
                     hover: self.hover_button,
                     theme,
                     scale: self.scale as f32,
+                    continuous: self.text_continuous,
+                    fixed: self.text_fixed,
                 };
                 textview::render(self.presenter.buffer_mut(), w, h, &scene);
-                let max = textview::layout(self.lw(), self.lh(), body).max_scroll;
-                self.scroll = self.scroll.min(max);
             }
             Kind::NoteEdit => {
                 let scene = fraqon_overlay::noteedit::Scene {
@@ -1328,6 +1343,12 @@ impl Panel {
                     MouseScrollDelta::LineDelta(_, y) => -*y * 42.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y as f32,
                 };
+                // 文本窗在滚轮这一层就夹到底，避免把越界偏移写进状态。
+                if let Kind::Text { body } = &self.kind {
+                    let max = textview::layout(self.lw(), self.lh(), body).max_scroll;
+                    self.scroll = scrolled_offset(self.scroll, dy, max);
+                    return Action::None;
+                }
                 if self.is_shelf() {
                     // 触控板动量会连发几十个 wheel 事件，250ms 内只认一次。
                     let now = std::time::Instant::now();
@@ -1517,12 +1538,10 @@ impl Panel {
         // 让它在原来的槽位单独往下掉；其余新卡照常重排。
         // 不能简单留下尾巴：便签和照片的排序不同，尾巴可能仍在新列表里，会短暂重影。
         let falling = if self.shelf_cards.len() >= cards.len() && !cards.is_empty() {
-            let index = (0..self.shelf_cards.len())
-                .rev()
-                .find(|index| {
-                    let old = &self.shelf_cards[*index];
-                    !cards.iter().any(|new| same_shelf_card(old, new))
-                });
+            let index = (0..self.shelf_cards.len()).rev().find(|index| {
+                let old = &self.shelf_cards[*index];
+                !cards.iter().any(|new| same_shelf_card(old, new))
+            });
             index.map(|index| (index, self.shelf_cards.remove(index)))
         } else {
             None
@@ -1627,9 +1646,7 @@ impl Panel {
             // 叉号现在悬在卡片外侧：光标移上去时也要保持这张卡的悬停态，
             // 否则按钮会先消失，根本点不到。
             fraqon_overlay::shelfview::hit_at(&layout, self.lw(), wind, x, y)
-                .or_else(|| {
-                    fraqon_overlay::shelfview::hit_close_at(&layout, self.lw(), wind, x, y)
-                })
+                .or_else(|| fraqon_overlay::shelfview::hit_close_at(&layout, self.lw(), wind, x, y))
         } else {
             None
         };
@@ -1659,8 +1676,7 @@ impl Panel {
 
     /// 绘制和命中都用同一个风相位，卡片飘到哪就点到哪。
     fn shelf_wind(&self) -> Option<f32> {
-        self.is_shelf()
-            .then(|| self.opened.elapsed().as_secs_f32())
+        self.is_shelf().then(|| self.opened.elapsed().as_secs_f32())
     }
 
     /// 图片卡大、便签卡小的绳上布局；命中和绘制必须用同一份。
@@ -1759,7 +1775,7 @@ impl Panel {
             }
             Kind::Text { body } => {
                 let layout = textview::layout(self.lw(), self.lh(), body);
-                self.hover_button = textview::hit(&layout, x, y);
+                self.hover_button = textview::hit(&layout, x, y, self.text_fixed);
             }
             Kind::Record => {}
             Kind::NoteEdit => {}
@@ -1829,8 +1845,12 @@ impl Panel {
             }
             Kind::Text { body } => {
                 let layout = textview::layout(self.lw(), self.lh(), body);
-                match textview::hit(&layout, x, y) {
+                match textview::hit(&layout, x, y, self.text_fixed) {
                     Some(textview::Button::CopyAll) => Action::CopyText,
+                    Some(textview::Button::CopyExit) => Action::CopyTextExit,
+                    Some(textview::Button::Redo) => Action::OcrRedo,
+                    Some(textview::Button::ToggleContinuous) => Action::ToggleOcrContinuous,
+                    Some(textview::Button::ToggleFixed) => Action::ToggleOcrFixed,
                     Some(textview::Button::Close) => Action::Close,
                     None => Action::None,
                 }
@@ -1869,8 +1889,7 @@ impl Panel {
                         _ => Action::ShelfRemove(index),
                     };
                 }
-                let Some(local) =
-                    fraqon_overlay::shelfview::hit_at(&layout, self.lw(), wind, x, y)
+                let Some(local) = fraqon_overlay::shelfview::hit_at(&layout, self.lw(), wind, x, y)
                 else {
                     self.selected = None;
                     return Action::None;
@@ -2142,6 +2161,34 @@ impl Panel {
         Action::None
     }
 
+    pub(crate) fn is_text(&self) -> bool {
+        matches!(self.kind, Kind::Text { .. })
+    }
+
+    pub(crate) fn set_text_modes(&mut self, continuous: bool, fixed: bool) {
+        self.text_continuous = continuous;
+        self.text_fixed = fixed;
+    }
+
+    pub(crate) fn text_modes(&self) -> (bool, bool) {
+        (self.text_continuous, self.text_fixed)
+    }
+
+    pub(crate) fn set_text_body(&mut self, text: String) {
+        if let Kind::Text { body } = &mut self.kind {
+            *body = text;
+            self.scroll = 0.0;
+        }
+    }
+
+    /// 连续识别：把新结果接到已有文本后面，中间空一行。
+    pub(crate) fn append_text(&mut self, text: String) {
+        if let Kind::Text { body } = &mut self.kind {
+            append_segment(body, &text);
+            self.scroll = f32::MAX;
+        }
+    }
+
     pub(crate) fn body(&self) -> Option<&str> {
         match &self.kind {
             Kind::Text { body } => Some(body),
@@ -2166,7 +2213,7 @@ impl Panel {
         let Some(path) = self.shelf_png(index) else {
             return;
         };
-        if crate::drag::begin_file_from_window(&self.window, &path) {
+        if crate::drag::begin_file_from_window(&self.window, &path, Box::new(|_| {})) {
             tracing::debug!("晾衣绳拖出：{}", path.display());
         }
     }
@@ -2211,7 +2258,7 @@ impl Panel {
         let Some(path) = write_temp_png(&png, index) else {
             return;
         };
-        if crate::drag::begin_file_from_window(&self.window, &path) {
+        if crate::drag::begin_file_from_window(&self.window, &path, Box::new(|_| {})) {
             tracing::debug!("贴图 {index} 开始拖出：{}", path.display());
         }
     }
@@ -2519,6 +2566,48 @@ pub(crate) fn set_nonactivating(window: &Window) {
         if let Some(ns_window) = view.window() {
             ns_window.setStyleMask(ns_window.styleMask() | NSWindowStyleMask::NonactivatingPanel);
         }
+    }
+}
+
+/// 滚轮后的新偏移：上下都必须夹在可滚动范围内。
+/// 只夹下界会在底部继续滚动时产生一张越界帧，下一帧再弹回，看起来就是抖动。
+fn scrolled_offset(current: f32, delta: f32, max: f32) -> f32 {
+    (current + delta).clamp(0.0, max)
+}
+
+/// 连续识别的多段文本共用一个正文区：段与段之间插一条横线，
+/// 既保留视觉分隔，也不会把两段识别结果粘成一句。
+fn append_segment(body: &mut String, text: &str) {
+    if !body.is_empty() {
+        body.push_str("\n\n────────\n");
+    }
+    body.push_str(text.trim());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_segment, scrolled_offset};
+
+    #[test]
+    fn scroll_beyond_bottom_is_clamped_in_the_same_frame() {
+        assert_eq!(scrolled_offset(100.0, 20.0, 100.0), 100.0);
+        assert_eq!(scrolled_offset(0.0, -20.0, 100.0), 0.0);
+        assert_eq!(scrolled_offset(50.0, 10.0, 100.0), 60.0);
+    }
+
+    #[test]
+    fn appended_segments_are_separated_and_trimmed() {
+        let mut body = String::new();
+        append_segment(&mut body, "第一段\n");
+        append_segment(&mut body, "\n第二段");
+        assert_eq!(body, "第一段\n\n────────\n第二段");
+    }
+
+    #[test]
+    fn first_segment_has_no_leading_divider() {
+        let mut body = String::new();
+        append_segment(&mut body, "  只有一段  ");
+        assert_eq!(body, "只有一段");
     }
 }
 

@@ -20,14 +20,22 @@ use std::ffi::c_void;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, CGImageComponentInfo, CGImagePixelFormatInfo,
+    CGBitmapInfo, CGColor, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo, CGImageComponentInfo, CGImagePixelFormatInfo,
 };
 use objc2_quartz_core::{
     CABasicAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CATransaction,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
+
+/// 吸附高亮的 12 根细线：4 条边框 + 8 条角刻线。
+///
+/// 这些线交给合成器移动，不再为悬停窗口往 CPU 画整窗透明补丁。
+struct SnapLayers {
+    border: [Retained<CALayer>; 4],
+    arms: [Retained<CALayer>; 8],
+}
 
 /// 一块常驻像素缓冲 + 挂到图层上的能力。
 pub(crate) struct Presenter {
@@ -39,6 +47,19 @@ pub(crate) struct Presenter {
     height: u32,
     /// BGRA8888（小端内存即 BGRX），与 Skia 的 `ColorType::BGRA8888` 对齐。
     buffer: Vec<u32>,
+    /// 可选的第二层：截图覆盖层的装饰层。底图留在 `layer` 上不动，
+    /// 每次鼠标移动只更新这一层，避免整屏底图反复缩放。
+    decor_layer: Option<Retained<CALayer>>,
+    decor_buffer: Vec<u32>,
+    /// 小区域补丁层：只承载鼠标变化那块的「底图 + 蒙版 + 装饰」。
+    patch_layer: Option<Retained<CALayer>>,
+    patch_buffer: Vec<u32>,
+    patch_size: (u32, u32),
+    /// 十字辅助线交给两个 1px 图层的 frame 移动，不再整屏重绘。
+    cross_v: Option<Retained<CALayer>>,
+    cross_h: Option<Retained<CALayer>>,
+    /// 吸附高亮线层；悬停整窗时也不需要整屏补丁。
+    snap_layers: Option<SnapLayers>,
     /// 底图与像素尺寸的比值（Retina 上是 2.0），`contentsScale` 用它。
     contents_scale: f64,
 }
@@ -56,7 +77,11 @@ impl Presenter {
         contents_scale: f64,
     ) -> Option<Self> {
         let root = window_layer(window)?;
+        // 让根图层真正透明：长截图选区要透出下面的实时页面，
+        // 根图层若被标成不透明，透明像素会按黑底合成。
+        root.setOpaque(false);
         let layer = CALayer::new();
+        layer.setOpaque(false);
         layer.setAnchorPoint(objc2_core_foundation::CGPoint::new(0.0, 0.0));
         // 压在任何非渲染子图层（比如毛玻璃材质层）之上；它们用默认的 0。
         layer.setZPosition(1.0);
@@ -70,8 +95,251 @@ impl Presenter {
             width,
             height,
             buffer: vec![0; (width as usize) * (height as usize)],
+            decor_layer: None,
+            decor_buffer: Vec::new(),
+            patch_layer: None,
+            patch_buffer: Vec::new(),
+            patch_size: (0, 0),
+            cross_v: None,
+            cross_h: None,
+            snap_layers: None,
             contents_scale,
         })
+    }
+
+    /// 给覆盖层加第二层装饰层。底图层保持静态，装饰层每次只画选区框、
+    /// 蒙版、工具栏等小内容。
+    pub(crate) fn enable_decor(&mut self) {
+        if self.decor_layer.is_some() {
+            return;
+        }
+        let layer = CALayer::new();
+        layer.setAnchorPoint(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        // 压在底图层之上；毛玻璃材质层 zPosition 仍是 0。
+        layer.setZPosition(2.0);
+        layer.setGeometryFlipped(true);
+        layer.setContentsScale(self.contents_scale);
+        layer.setFrame(self.root.bounds());
+        self.root.addSublayer(&layer);
+        self.decor_buffer = vec![0; (self.width as usize) * (self.height as usize)];
+        self.decor_layer = Some(layer);
+
+        let patch = CALayer::new();
+        patch.setAnchorPoint(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        patch.setZPosition(3.0);
+        patch.setGeometryFlipped(true);
+        patch.setContentsScale(self.contents_scale);
+        patch.setHidden(true);
+        self.root.addSublayer(&patch);
+        self.patch_layer = Some(patch);
+
+        let white = CGColor::new_srgb(1.0, 1.0, 1.0, 70.0 / 255.0);
+        for (which, vertical) in [(0, true), (1, false)] {
+            let line = CALayer::new();
+            line.setAnchorPoint(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+            line.setZPosition(4.0);
+            line.setGeometryFlipped(true);
+            line.setContentsScale(self.contents_scale);
+            line.setBackgroundColor(Some(&white));
+            line.setHidden(true);
+            self.root.addSublayer(&line);
+            if which == 0 && vertical {
+                self.cross_v = Some(line);
+            } else {
+                self.cross_h = Some(line);
+            }
+        }
+
+        let line = || {
+            let layer = CALayer::new();
+            layer.setAnchorPoint(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+            layer.setZPosition(2.5);
+            layer.setGeometryFlipped(true);
+            layer.setHidden(true);
+            self.root.addSublayer(&layer);
+            layer
+        };
+        self.snap_layers = Some(SnapLayers {
+            border: std::array::from_fn(|_| line()),
+            arms: std::array::from_fn(|_| line()),
+        });
+    }
+
+    /// 装饰层缓冲；调用时自动建层。
+    pub(crate) fn decor_buffer_mut(&mut self) -> &mut [u32] {
+        self.enable_decor();
+        &mut self.decor_buffer
+    }
+
+    /// 补丁层缓冲：尺寸就是脏区，返回的切片正好 `w*h`。
+    pub(crate) fn patch_buffer_mut(&mut self, width: u32, height: u32) -> &mut [u32] {
+        self.enable_decor();
+        let len = width as usize * height as usize;
+        if self.patch_size != (width, height) || self.patch_buffer.len() != len {
+            self.patch_size = (width, height);
+            self.patch_buffer.resize(len, 0);
+        }
+        &mut self.patch_buffer
+    }
+
+    /// 只提交脏区。图层 frame 跟着换，旧补丁位置随图层移动自然消失。
+    ///
+    /// frame 和 contents 必须在**同一个** CATransaction 里提交。分开提交时
+    /// Core Animation 会先用新 frame 拉伸旧补丁一帧，拖动选区时看起来就是
+    /// 截图内容在闪动/拉丝。
+    pub(crate) fn present_patch(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        self.enable_decor();
+        let scale = self.contents_scale.max(1.0);
+        let Some(image) = self.layer_image(&self.patch_buffer, width, height) else {
+            return;
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        if let Some(layer) = self.patch_layer.as_ref() {
+            layer.setFrame(objc2_core_foundation::CGRect::new(
+                objc2_core_foundation::CGPoint::new(x as f64 / scale, y as f64 / scale),
+                objc2_core_foundation::CGSize::new(width as f64 / scale, height as f64 / scale),
+            ));
+            layer.setContentsScale(self.contents_scale);
+            // SAFETY: CGImage 是 CALayer.contents 的合法类型；图层会 retain 它，
+            // 这里交出去的引用只需要在本次调用期间有效。
+            unsafe {
+                let obj: &objc2::runtime::AnyObject =
+                    objc2_core_foundation::CFRetained::as_ptr(&image)
+                        .cast::<objc2::runtime::AnyObject>()
+                        .as_ref();
+                layer.setContents(Some(obj));
+            }
+            layer.setHidden(false);
+        }
+        CATransaction::commit();
+    }
+
+    pub(crate) fn hide_patch(&self) {
+        if let Some(layer) = self.patch_layer.as_ref() {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            layer.setHidden(true);
+            CATransaction::commit();
+        }
+    }
+
+    /// 十字线只改两个 1px 图层的 frame，不产生像素上传。
+    pub(crate) fn update_crosshair(&self, visible: bool, cursor: (f32, f32), viewport: (u32, u32)) {
+        let scale = self.contents_scale.max(1.0);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        if let Some(v) = self.cross_v.as_ref() {
+            v.setHidden(!visible);
+            if visible {
+                v.setFrame(objc2_core_foundation::CGRect::new(
+                    objc2_core_foundation::CGPoint::new(cursor.0 as f64 / scale, 0.0),
+                    objc2_core_foundation::CGSize::new(1.0 / scale, viewport.1 as f64 / scale),
+                ));
+            }
+        }
+        if let Some(h) = self.cross_h.as_ref() {
+            h.setHidden(!visible);
+            if visible {
+                h.setFrame(objc2_core_foundation::CGRect::new(
+                    objc2_core_foundation::CGPoint::new(0.0, cursor.1 as f64 / scale),
+                    objc2_core_foundation::CGSize::new(viewport.0 as f64 / scale, 1.0 / scale),
+                ));
+            }
+        }
+        CATransaction::commit();
+    }
+
+    /// 更新吸附高亮：只改 12 个细线图层的 frame/颜色，不上传像素。
+    pub(crate) fn update_snap(&mut self, snap: Option<[u32; 4]>, accent: (u8, u8, u8)) {
+        self.enable_decor();
+        let Some(layers) = self.snap_layers.as_ref() else {
+            return;
+        };
+        let Some([x, y, w, h]) = snap else {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            for layer in layers.border.iter().chain(layers.arms.iter()) {
+                layer.setHidden(true);
+            }
+            CATransaction::commit();
+            return;
+        };
+        let scale = self.contents_scale.max(1.0);
+        let (l, t) = (x as f64 / scale, y as f64 / scale);
+        let (r, b) = ((x + w) as f64 / scale, (y + h) as f64 / scale);
+        let border = 2.0;
+        let arm_width = 4.0;
+        let arm = (f64::from(w.min(h)) * 0.08).clamp(8.0 * scale, 24.0 * scale) / scale;
+        let color = CGColor::new_srgb(
+            f64::from(accent.0) / 255.0,
+            f64::from(accent.1) / 255.0,
+            f64::from(accent.2) / 255.0,
+            200.0 / 255.0,
+        );
+        let solid = CGColor::new_srgb(
+            f64::from(accent.0) / 255.0,
+            f64::from(accent.1) / 255.0,
+            f64::from(accent.2) / 255.0,
+            1.0,
+        );
+
+        let set = |layer: &CALayer, x: f64, y: f64, w: f64, h: f64, color: &CGColor| {
+            layer.setHidden(false);
+            layer.setBackgroundColor(Some(color));
+            layer.setFrame(objc2_core_foundation::CGRect::new(
+                objc2_core_foundation::CGPoint::new(x, y),
+                objc2_core_foundation::CGSize::new(w, h),
+            ));
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        set(
+            &layers.border[0],
+            l,
+            t - border / 2.0,
+            r - l,
+            border,
+            &color,
+        );
+        set(
+            &layers.border[1],
+            l,
+            b - border / 2.0,
+            r - l,
+            border,
+            &color,
+        );
+        set(
+            &layers.border[2],
+            l - border / 2.0,
+            t,
+            border,
+            b - t,
+            &color,
+        );
+        set(
+            &layers.border[3],
+            r - border / 2.0,
+            t,
+            border,
+            b - t,
+            &color,
+        );
+        let corners = [
+            (l, t - arm_width / 2.0, arm, arm_width, true),
+            (l - arm_width / 2.0, t, arm_width, arm, false),
+            (r - arm, t - arm_width / 2.0, arm, arm_width, true),
+            (r - arm_width / 2.0, t, arm_width, arm, false),
+            (l, b - arm_width / 2.0, arm, arm_width, true),
+            (l - arm_width / 2.0, b - arm, arm_width, arm, false),
+            (r - arm, b - arm_width / 2.0, arm, arm_width, true),
+            (r - arm_width / 2.0, b - arm, arm_width, arm, false),
+        ];
+        for (index, (x, y, w, h, _)) in corners.into_iter().enumerate() {
+            set(&layers.arms[index], x, y, w, h, &solid);
+        }
+        CATransaction::commit();
     }
 
     /// 尺寸变了就重建缓冲（少见，只在窗口重排时发生）。
@@ -88,12 +356,26 @@ impl Presenter {
             self.buffer.reserve(len - self.buffer.len());
         }
         self.buffer.resize(len, 0);
+        if self.decor_layer.is_some() {
+            self.decor_buffer.resize(len, 0);
+        }
         // 图层 frame 是隐式可动画属性；不关掉会跟窗口 frame 分两拍落地，
         // 看起来就是「框先缩、图后缩」。
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.layer.setContentsScale(contents_scale);
         self.layer.setFrame(self.root.bounds());
+        if let Some(decor) = self.decor_layer.as_ref() {
+            decor.setContentsScale(contents_scale);
+            decor.setFrame(self.root.bounds());
+        }
+        for line in [self.cross_v.as_ref(), self.cross_h.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            line.setContentsScale(contents_scale);
+            line.setFrame(self.root.bounds());
+        }
         CATransaction::commit();
     }
 
@@ -125,6 +407,11 @@ impl Presenter {
         self.layer.setContentsScale(self.contents_scale);
         self.layer
             .setPosition(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        if let Some(decor) = self.decor_layer.as_ref() {
+            decor.setFrame(bounds);
+            decor.setContentsScale(self.contents_scale);
+            decor.setPosition(objc2_core_foundation::CGPoint::new(0.0, 0.0));
+        }
         CATransaction::commit();
     }
 
@@ -154,27 +441,43 @@ impl Presenter {
         self.layer.addAnimation_forKey(&anim, Some(&key));
     }
 
-    /// 把当前缓冲提交给图层。
+    /// 把当前缓冲提交给底图层。覆盖层之外的面板也走这里。
     pub(crate) fn present(&self) {
-        let len = self.buffer.len() * std::mem::size_of::<u32>();
+        self.present_layer(&self.layer, &self.buffer);
+    }
+
+    /// 提交装饰层。底图层内容保持不变，合成器把两层叠在一起。
+    pub(crate) fn present_decor(&self) {
+        let Some(layer) = self.decor_layer.as_ref() else {
+            return;
+        };
+        self.present_layer(layer, &self.decor_buffer);
+    }
+
+    fn present_layer(&self, layer: &CALayer, buffer: &[u32]) {
+        self.present_layer_image(layer, buffer, self.width, self.height);
+    }
+
+    fn layer_image(
+        &self,
+        buffer: &[u32],
+        width: u32,
+        height: u32,
+    ) -> Option<objc2_core_foundation::CFRetained<CGImage>> {
+        let len = buffer.len() * std::mem::size_of::<u32>();
         // SAFETY: 缓冲在 `Presenter` 生命周期内恒定且不移动（Vec 只在 resize 时换，
         // resize 会重建 CGImage）；释放回调留空，因为内存由我们自己持有。
         let provider = unsafe {
             CGDataProvider::with_data(
                 std::ptr::null_mut(),
-                self.buffer.as_ptr().cast::<c_void>(),
+                buffer.as_ptr().cast::<c_void>(),
                 len,
                 None,
             )
         };
-        let Some(provider) = provider else {
-            tracing::error!("CGDataProvider 创建失败");
-            return;
-        };
+        let provider = provider?;
 
-        let Some(space) = CGColorSpace::new_device_rgb() else {
-            return;
-        };
+        let space = CGColorSpace::new_device_rgb()?;
 
         // BGRA8888（小端序内存里是 B,G,R,A）+ premultiplied first。
         // 这里必须带 alpha：截图本身是不透明的，但贴图和下拉面板有透明区域，
@@ -189,11 +492,11 @@ impl Presenter {
         // SAFETY: provider 指向的缓冲在本次提交期间有效；`CGImage::new` 会 retain provider。
         let image = unsafe {
             CGImage::new(
-                self.width as usize,
-                self.height as usize,
+                width as usize,
+                height as usize,
                 8,
                 32,
-                self.width as usize * 4,
+                width as usize * 4,
                 Some(&space),
                 bitmap_info,
                 Some(&provider),
@@ -202,8 +505,14 @@ impl Presenter {
                 CGColorRenderingIntent::RenderingIntentDefault,
             )
         };
-        let Some(image) = image else {
-            tracing::error!("CGImage 创建失败");
+        let image = image?;
+
+        Some(image)
+    }
+
+    fn present_layer_image(&self, layer: &CALayer, buffer: &[u32], width: u32, height: u32) {
+        let Some(image) = self.layer_image(buffer, width, height) else {
+            tracing::error!("补丁图层 CGImage 创建失败");
             return;
         };
 
@@ -216,7 +525,7 @@ impl Presenter {
             let obj: &objc2::runtime::AnyObject = objc2_core_foundation::CFRetained::as_ptr(&image)
                 .cast::<objc2::runtime::AnyObject>()
                 .as_ref();
-            self.layer.setContents(Some(obj));
+            layer.setContents(Some(obj));
         }
         CATransaction::commit();
     }
@@ -226,7 +535,21 @@ impl Presenter {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         // SAFETY: contents 只是对象引用，传 None 即清空。
-        unsafe { self.layer.setContents(None) };
+        unsafe {
+            self.layer.setContents(None);
+            if let Some(decor) = self.decor_layer.as_ref() {
+                decor.setContents(None);
+            }
+            if let Some(patch) = self.patch_layer.as_ref() {
+                patch.setContents(None);
+            }
+            if let Some(v) = self.cross_v.as_ref() {
+                v.setContents(None);
+            }
+            if let Some(h) = self.cross_h.as_ref() {
+                h.setContents(None);
+            }
+        }
         CATransaction::commit();
     }
 }
