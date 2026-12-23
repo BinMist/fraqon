@@ -1282,6 +1282,12 @@ impl App {
         self.mode = mode;
         self.scene.recording = mode == CaptureMode::RecordArea;
         self.document_path = None;
+        // 唤起截图靠的是 ⌥+字母这类系统热键，键被系统吃掉后覆盖层收不到 ⌥ 松开，
+        // 修饰键状态会一直停在「⌥ 按住」，于是标注态里所有数字键都被当成
+        // ⌥+数字 去改比例，工具条快捷键整批失效。会话开始时把状态清干净。
+        self.modifiers = ModifiersState::empty();
+        self.control_tap_pending = false;
+        self.control_tap_at = None;
         // 先拍一份兜底：抓帧可能失败，失败时覆盖层仍会上屏；
         // 正常抓帧到达后会再重拍一次，跟随最后时刻的形状与位置。
         self.pending_cursor = if self.settings.capture_cursor && mode != CaptureMode::Full {
