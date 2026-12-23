@@ -63,13 +63,13 @@ Fraqon 没有独立官网。下载页、更新清单和插件索引都挂在同�
 同一份包同时发到 GitHub Releases，给海外用户和 `brew`/直链下载用。包必须与 Gitee 侧字节一致，所以**不要单独重新打包**，直接用 `dist/release/` 里的同一批文件：
 
 ```bash
-gh release create v0.1.13 -R BinMist/fraqon \
-  --title "Fraqon 0.1.13" \
+gh release create v0.1.14 -R BinMist/fraqon \
+  --title "Fraqon 0.1.14" \
   --notes-file docs/releases/0.1.13.md \
-  dist/release/Fraqon-0.1.13-arm64.dmg \
-  dist/release/Fraqon-0.1.13-arm64.zip \
-  dist/release/Fraqon-0.1.13-arm64.zip.sha256 \
-  dist/release/Fraqon-0.1.13-arm64.dmg.sha256
+  dist/release/Fraqon-0.1.14-arm64.dmg \
+  dist/release/Fraqon-0.1.14-arm64.zip \
+  dist/release/Fraqon-0.1.14-arm64.zip.sha256 \
+  dist/release/Fraqon-0.1.14-arm64.dmg.sha256
 ```
 
 - GitHub 只做**安装包镜像**；自动更新清单 `updates.json` 仍只托管在 Gitee，应用内的更新检查也只读这一份，避免出现两个版本的「最新版」。
