@@ -3814,7 +3814,7 @@ impl App {
             }
         };
         let (x, y) = crate::output::cursor_position();
-        let origin = Point::new(x, y);
+        let origin = self.pin_cascade_origin(Point::new(x, y));
         let options = self.pin_options();
         match crate::pins::PinWindow::new(event_loop, frame, origin, options) {
             Some(pin) => {
@@ -3824,6 +3824,30 @@ impl App {
             }
             None => tracing::error!("剪贴板贴图建窗失败"),
         }
+    }
+
+    /// 新贴图的落点：和已有贴图重合时往右下错开一点。
+    ///
+    /// 连按 ⌥S 时新贴图会正压着上一张，屏幕上看不出多了一张，接着关掉一张
+    /// 又露出下面那张——很像「贴图关了又回来」。错开一格就一目了然了。
+    fn pin_cascade_origin(
+        &self,
+        mut origin: Point<fraqon_pin::Logical>,
+    ) -> Point<fraqon_pin::Logical> {
+        const STEP: f64 = 24.0;
+        const MIN_GAP: f64 = 8.0;
+        // 最多错开 6 次；再重就认了，反正总有地方落。
+        for _ in 0..6 {
+            let clash = self.pins.iter().any(|pin| {
+                let o = pin.state.origin();
+                (o.x - origin.x).abs() < MIN_GAP && (o.y - origin.y).abs() < MIN_GAP
+            });
+            if !clash {
+                break;
+            }
+            origin = Point::new(origin.x + STEP, origin.y + STEP);
+        }
+        origin
     }
 
     /// ⌥H：全部贴图一起藏起来 / 一起露出来。
@@ -10405,24 +10429,44 @@ mod tests {
 
         // 全局坐标压在框线上：必须换算出缩放方向，而不是抓手。
         assert_eq!(
-            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 302.0, 450.0 + 160.0)),
+            super::annotate_corner_at(
+                &annotator,
+                selection,
+                Point::new(600.0 + 302.0, 450.0 + 160.0)
+            ),
             Some(ResizeCorner::Right)
         );
         assert_eq!(
-            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 200.0, 450.0 + 222.0)),
+            super::annotate_corner_at(
+                &annotator,
+                selection,
+                Point::new(600.0 + 200.0, 450.0 + 222.0)
+            ),
             Some(ResizeCorner::Bottom)
         );
         assert_eq!(
-            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 301.0, 450.0 + 221.0)),
+            super::annotate_corner_at(
+                &annotator,
+                selection,
+                Point::new(600.0 + 301.0, 450.0 + 221.0)
+            ),
             Some(ResizeCorner::BottomRight)
         );
         // 框内空白、以及离框很远的地方仍然是抓手 / 无缩放。
         assert_eq!(
-            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 200.0, 450.0 + 150.0)),
+            super::annotate_corner_at(
+                &annotator,
+                selection,
+                Point::new(600.0 + 200.0, 450.0 + 150.0)
+            ),
             None
         );
         assert_eq!(
-            super::annotate_corner_at(&annotator, selection, Point::new(600.0 + 20.0, 450.0 + 20.0)),
+            super::annotate_corner_at(
+                &annotator,
+                selection,
+                Point::new(600.0 + 20.0, 450.0 + 20.0)
+            ),
             None
         );
     }

@@ -8,6 +8,7 @@
 #[cfg(target_os = "macos")]
 mod document;
 mod drag;
+mod firstmouse;
 mod history;
 #[cfg(target_os = "macos")]
 mod macos;

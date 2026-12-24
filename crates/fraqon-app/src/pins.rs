@@ -103,6 +103,9 @@ impl PinWindow {
             // 贴图内容不透明时这层被完全盖住；只有降到半透明才看得见。
             crate::vibrancy::install_rounded(&window, 0.0, options.corner);
         }
+        // 贴图通常挂在别人的窗口上面，那时 App 不在前台：不装这条，
+        // 第一下点击只会把 App 拉起来，× 和拖拽都得点两下。
+        crate::firstmouse::install(&window);
         pin.apply_space_behavior(options.single_space);
         pin.render();
         Some(pin)
