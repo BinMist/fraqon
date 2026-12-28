@@ -227,6 +227,9 @@ pub(crate) enum AppEvent {
     OpenMarket,
     /// 检查更新（About 页按钮）。
     CheckUpdate,
+    /// 整屏像素按需补齐的结果：抓帧线程只带回原生 CGImage，像素由另一条
+    /// 线程补（24 MB 的 BGRA→RGBA 重排不进「帧到达」）。
+    FramePixels(std::sync::Arc<[u8]>),
     /// 用户点了「立即更新」：下载 + 校验 + 解包。
     UpdateInstall(crate::updates::Release),
     /// 更新包下载进度 0–100（后台线程每读到一次文件大小就报一次）。
@@ -617,9 +620,26 @@ struct ToolbarDrag {
     bar: skia_safe::Rect,
 }
 
+/// 上一次截图会话收尾时留下的覆盖层（窗口 + 图层），留给下一次复用。
+///
+/// 覆盖层每个会话几乎都是「同一块屏、同一缩放」的全屏窗口，`create_window`
+/// 加取 `CAMetalLayer` 在冷启要 300 ms 级、热态也要 10 ms 级，而这段正好卡在
+/// 「按下快捷键 → 看到蒙版」上。窗口留着不销毁，下次尺寸一致就直接拿回来。
+struct SpareOverlay {
+    window: Arc<Window>,
+    presenter: Presenter,
+    size: winit::dpi::PhysicalSize<u32>,
+    scale: f64,
+}
+
 struct App {
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
+    /// 上次会话留下的覆盖层，见 [`SpareOverlay`]。
+    overlay_spare: Option<SpareOverlay>,
+    /// 本次会话的窗口号是不是那张截图覆盖层。只有它才值得留成 `overlay_spare`
+    /// ——「打开标注文档」也会占 `window`/`presenter`，那份尺寸不是整屏。
+    capture_window_id: Option<winit::window::WindowId>,
     renderer: Option<OverlayRenderer>,
     /// 底图（冻结帧那层）是否需要重画。底图是静态的，只有新帧到达或窗口
     /// 尺寸变化时才置脏；鼠标拖动只重画上面的装饰层。
@@ -839,6 +859,8 @@ impl App {
         Self {
             window: None,
             presenter: None,
+            overlay_spare: None,
+            capture_window_id: None,
             renderer: None,
             base_dirty: true,
             scrim_dirty: true,
@@ -1342,22 +1364,36 @@ impl App {
             self.display_index
         );
 
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title("Fraqon")
-                        .with_inner_size(size)
-                        .with_decorations(false)
-                        .with_resizable(false)
-                        .with_window_level(WindowLevel::AlwaysOnTop)
-                        // 长截图时选区要变成真正的透明洞，露出下面滚动的页面；
-                        // 不透明窗口会把洞填成黑色。
-                        .with_transparent(true)
-                        .with_visible(false),
-                )
-                .expect("create overlay window"),
-        );
+        // 上一张截图留下的覆盖层，尺寸与缩放对得上就直接复用（见 `SpareOverlay`）。
+        let spare = self.overlay_spare.take().filter(|spare| {
+            spare.size == size && (spare.scale - self.scale).abs() < f64::EPSILON
+        });
+        let (window, presenter) = match spare {
+            Some(spare) => {
+                tracing::debug!("复用上次的覆盖层窗口");
+                (spare.window, Some(spare.presenter))
+            }
+            None => {
+                let window = Arc::new(
+                    event_loop
+                        .create_window(
+                            Window::default_attributes()
+                                .with_title("Fraqon")
+                                .with_inner_size(size)
+                                .with_decorations(false)
+                                .with_resizable(false)
+                                .with_window_level(WindowLevel::AlwaysOnTop)
+                                // 长截图时选区要变成真正的透明洞，露出下面滚动的页面；
+                                // 不透明窗口会把洞填成黑色。
+                                .with_transparent(true)
+                                .with_visible(false),
+                        )
+                        .expect("create overlay window"),
+                );
+                let presenter = Presenter::new(&window, size.width, size.height, self.scale);
+                (window, presenter)
+            }
+        };
         // 系统光标在整段截图会话里保持隐藏，只由画布绘制当前状态的光标。
         // 光标只由系统绘制；这里不要再画布自绘，否则会看到两个鼠标。
         // 系统光标，和画布光标叠成两个——这里以及后续交互都不要再调用它。
@@ -1365,7 +1401,6 @@ impl App {
         // 记下此刻的前台 App：覆盖层会暂时借用前台，收尾时把焦点还回去。
         self.return_pid = Self::frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32);
 
-        let presenter = Presenter::new(&window, size.width, size.height, self.scale);
         if presenter.is_none() {
             tracing::error!("取窗口图层失败，覆盖层可能无法上屏");
         }
@@ -1415,6 +1450,7 @@ impl App {
         // 这样抓帧端理论上可以不再枚举本进程窗口（省 30+ ms），
         // 只用 `exclude_window` 兜底。
         hide_window_from_capture(&window);
+        self.capture_window_id = Some(window.id());
         self.window = Some(window);
         // 覆盖层在的时候，全局热键先摘掉：否则 ⌥1–4 会在改比例的同时又触发
         // 「预设区域 / 重复上次 / 长截图 / 多窗口」，热键分发被抢一次。
@@ -1611,6 +1647,31 @@ impl App {
         })
     }
 
+    /// 命中窗口有没有被别的窗口压住。
+    ///
+    /// 窗口模式要单独抓一份「干净窗口内容」，是因为屏幕底图里可能压着别的
+    /// 窗口——直接裁会把遮挡物带进成品。但绝大多数时候用户选的就是屏幕上
+    /// 完整可见的那块窗口，这一趟 145 ms 的独立抓图纯属白等。
+    ///
+    /// `window_hits` 是前到后顺序：排在这个窗口前面的，就是压在它上面的。
+    /// 只要它们与窗口矩形没有真实重叠，屏幕裁剪本身就是干净的。
+    fn window_hit_is_occluded(&self, target: &WindowHit) -> bool {
+        // 排查开关：强制按「被遮挡」处理，用来核对独立抓图那条路没坏。
+        if std::env::var_os("FRAQON_FORCE_OCCLUDED").is_some() {
+            return true;
+        }
+        let hits = crate::snap::window_hits(0);
+        let Some(index) = hits.iter().position(|hit| hit.id == target.id) else {
+            // 列表里找不到（窗口刚关掉、或枚举时机不同）：保守按被遮挡处理。
+            return true;
+        };
+        hits[..index].iter().any(|hit| {
+            hit.rect
+                .intersection(&target.rect)
+                .is_some_and(|overlap| !overlap.is_empty())
+        })
+    }
+
     /// 上次确认的选区换算到当前屏的窗口坐标。
     ///
     /// 存的是全局坐标，换屏之后要平移；和当前屏没交集就返回 `None`，
@@ -1653,8 +1714,31 @@ impl App {
         if let Some(presenter) = self.presenter.as_ref() {
             presenter.clear();
         }
+        // 覆盖层留在手边给下一次复用：同尺寸同缩放时省掉建窗与取图层
+        // （`create_window` 冷启 300 ms 级、热态 10 ms 级，全压在「按下快捷键
+        // → 看到蒙版」上）。只认截图那张窗口，标注文档窗不参与。
+        let is_capture_window = self
+            .window
+            .as_ref()
+            .is_some_and(|window| Some(window.id()) == self.capture_window_id);
+        let kept = match (self.window.take(), self.presenter.take()) {
+            (Some(window), Some(presenter)) if is_capture_window => Some(SpareOverlay {
+                window,
+                presenter,
+                size: self.size,
+                scale: self.scale,
+            }),
+            (window, presenter) => {
+                // 拿不全（或不是截图窗口）就不留：下次重建比留着残缺状态省事。
+                self.window = window;
+                self.presenter = presenter;
+                None
+            }
+        };
+        self.overlay_spare = kept;
         self.presenter = None;
         self.window = None;
+        self.capture_window_id = None;
         self.renderer = None;
         // 会话结束，把前台交还给按快捷键时正在用的那个 App，别让它丢掉焦点。
         if let Some(pid) = self.return_pid.take() {
@@ -1737,7 +1821,9 @@ impl App {
         // 75 ms 左右。以前是在整屏帧回来之后才串行发起，等于白等一趟；
         // 现在和整屏抓帧并行跑，帧回来时通常已经就绪。
         let window_job = if self.mode == CaptureMode::WindowUnderCursor {
-            self.window_hit_under_cursor().map(|hit| {
+            self.window_hit_under_cursor()
+                .filter(|hit| self.window_hit_is_occluded(hit))
+                .map(|hit| {
                 let px = fraqon_core::Size::new(
                     (hit.rect.size.width * self.scale).round(),
                     (hit.rect.size.height * self.scale).round(),
@@ -1769,6 +1855,84 @@ impl App {
                 t_send.elapsed()
             );
         });
+    }
+
+    /// 把补齐的整屏像素装回去：`self.frame`、`scene.backdrop` 与渲染器底图。
+    ///
+    /// 抓帧只带回原生 CGImage（`frame.rgba` 为空），像素是另一条线程补的，
+    /// 也可能由 `ensure_frame_pixels` 在需要前同步补。两条路都走这里，
+    /// 保持「谁填、填到哪」只有一处。
+    fn install_frame_pixels(&mut self, rgba: std::sync::Arc<[u8]>) -> bool {
+        let Some(frame) = self.frame.as_ref() else {
+            return false;
+        };
+        if !frame.rgba.is_empty() {
+            return true;
+        }
+        let expected = frame.expected_byte_len();
+        if rgba.len() != expected {
+            tracing::warn!("整屏像素长度不符：{} != {expected}", rgba.len());
+            return false;
+        }
+        let width = frame.size.width as u32;
+        let height = frame.size.height as u32;
+        self.frame = Some(Frame {
+            size: frame.size,
+            scale: frame.scale,
+            rgba: std::sync::Arc::clone(&rgba),
+        });
+        self.scene.backdrop = Some(Backdrop {
+            width,
+            height,
+            rgba: std::sync::Arc::clone(&rgba),
+        });
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_backdrop(self.scene.backdrop.as_ref());
+        }
+        true
+    }
+
+    /// 真正要用整屏像素之前调用（导出裁剪、窗口贴回、OCR、长截图、贴图）。
+    ///
+    /// 返回 false 表示底图不可用（没有帧、也没有原生图）——调用方该按
+    /// 「没有底图」处理，而不是拿空缓冲去算。
+    fn ensure_frame_pixels(&mut self) -> bool {
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|frame| !frame.rgba.is_empty())
+        {
+            return true;
+        }
+        let Some(native) = self.base_native.as_ref() else {
+            return false;
+        };
+        match fraqon_capture_mac::rgba_from_ptr(native.as_ptr()) {
+            Ok(bytes) => {
+                let rgba: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes.into_boxed_slice());
+                self.install_frame_pixels(rgba)
+            }
+            Err(e) => {
+                tracing::warn!("整屏像素补齐失败：{e}");
+                false
+            }
+        }
+    }
+
+    /// 补像素线程回来了：装上，并把依赖底图的东西补画一遍。
+    fn handle_frame_pixels(&mut self, rgba: std::sync::Arc<[u8]>) {
+        if !self.install_frame_pixels(rgba) {
+            return;
+        }
+        // 放大镜、取色、窗口贴回都靠 `scene.backdrop`，底图这时才算齐。
+        if self.mode == CaptureMode::WindowUnderCursor
+            && let Some(hit) = self.window_hit_under_cursor()
+            && self.window_hit_is_occluded(&hit)
+        {
+            self.replace_window_backdrop(hit.id, hit.rect);
+        }
+        self.base_dirty = true;
+        self.paint();
     }
 
     fn handle_frame(
@@ -1804,7 +1968,10 @@ impl App {
         if let Some(started) = self.trigger_at {
             tracing::debug!("主线程收到帧 {:?}", started.elapsed());
         }
-                self.scene.backdrop = Some(Backdrop {
+                // 像素可能还在补（`frame.rgba` 为空，底图走原生 CGImage）：
+                // 这时先把底图留空，等 `FramePixels` 回来再补上。放大镜、取色
+                // 都靠 `scene.backdrop`，没有它自然不画，不会崩。
+                self.scene.backdrop = (!frame.rgba.is_empty()).then(|| Backdrop {
                     width: frame.size.width as u32,
                     height: frame.size.height as u32,
                     rgba: frame.rgba.clone(),
@@ -1815,6 +1982,26 @@ impl App {
                     .as_ref()
                     .and_then(|capture| capture.native_image());
                 self.backdrop_patched = false;
+                // 整屏像素留空了：另开一条线程补，别占着「帧到达 → 可交互」这段。
+                if frame.rgba.is_empty()
+                    && let Some(native) = self.base_native.as_ref()
+                {
+                    let native = std::sync::Arc::clone(native);
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let t = Instant::now();
+                        match fraqon_capture_mac::rgba_from_ptr(native.as_ptr()) {
+                            Ok(bytes) => {
+                                tracing::debug!("补整屏像素 {:?}", t.elapsed());
+                                let _ = proxy
+                                    .send_event(AppEvent::FramePixels(std::sync::Arc::from(
+                                        bytes.into_boxed_slice(),
+                                    )));
+                            }
+                            Err(e) => tracing::warn!("补整屏像素失败：{e}"),
+                        }
+                    });
+                }
                 let t_backdrop = std::time::Instant::now();
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_backdrop(self.scene.backdrop.as_ref());
@@ -1868,7 +2055,15 @@ impl App {
                     None
                 };
                 if let Some(hit) = window_hit {
-                    self.replace_window_backdrop(hit.id, hit.rect);
+                    if self.window_hit_is_occluded(&hit) {
+                        // 贴干净窗口要逐像素比对 alpha，先确保整屏像素在手上
+                        // （窗口模式本来就在等窗口图，这点补齐成本无关紧要）。
+                        self.ensure_frame_pixels();
+                        self.replace_window_backdrop(hit.id, hit.rect);
+                    } else {
+                        // 窗口完整可见：屏幕底图裁出来就是干净的，不用等窗口图。
+                        tracing::debug!("窗口无遮挡，跳过独立抓图（屏幕裁剪即成品）");
+                    }
                 }
                 // 覆盖层出现前光标可能一直没动，不会产生 CursorMoved；这里主动
                 // 按当前光标预取一次窗口，保证「唤醒后直接点窗口」也能选中。
@@ -2796,6 +2991,8 @@ impl App {
 
     /// 按给定选区识别底图。工具栏的 OCR、固定区域复用的都走这里。
     fn ocr_rect(&mut self, rect: Rect<Logical>) {
+        // OCR 要真的读像素：整屏帧的像素可能还在异步补，这里先补到位。
+        self.ensure_frame_pixels();
         self.selection_logical = Some(rect);
         let Some(frame) = self.frame.as_ref() else {
             return;
@@ -3121,6 +3318,7 @@ impl App {
 
     /// 多窗口拼图：按选中顺序竖着排一列，窗口之间留 16 pt 透明缝。
     fn commit_multi(&mut self, event_loop: &ActiveEventLoop) {
+        self.ensure_frame_pixels();
         let Some(frame) = self.composed_multi() else {
             tracing::warn!("多窗口拼图失败");
             self.end_capture();
@@ -3795,6 +3993,8 @@ impl App {
     /// 滚动靠合成滚轮事件打给光标所在的应用窗口，所以覆盖层必须先隐藏，
     /// 否则滚轮全被自己的窗口吃掉。
     fn start_long(&mut self, rect: Rect<Logical>) {
+        // 拼接全程都在裁整屏像素，开始前先补到位。
+        self.ensure_frame_pixels();
         // 长截图靠合成滚轮事件驱动页面滚动，macOS 要求进程有「辅助功能」权限。
         // 没有权限时先明确引导，不能静默输出一张只有首屏的短图。
         let system = MacSystem::new();
@@ -3932,6 +4132,7 @@ impl App {
     /// 贴图窗位置取剪贴区域的屏幕坐标，所以钉住的图和原来的画面完全重合，
     /// 用户不会看到它「跳」到别处。
     fn pin_capture(&mut self, event_loop: &ActiveEventLoop) {
+        self.ensure_frame_pixels();
         let Some(rect) = self.selection_logical else {
             return;
         };
@@ -5999,6 +6200,11 @@ impl App {
     }
 
     fn commit(&mut self, event_loop: &ActiveEventLoop, rect: fraqon_core::geometry::Rect<Logical>) {
+        if self.mode != CaptureMode::RecordArea {
+            // 导出要真的裁像素：整屏帧的像素可能还在异步补，这里先补到位
+            // （用户从按下快捷键到按 Enter，通常早就补完了，这一步是兜底）。
+            self.ensure_frame_pixels();
+        }
         if self.mode == CaptureMode::RecordArea {
             // 选区是窗口坐标，录屏要全局坐标。
             let (ox, oy) = self.display_origin;
@@ -7004,6 +7210,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
             AppEvent::Frame(result) => self.handle_frame(event_loop, result),
+            AppEvent::FramePixels(rgba) => self.handle_frame_pixels(rgba),
             AppEvent::WindowClean(result) => match result {
                 Ok(clean) => {
                     tracing::debug!(

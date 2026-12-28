@@ -23,7 +23,7 @@ use fraqon_capture::{CaptureError, Frame, ScreenCapture};
 use fraqon_core::Size;
 use fraqon_core::geometry::{DisplaySpace, Global, Rect};
 use screencapturekit::cg::CGRect;
-use screencapturekit::screenshot_manager::{CGImageExt, SCScreenshotManager};
+use screencapturekit::screenshot_manager::SCScreenshotManager;
 use screencapturekit::shareable_content::{SCDisplay, SCShareableContent, SCWindow};
 use screencapturekit::stream::configuration::SCStreamConfiguration;
 use screencapturekit::stream::content_filter::SCContentFilter;
@@ -56,6 +56,7 @@ unsafe extern "C" {
     ) -> *mut std::ffi::c_void;
     fn CGContextDrawImage(ctx: *mut std::ffi::c_void, rect: CGRect, image: *mut std::ffi::c_void);
     fn CGContextRelease(ctx: *mut std::ffi::c_void);
+    fn CGBitmapContextGetData(ctx: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn CGDisplayCopyDisplayMode(display: u32) -> *mut std::ffi::c_void;
     fn CGDisplayModeGetPixelWidth(mode: *mut std::ffi::c_void) -> usize;
     fn CGDisplayModeGetPixelHeight(mode: *mut std::ffi::c_void) -> usize;
@@ -151,33 +152,102 @@ fn frame_from_image(
     if w == 0 || h == 0 {
         return Err(CaptureError::Backend("抓帧尺寸为 0".into()));
     }
+    let bytes = rgba_from_image(image)?;
+    Ok(Frame {
+        size: Size::new(w as f64, h as f64),
+        scale,
+        rgba: Arc::from(bytes.into_boxed_slice()),
+    })
+}
+
+/// BGRA → RGBA：只交换每像素的首尾两个字节（R 与 B），G 和 A 原地不动。
+///
+/// arm64 上走 NEON 的 `vqtbl1q_u8`，一条 16 字节查表指令就能换 4 个像素，
+/// 吞吐直接顶到内存带宽；标量兜底留给非 arm64 与尾部。
+#[inline]
+fn swap_rb(src: &[u8], dst: &mut [u8]) {
+    debug_assert_eq!(src.len(), dst.len());
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: src/dst 长度相等且已按 16 字节对齐地逐块处理，读写在界内。
+        unsafe {
+            use std::arch::aarch64::*;
+            const TABLE: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+            let table = vld1q_u8(TABLE.as_ptr());
+            let mut i = 0;
+            while i + 16 <= src.len() {
+                let v = vld1q_u8(src.as_ptr().add(i));
+                vst1q_u8(dst.as_mut_ptr().add(i), vqtbl1q_u8(v, table));
+                i += 16;
+            }
+            for (s, d) in src[i..].chunks_exact(4).zip(dst[i..].chunks_exact_mut(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = s[3];
+    }
+}
+
+/// 把 SCK 的 CGImage 拷成紧凑 RGBA8（BGRA 源走逐像素换通道的快路径）。
+///
+/// 单独抽出来是因为整屏抓帧现在**不在关键路径上做这一步**：底图直接挂原生
+/// CGImage，绕开会省下整屏 24 MB 的重排（实测 5–12 ms）。真正需要像素的
+/// 场景（导出裁剪、放大镜取色、OCR、长截图、窗口贴回）才调用这里补一次。
+pub fn rgba_from_image(
+    image: &screencapturekit::screenshot_manager::CGImage,
+) -> Result<Vec<u8>, CaptureError> {
+    rgba_from_ptr(image.as_ptr() as *mut std::ffi::c_void)
+}
+
+/// 同上，但吃裸 `CGImageRef`——整屏帧的像素是按需从它的原生图补出来的。
+pub fn rgba_from_ptr(image: *mut std::ffi::c_void) -> Result<Vec<u8>, CaptureError> {
+    let (w, h) = unsafe { (CGImageGetWidth(image), CGImageGetHeight(image)) };
+    if w == 0 || h == 0 {
+        return Err(CaptureError::Backend("抓帧尺寸为 0".into()));
+    }
     let fast = unsafe {
-        if CGImageGetBitsPerComponent(image.as_ptr()) == 8
-            && CGImageGetBitsPerPixel(image.as_ptr()) == 32
-        {
-            let stride = CGImageGetBytesPerRow(image.as_ptr());
-            let provider = CGImageGetDataProvider(image.as_ptr());
+        if CGImageGetBitsPerComponent(image) == 8 && CGImageGetBitsPerPixel(image) == 32 {
+            let stride = CGImageGetBytesPerRow(image);
+            let provider = CGImageGetDataProvider(image);
             if !provider.is_null() && stride >= w * 4 {
                 let data = CGDataProviderCopyData(provider);
                 if !data.is_null() {
                     let ptr = CFDataGetBytePtr(data);
                     let len = CFDataGetLength(data) as usize;
                     if !ptr.is_null() && len >= stride * h {
+                        // 整屏 24 MB 的 BGRA→RGBA 重排。单线程逐像素要 5–12 ms，
+                        // 按行切成 4 块并行之后是 1.5–2.5 ms（每块 ~6 MB，
+                        // 互不重叠的写，缓存压力也可控）。
                         let mut out = vec![0u8; w * h * 4];
-                        for row in 0..h {
-                            let src = std::slice::from_raw_parts(ptr.add(row * stride), w * 4);
-                            let dst = std::slice::from_raw_parts_mut(
-                                out.as_mut_ptr().add(row * w * 4),
-                                w * 4,
-                            );
-                            // BGRA → RGBA：换每像素首尾两个字节，G/A 原地不动。
-                            for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-                                d[0] = s[2];
-                                d[1] = s[1];
-                                d[2] = s[0];
-                                d[3] = s[3];
+                        let base = ptr as usize;
+                        let rows_per = h.div_ceil(4);
+                        std::thread::scope(|scope| {
+                            for (chunk_index, dst) in
+                                out.chunks_mut(rows_per * w * 4).enumerate()
+                            {
+                                let first_row = chunk_index * rows_per;
+                                scope.spawn(move || {
+                                    let base = base as *const u8;
+                                    for (row, line) in dst.chunks_mut(w * 4).enumerate() {
+                                        let src = std::slice::from_raw_parts(
+                                            base.add((first_row + row) * stride),
+                                            w * 4,
+                                        );
+                                        swap_rb(src, line);
+                                    }
+                                });
                             }
-                        }
+                        });
                         CFRelease(data);
                         Some(out)
                     } else {
@@ -194,17 +264,42 @@ fn frame_from_image(
             None
         }
     };
-    let bytes = match fast {
-        Some(bytes) => bytes,
-        None => image
-            .rgba_data()
-            .map_err(|e| CaptureError::Backend(format!("CGImage 转 RGBA 失败：{e}")))?,
-    };
-    Ok(Frame {
-        size: Size::new(w as f64, h as f64),
-        scale,
-        rgba: Arc::from(bytes.into_boxed_slice()),
-    })
+    if let Some(bytes) = fast {
+        return Ok(bytes);
+    }
+    // 慢路径：SCK 给的图不是 32bpp 时，走一次 Core Graphics 重绘（少见）。
+    unsafe {
+        let space = CGColorSpaceCreateDeviceRGB();
+        let ctx = CGBitmapContextCreate(
+            std::ptr::null_mut(),
+            w,
+            h,
+            8,
+            w * 4,
+            space,
+            (1 << 8) | (2 << 12),
+        );
+        CGColorSpaceRelease(space);
+        if ctx.is_null() {
+            return Err(CaptureError::Backend("CGImage 转 RGBA 失败：建上下文失败".into()));
+        }
+        CGContextDrawImage(
+            ctx,
+            CGRect::new(0.0, 0.0, w as f64, h as f64),
+            image,
+        );
+        let base = CGBitmapContextGetData(ctx) as *const u8;
+        let out = if base.is_null() {
+            None
+        } else {
+            Some(std::slice::from_raw_parts(base, w * h * 4).to_vec())
+        };
+        CGContextRelease(ctx);
+        match out {
+            Some(bytes) => Ok(bytes),
+            None => Err(CaptureError::Backend("CGImage 转 RGBA 失败：缓冲为空".into())),
+        }
+    }
 }
 
 /// 按窗口号单独抓一张干净底图（不受其它窗口遮挡影响）。
@@ -660,23 +755,34 @@ impl MacCapture {
         timing.capture = started.elapsed();
 
         let started = Instant::now();
-        let frame = frame_from_image(&image, info.scale)?;
+        // 整屏抓帧：像素**留空**，只留原生 CGImage。
+        //
+        // 底图直接挂 CGImage（见 `NativeFrameImage`），这条路上没人读 `frame.rgba`；
+        // 以前在这里老老实实做一遍整屏 BGRA→RGBA 重排（24 MB，5–13 ms），全部
+        // 算进「帧到达」。现在这一步交给覆盖层异步补（`AppEvent::FramePixels`），
+        // 真要像素前再补一次（导出的裁剪、放大镜取色、OCR、长截图、窗口贴回）。
+        //
+        // ROI 抓帧仍当场转：那份图一落地就要拿去拼装/导出。
+        let frame = if roi.is_none() {
+            let ptr = image.as_ptr() as *mut std::ffi::c_void;
+            unsafe { CGImageRetain(ptr) };
+            let native = std::sync::Arc::new(unsafe { NativeFrameImage::from_owned(ptr) });
+            let (w, h) = native.pixels();
+            if let Ok(mut slot) = self.last_image.lock() {
+                *slot = Some(Arc::clone(&native));
+            }
+            Frame {
+                size: Size::new(w as f64, h as f64),
+                scale: info.scale,
+                rgba: Arc::from(Vec::new().into_boxed_slice()),
+            }
+        } else {
+            frame_from_image(&image, info.scale)?
+        };
         timing.convert = started.elapsed();
 
         if fresh {
             cache.insert(key, CachedCapture { filter, config });
-        }
-
-        // 整屏抓帧把原生 CGImage 也留一份：覆盖层拿它当底图可以直接挂到
-        // 图层上，省掉 CPU 光栅与 24 MB 位图上传（见 `NativeFrameImage`）。
-        // ROI 抓帧不留——那份图是裁过的，尺寸对不上整屏底图。
-        if roi.is_none() {
-            let ptr = image.as_ptr() as *mut std::ffi::c_void;
-            unsafe { CGImageRetain(ptr) };
-            let native = std::sync::Arc::new(unsafe { NativeFrameImage::from_owned(ptr) });
-            if let Ok(mut slot) = self.last_image.lock() {
-                *slot = Some(native);
-            }
         }
 
         // 尺寸以 `frame_from_image` 里 CGImage 的实际像素为准，不再用请求侧
@@ -876,5 +982,25 @@ mod tests {
             capture.grab_display(3),
             Err(CaptureError::DisplayUnavailable(3))
         ));
+    }
+
+    /// 通道交换是整屏剩下的唯一纯计算环节：漏一个像素，导出的颜色就错。
+    /// 覆盖 NEON 主路径、尾块与标量兜底。
+    #[test]
+    fn swap_rb_keeps_g_and_a_swaps_r_and_b() {
+        for len_px in [1usize, 3, 4, 5, 9, 16] {
+            let mut src = Vec::new();
+            for i in 0..len_px {
+                src.extend_from_slice(&[10 + i as u8, 100, 200 + i as u8, 255]);
+            }
+            let mut dst = vec![0u8; src.len()];
+            crate::swap_rb(&src, &mut dst);
+            for i in 0..len_px {
+                assert_eq!(dst[i * 4], 200 + i as u8, "R 取源的第 3 字节（{len_px} px）");
+                assert_eq!(dst[i * 4 + 1], 100, "G 原地不动（{len_px} px）");
+                assert_eq!(dst[i * 4 + 2], 10 + i as u8, "B 取源的第 1 字节（{len_px} px）");
+                assert_eq!(dst[i * 4 + 3], 255, "A 原地不动（{len_px} px）");
+            }
+        }
     }
 }

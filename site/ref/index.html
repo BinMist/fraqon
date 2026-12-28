@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Fermon — 本地优先的 macOS 写作工作台</title>
+<meta name="description" content="Fermon 是一个 macOS 上的本地优先笔记与知识库应用：Markdown 是唯一格式，双向链接织出知识网，插件与主题照常生长。没有账号，没有云端。" />
+<link rel="icon" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/APhPbdBWPohD5JxnaUUc9VPonKB" />
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap" />
+<style>
+  :root{
+    --paper:#FCFAF6;
+    --paper-2:#F5F2EC;
+    --ink:#12293D;
+    --ink-2:#566472;
+    --ink-3:#8A96A1;
+    --line:#E7E1D6;
+    --line-2:#EFEAE1;
+    --accent:#0FA3D4;
+    --accent-2:#0B7CA0;
+    --accent-soft:#E4F5FB;
+    --dark:#0D1B26;
+    --shadow:0 1px 2px rgba(18,41,61,.04), 0 12px 32px -12px rgba(18,41,61,.16);
+    --shadow-lg:0 2px 6px rgba(18,41,61,.05), 0 30px 70px -24px rgba(18,41,61,.28);
+    --sans:"Noto Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    --mono:"SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--paper); color:var(--ink);
+    font-family:var(--sans); font-size:16px; line-height:1.7;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit; text-decoration:none}
+  img{max-width:100%; display:block}
+  .wrap{width:min(1160px, calc(100% - 48px)); margin:0 auto}
+
+  /* ---------- 顶栏 ---------- */
+  .nav{
+    position:sticky; top:0; z-index:50;
+    background:rgba(252,250,246,.84);
+    backdrop-filter:saturate(160%) blur(14px);
+    -webkit-backdrop-filter:saturate(160%) blur(14px);
+    border-bottom:1px solid var(--line-2);
+  }
+  .nav__in{display:flex; align-items:center; gap:28px; height:64px}
+  .brand{display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:-.01em}
+  .brand img{width:28px; height:28px}
+  .brand span{font-size:17px}
+  .nav__links{display:flex; gap:26px; margin-left:auto; font-size:14.5px; color:var(--ink-2)}
+  .nav__links a{position:relative; padding:4px 0; transition:color .18s}
+  .nav__links a:hover{color:var(--ink)}
+  .nav__links a.on{color:var(--ink); font-weight:500}
+  .nav__links a.on::after{content:""; position:absolute; left:0; right:0; bottom:-2px; height:2px; background:var(--accent); border-radius:2px}
+  .btn{
+    display:inline-flex; align-items:center; justify-content:center; gap:8px;
+    height:44px; padding:0 22px; border-radius:12px; border:1px solid transparent;
+    font-family:inherit; font-size:15px; font-weight:500; cursor:pointer;
+    transition:transform .16s ease, box-shadow .2s ease, background .2s ease, border-color .2s;
+  }
+  .btn:active{transform:translateY(1px)}
+  .btn--primary{background:var(--ink); color:#fff; box-shadow:0 6px 18px -8px rgba(18,41,61,.5)}
+  .btn--primary:hover{background:#1B3A53; box-shadow:0 10px 26px -10px rgba(18,41,61,.55)}
+  .btn--ghost{background:transparent; color:var(--ink); border-color:var(--line)}
+  .btn--ghost:hover{background:#fff; border-color:#D8D1C4}
+  .btn--sm{height:36px; padding:0 16px; font-size:14px; border-radius:10px}
+
+  /* ---------- Hero ---------- */
+  .hero{padding:80px 0 60px; position:relative; overflow:hidden}
+  .hero::before{
+    content:""; position:absolute; inset:-30% 42% 30% -18%; z-index:0; pointer-events:none;
+    background:radial-gradient(58% 58% at 50% 50%, rgba(15,163,212,.10), transparent 70%);
+  }
+  .hero__in{position:relative; z-index:1; display:grid; grid-template-columns:.94fr 1.2fr; gap:52px; align-items:center}
+  .eyebrow{
+    display:inline-flex; align-items:center; gap:8px; height:30px; padding:0 12px;
+    border-radius:999px; background:var(--accent-soft); color:var(--accent-2);
+    font-size:13px; font-weight:500;
+  }
+  .eyebrow i{width:6px; height:6px; border-radius:50%; background:var(--accent); display:block}
+  h1{font-size:clamp(34px, 3.7vw, 50px); line-height:1.18; letter-spacing:-.028em; margin:20px 0 0; font-weight:900}
+  h1 em{font-style:normal; color:var(--accent-2)}
+  .lede{margin:20px 0 0; font-size:17px; line-height:1.85; color:var(--ink-2); max-width:32em}
+  .cta{display:flex; align-items:center; gap:12px; margin-top:30px; flex-wrap:wrap}
+  .cta__note{font-size:13px; color:var(--ink-3); margin:14px 0 0}
+  .shot{border-radius:14px; overflow:hidden; background:#fff; border:1px solid var(--line); box-shadow:var(--shadow-lg)}
+  .shot img{width:100%}
+  .hero__shot{box-shadow:none}
+  .hero__shot .shot{box-shadow:var(--shadow-lg)}
+
+  /* ---------- 卖点条 ---------- */
+  .strip{border-top:1px solid var(--line-2); border-bottom:1px solid var(--line-2); background:var(--paper-2)}
+  .strip__in{display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:var(--line-2)}
+  .strip__cell{background:var(--paper-2); padding:26px 22px}
+  .strip__cell h4{margin:0 0 4px; font-size:14.5px; font-weight:700}
+  .strip__cell p{margin:0; font-size:13.5px; color:var(--ink-2); line-height:1.6}
+
+  /* ---------- 通用区块 ---------- */
+  section{padding:92px 0}
+  .sec-head{max-width:46em}
+  .kicker{font-size:13px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; color:var(--accent-2)}
+  h2{font-size:clamp(26px, 2.6vw, 36px); line-height:1.25; letter-spacing:-.02em; margin:12px 0 0; font-weight:800}
+  h2 + p{margin:14px 0 0; color:var(--ink-2); font-size:16.5px}
+  .split{display:grid; grid-template-columns:1fr 1fr; gap:60px; align-items:center}
+  .split--flip .split__media{order:2}
+  .split__body p{color:var(--ink-2)}
+  .feat{list-style:none; padding:0; margin:24px 0 0; display:grid; gap:16px}
+  .feat li{display:flex; gap:12px; align-items:flex-start; font-size:15px}
+  .feat svg{flex:0 0 20px; margin-top:4px; color:var(--accent)}
+  .feat b{font-weight:600}
+  .feat span{color:var(--ink-2)}
+
+  /* 三列卡 */
+  .cards{display:grid; grid-template-columns:repeat(3,1fr); gap:22px; margin-top:44px}
+  .card{border:1px solid var(--line); border-radius:18px; padding:26px 24px; background:#fff; box-shadow:var(--shadow)}
+  .card__no{font-family:var(--mono); font-size:12px; color:var(--accent-2); letter-spacing:.08em}
+  .card h3{margin:10px 0 8px; font-size:17.5px; letter-spacing:-.01em}
+  .card p{margin:0; font-size:14.5px; color:var(--ink-2); line-height:1.7}
+
+  /* 深色段 */
+  .dark{background:var(--dark); color:#E8EFF4}
+  .dark h2{color:#fff}
+  .dark .kicker{color:#6FD3F2}
+  .dark p{color:#A9BAC6}
+  .dark .feat span{color:#93A7B5}
+  .dark .feat svg{color:#3FC7EE}
+
+  /* 兼容清单 */
+  .chips{display:flex; flex-wrap:wrap; gap:10px; margin-top:28px}
+  .chip{display:inline-flex; align-items:center; gap:8px; height:38px; padding:0 14px; border:1px solid var(--line); border-radius:10px; background:#fff; font-size:14px; color:var(--ink-2)}
+  .chip b{color:var(--ink); font-weight:600}
+
+  /* 规格 */
+  .spec{border:1px solid var(--line); border-radius:18px; overflow:hidden; background:#fff}
+  .spec__row{display:grid; grid-template-columns:180px 1fr; gap:20px; padding:16px 22px; border-top:1px solid var(--line-2); font-size:14.5px}
+  .spec__row:first-child{border-top:0}
+  .spec__row dt{color:var(--ink-3)}
+  .spec__row dd{margin:0; color:var(--ink)}
+  code{font-family:var(--mono); font-size:13px; background:var(--paper-2); padding:2px 7px; border-radius:6px; color:var(--ink)}
+
+  /* 下载卡 */
+  .dl{
+    background:linear-gradient(180deg,#FFFFFF,#FBFAF7);
+    border:1px solid var(--line); border-radius:24px; padding:44px;
+    display:grid; grid-template-columns:1fr auto; gap:32px; align-items:center; box-shadow:var(--shadow);
+  }
+  .dl h3{margin:0; font-size:22px; letter-spacing:-.01em}
+  .dl p{margin:8px 0 0; color:var(--ink-2); font-size:14.5px}
+  .dl__meta{display:flex; gap:18px; margin-top:18px; font-size:13px; color:var(--ink-3); flex-wrap:wrap; align-items:center}
+  .dl__meta i{width:4px; height:4px; background:#CFC8BB; border-radius:50%; display:block}
+
+  /* 页脚 */
+  footer{border-top:1px solid var(--line); padding:44px 0 60px; color:var(--ink-2); font-size:14px}
+  .foot{display:flex; gap:24px; align-items:center; flex-wrap:wrap}
+  .foot__links{margin-left:auto; display:flex; gap:22px}
+  .foot__links a:hover{color:var(--ink)}
+
+  /* ---------- 子视图 ---------- */
+  .view{display:none}
+  .view.on{display:block}
+  .page{padding:60px 0 92px}
+  .page h1{font-size:clamp(30px,3vw,42px); margin:0; letter-spacing:-.025em}
+  .doc{display:grid; grid-template-columns:210px 1fr; gap:56px; margin-top:44px}
+  .doc__nav{position:sticky; top:88px; align-self:start; display:grid; gap:4px; font-size:14px}
+  .doc__nav a{color:var(--ink-2); padding:7px 10px; border-radius:8px}
+  .doc__nav a:hover{background:var(--paper-2); color:var(--ink)}
+  .doc__body h3{font-size:19px; margin:36px 0 10px; letter-spacing:-.01em}
+  .doc__body h3:first-child{margin-top:0}
+  .doc__body p{color:var(--ink-2)}
+  .doc__body pre{background:var(--dark); color:#D6E4EC; padding:18px 20px; border-radius:12px; overflow:auto; font-size:13px; line-height:1.65}
+  .doc__body pre code{background:none; padding:0; color:inherit}
+  .doc__body ol,.doc__body ul{color:var(--ink-2); padding-left:22px}
+  .doc__body li{margin:6px 0}
+  .kbd{display:inline-block; font-family:var(--mono); font-size:12px; border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:1px 6px; background:#fff; color:var(--ink)}
+
+  /* 更新日志 */
+  .rel{display:grid; grid-template-columns:190px 1fr; gap:36px; padding:32px 0; border-top:1px solid var(--line-2)}
+  .rel:first-of-type{border-top:0}
+  .rel__v{font-family:var(--mono); font-size:15px; font-weight:600}
+  .rel__v span{display:block; font-family:var(--sans); font-size:13px; color:var(--ink-3); font-weight:400; margin-top:4px}
+  .rel__b ul{margin:0; padding-left:20px; color:var(--ink-2); font-size:15px}
+  .rel__b li{margin:8px 0}
+  .rel__b b{color:var(--ink); font-weight:600}
+
+  /* 法务 */
+  .legal{max-width:820px; margin:0 auto}
+  .legal h3{font-size:18px; margin:34px 0 8px}
+  .legal h3:first-child{margin-top:36px}
+  .legal p,.legal ul{color:var(--ink-2)}
+  .legal li{margin:6px 0}
+
+  /* toast */
+  .toast{
+    position:fixed; left:50%; bottom:34px; transform:translate(-50%, 16px);
+    background:rgba(18,41,61,.96); color:#fff; padding:12px 18px; border-radius:12px;
+    font-size:14px; box-shadow:0 18px 40px -18px rgba(0,0,0,.5);
+    opacity:0; pointer-events:none; transition:all .28s cubic-bezier(.2,.8,.2,1); z-index:99;
+    max-width:min(560px, calc(100% - 40px));
+  }
+  .toast.on{opacity:1; transform:translate(-50%,0)}
+
+  @media (max-width:1060px){
+    .hero__in{grid-template-columns:1fr; gap:36px}
+    .split{grid-template-columns:1fr; gap:32px}
+    .split--flip .split__media{order:0}
+    .strip__in{grid-template-columns:repeat(2,1fr)}
+    .cards{grid-template-columns:1fr}
+    .dl{grid-template-columns:1fr; padding:30px}
+    .doc{grid-template-columns:1fr; gap:20px}
+    .doc__nav{position:static; display:flex; flex-wrap:wrap; gap:2px; padding-bottom:12px; border-bottom:1px solid var(--line-2)}
+    .rel{grid-template-columns:1fr; gap:10px}
+    .spec__row{grid-template-columns:1fr; gap:4px}
+    .nav__links{display:none}
+    section{padding:64px 0}
+  }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav__in">
+    <a class="brand" href="#/">
+      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/APhPbdBWPohD5JxnaUUc9VPonKB" alt="Fermon 图标" />
+      <span>Fermon</span>
+    </a>
+    <nav class="nav__links">
+      <a href="#/why" data-goto>为什么是它</a>
+      <a href="#/editor" data-goto>编辑器</a>
+      <a href="#/bases" data-goto>数据库视图</a>
+      <a href="#/changelog">更新日志</a>
+      <a href="#/docs">文档</a>
+    </nav>
+    <button class="btn btn--primary btn--sm" data-dl>下载</button>
+  </div>
+</header>
+
+<!-- ===== 首页 ===== -->
+<main id="view-home" class="view on">
+
+  <section class="hero">
+    <div class="wrap hero__in">
+      <div>
+        <span class="eyebrow"><i></i>0.1.2 · 内部测试版</span>
+        <h1>你的笔记，<br>该躺在<em>自己的磁盘</em>上。</h1>
+        <p class="lede">Fermon 是一个跑在 macOS 上的本地优先写作工作台。Markdown 是唯一格式，双向链接织出知识网，插件和主题照常生长 —— 没有账号，没有云端，没有「导入」这一步。</p>
+        <div class="cta">
+          <button class="btn btn--primary" data-dl>下载 macOS 版</button>
+          <a class="btn btn--ghost" href="#/editor" data-goto>先看看界面</a>
+        </div>
+        <p class="cta__note">macOS 11 及以上 · Apple Silicon 与 Intel · 约 70 MB</p>
+      </div>
+      <div class="hero__shot">
+        <div class="shot">
+          <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/L21ybbFg6obfQwxQhXZcPcZ0nog" alt="Fermon 编辑界面：笔记正文、属性表格与代码块" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="strip">
+    <div class="wrap strip__in">
+      <div class="strip__cell"><h4>文件即真相</h4><p>笔记就是 .md，附件就是原文件，换个编辑器照样能读。</p></div>
+      <div class="strip__cell"><h4>Obsidian 库直接开</h4><p>库结构、双链语法、Bases、Canvas 与主题 CSS 都认。</p></div>
+      <div class="strip__cell"><h4>插件真的能跑</h4><p>Kanban、Dataview、Excalidraw 装上即用，带签名校验。</p></div>
+      <div class="strip__cell"><h4>原生速度</h4><p>Rust 内核做索引，增量解析，输入不卡。</p></div>
+    </div>
+  </div>
+
+  <section id="why">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">设计原则</span>
+        <h2>不是又一个 Markdown 编辑器</h2>
+        <p>绝大多数笔记应用把数据锁进自己的数据库。Fermon 反过来：把文件当成唯一真相，应用只是它的一层视图。</p>
+      </div>
+      <div class="cards">
+        <div class="card">
+          <span class="card__no">01 / 存储</span>
+          <h3>文件是唯一真相</h3>
+          <p>笔记落盘为纯 Markdown，属性写在 frontmatter，附件原地不动。没有「导出」这个仪式，因为本来就没什么可导的。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">02 / 写作</span>
+          <h3>编辑器不打断思路</h3>
+          <p>输入即渲染。标题、表格、代码块、任务列表、双链都在光标旁边直接成型，不用切一个「预览」页面。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">03 / 生长</span>
+          <h3>能力可以长出</h3>
+          <p>插件、主题、CSS 片段共用一套接口。你甚至可以带着从别处攒下来的插件过来。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="editor" style="background:var(--paper-2); border-top:1px solid var(--line-2); border-bottom:1px solid var(--line-2)">
+    <div class="wrap split">
+      <div class="split__media">
+        <div class="shot"><img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/QvrwbTXZHoK2TCxW9n5cikiknhb" alt="Fermon 正文细节：属性表格、引用块、表格与代码高亮" /></div>
+      </div>
+      <div class="split__body">
+        <span class="kicker">编辑器</span>
+        <h2>打字的时候，它已经是一篇笔记了</h2>
+        <p>光标停在哪一行，哪一行就按最终样式呈现；离开时收回语法标记。表格、代码高亮、任务勾选、行内链接都能直接点。</p>
+        <ul class="feat">
+          <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>Markdown 全语法</b><br><span>标题、列表、表格、代码块、脚注、数学公式、Mermaid 图。</span></div></li>
+          <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>在行首敲 /</b><br><span>斜杠菜单调出标题、格式、块类型、片段与插件动作。</span></div></li>
+          <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>多个标签、递归分屏</b><br><span>横滑切换，每个窗格都是独立功能区，有自己的视图头与菜单。</span></div></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="bases">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">数据库视图</span>
+        <h2>把一堆笔记变成一张表</h2>
+        <p>在 frontmatter 里写几个字段，Bases 就能把散落的笔记聚成表格、卡片、看板或时间轴 —— 支持筛选、分组、公式与汇总。</p>
+      </div>
+      <div style="margin-top:40px">
+        <div class="shot"><img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/VsbrbPqP9oExMnxbNUscPLMQnXb" alt="Bases 表格视图：从笔记属性生成的书架表格" /></div>
+      </div>
+      <div class="cards" style="margin-top:28px">
+        <div class="card">
+          <span class="card__no">视图</span>
+          <h3>四种形态</h3>
+          <p>表格、卡片、看板、时间轴，同一份数据随时切换。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">计算</span>
+          <h3>公式与汇总</h3>
+          <p>跨文件取属性、算差值、求和求均，都能写在视图定义里。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">文件</span>
+          <h3>一份 <code>.base</code></h3>
+          <p>视图配置是纯 YAML，能进 Git，也能和别处互通。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="dark">
+    <div class="wrap split split--flip">
+      <div class="split__media">
+        <div class="shot" style="border-color:#23394A; box-shadow:0 30px 80px -30px #000"><img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/RreJbT3JIoB70nxjcJHcd5aTnoA" alt="Fermon 深色模式" /></div>
+      </div>
+      <div class="split__body">
+        <span class="kicker">外观</span>
+        <h2>深色不是把白色反过来</h2>
+        <p>外壳与纸面分层：侧栏、标签条、工具栏保持同一片深灰，纸面退到更暗的一层，正文对比度按阅读舒适度单独调过，不是简单的反转滤镜。</p>
+        <ul class="feat">
+          <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>浅色 / 深色 / 跟随系统</b><br><span>外加一层可调的真毛玻璃，只作用在外壳，纸面永远保持可读。</span></div></li>
+          <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>主题与 CSS 片段</b><br><span>第三方主题目录、代码片段都能直接放进来生效。</span></div></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="compat">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">兼容</span>
+        <h2>带着你的库过来</h2>
+        <p>Fermon 读的是磁盘上的文件夹，不是自己的数据库。已有的库打开就能用，不用搬家、不用转换。</p>
+      </div>
+      <div class="chips">
+        <span class="chip"><b>库结构</b>文件夹 + .md</span>
+        <span class="chip"><b>frontmatter</b>属性与标签</span>
+        <span class="chip"><b>双链</b>[[链接]] 与 #标签</span>
+        <span class="chip"><b>Canvas</b>.canvas 白板</span>
+        <span class="chip"><b>Bases</b>.base 视图</span>
+        <span class="chip"><b>主题</b>CSS 与片段</span>
+        <span class="chip"><b>插件</b>兼容层 + 签名校验</span>
+      </div>
+      <div class="spec" style="margin-top:36px">
+        <div class="spec__row"><dt>当前版本</dt><dd><code>0.1.2</code> · 内部测试版，未上架 App Store</dd></div>
+        <div class="spec__row"><dt>系统要求</dt><dd>macOS 11 及以上，Apple Silicon 与 Intel 通用</dd></div>
+        <div class="spec__row"><dt>安装包体积</dt><dd>约 70 MB</dd></div>
+        <div class="spec__row"><dt>数据位置</dt><dd>你自己的文件夹；应用设置写在库内 <code>.fermon/</code></dd></div>
+        <div class="spec__row"><dt>网络</dt><dd>不需要账号；仅在检查更新时读取一份版本清单</dd></div>
+        <div class="spec__row"><dt>签名</dt><dd>ad-hoc（未公证），首次打开需在「隐私与安全性」放行</dd></div>
+      </div>
+    </div>
+  </section>
+
+  <section style="padding-top:0">
+    <div class="wrap">
+      <div class="dl">
+        <div>
+          <h3>下载 Fermon 0.1.2</h3>
+          <p>内部测试版，功能完整可用。装一次之后走应用内置的更新，不用再手动下载。</p>
+          <div class="dl__meta">
+            <span>macOS 11+</span><i></i>
+            <span>通用版 · 约 70 MB</span><i></i>
+            <span>ad-hoc 签名</span>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px;min-width:132px">
+          <button class="btn btn--primary" data-dl>下载</button>
+          <a class="btn btn--ghost btn--sm" href="#/docs">安装说明</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap foot">
+      <span>© 2026 Fermon · 一个独立开发者做的</span>
+      <div class="foot__links">
+        <a href="#/changelog">更新日志</a>
+        <a href="#/docs">文档</a>
+        <a href="#/legal">隐私与许可</a>
+      </div>
+    </div>
+  </footer>
+</main>
+
+<!-- ===== 更新日志 ===== -->
+<main id="view-changelog" class="view">
+  <div class="wrap page">
+    <h1>更新日志</h1>
+    <p class="lede">每个版本做了什么，按时间倒序。</p>
+    <div style="margin-top:40px">
+      <article class="rel">
+        <div class="rel__v">0.1.2<span>2026-12-28</span></div>
+        <div class="rel__b"><ul>
+          <li><b>更名：Feron → Fermon。</b>显示名、窗口标题、菜单、Bundle ID 与 URI scheme 全部切换；首次启动自动补齐旧数据目录，不覆盖、可重复执行，界面状态一并还原。</li>
+          <li><b>核心插件清单 30 项收口。</b>斜杠命令恢复对外并默认开启：行首或空白后输入 <code>/</code> 调出标题、格式、块类型、片段与插件动作；<code>12/28</code>、<code>http://</code> 这类斜杠不误触。</li>
+          <li><b>提示条改为系统通知形态。</b>中性描边、圆角 12，语义色只落在左侧状态图标。</li>
+          <li><b>清理残留。</b>库内设置目录 <code>.feron</code> → <code>.fermon</code>，老库首次访问自动改名；安装包命名去掉版本号后缀。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.1<span>2026-12-28</span></div>
+        <div class="rel__b"><ul>
+          <li><b>更新机制全量落地。</b>检查 → 下载 → minisign 验签 → 替换 → 重启，一条链路完成。</li>
+          <li><b>设置页新增更新通道。</b>稳定版 / 测试版可选，带下载进度；也可覆盖成自定义清单地址。</li>
+          <li><b>启动后静默检查。</b>发现新版本弹应用内通知，同一版本只提示一次。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.0<span>2026-12-28</span></div>
+        <div class="rel__b"><ul>
+          <li><b>首个内部试用基线。</b>本地优先 Markdown 库、双链与反链、图谱、全文搜索、标签、属性面板、大纲、命令面板、多标签与递归分屏、工作区方案、独立原生窗口。</li>
+          <li>模板与每日笔记、附件、本地快照版本历史、Canvas 白板、数据库视图、主题与插件市场、导出（Markdown / HTML / PDF / 纯文本）。</li>
+        </ul></div>
+      </article>
+    </div>
+  </div>
+  <footer><div class="wrap foot"><span>© 2026 Fermon</span><div class="foot__links"><a href="#/">返回首页</a><a href="#/docs">文档</a><a href="#/legal">隐私与许可</a></div></div></footer>
+</main>
+
+<!-- ===== 文档 ===== -->
+<main id="view-docs" class="view">
+  <div class="wrap page">
+    <h1>文档</h1>
+    <p class="lede">从零到一篇双链笔记，大约三分钟。</p>
+    <div class="doc">
+      <nav class="doc__nav">
+        <a href="#install">安装</a>
+        <a href="#vault">打开一个库</a>
+        <a href="#write">写第一段</a>
+        <a href="#link">双链与反链</a>
+        <a href="#bases">数据库视图</a>
+        <a href="#plugins">插件与主题</a>
+        <a href="#keys">快捷键</a>
+      </nav>
+      <div class="doc__body">
+        <h3 id="install">安装</h3>
+        <ol>
+          <li>下载 <code>Fermon.app</code>，拖进「应用程序」文件夹。</li>
+          <li>首次打开若提示「无法验证开发者」，到「系统设置 → 隐私与安全性」点「仍要打开」。这是 ad-hoc 签名没做公证导致的，只影响第一次。</li>
+          <li>允许访问「文稿」文件夹 —— 你的库就在那里。</li>
+        </ol>
+        <p>安装包里还带一个命令行入口，方便脚本化打开库或做自动化测试：</p>
+        <pre><code>/Applications/Fermon.app/Contents/MacOS/fermon --cli ping
+/Applications/Fermon.app/Contents/MacOS/fermon --cli open ~/Documents/我的库</code></pre>
+
+        <h3 id="vault">打开一个库</h3>
+        <p>一个「库」就是一个普通文件夹。点左上角的库名可以切换，或直接拖一个文件夹进窗口。没有导入流程 —— 应用读的是磁盘上已有的文件。</p>
+
+        <h3 id="write">写第一段</h3>
+        <p>新建笔记（<span class="kbd">⌘N</span>），直接开始打字。光标所在行按最终样式显示，移开时收回语法标记。行首输入 <code>/</code> 弹出斜杠菜单，可以插标题、表格、代码块、片段和插件动作。</p>
+
+        <h3 id="link">双链与反链</h3>
+        <p>输入 <code>[[</code> 会提示库里的笔记标题，选中即插入链接。打开右侧栏看「反向链接」，知道谁引用过当前这一篇。标签用 <code>#标签</code> 写在任何位置，左侧栏的标签面板会汇总。</p>
+
+        <h3 id="bases">数据库视图</h3>
+        <p>在笔记的 frontmatter 里写字段，比如 <code>作者</code>、<code>评分</code>、<code>状态</code>，然后新建一个 <code>.base</code> 文件：</p>
+        <pre><code>filters:
+  and:
+    - file.inFolder("书目")
+views:
+  - type: table
+    name: 书架
+    order: [file.name, 作者, 评分, 状态, 页数]</code></pre>
+        <p>打开它就能得到一张表。同一份数据还能切成卡片、看板或时间轴视图。</p>
+
+        <h3 id="plugins">插件与主题</h3>
+        <p>在设置里打开「插件市场」安装；也可以指向你自己攒下来的插件目录。插件清单带签名校验，停用与授权分开记录。主题同理：第三方主题与 CSS 片段放进库内配置目录即可生效。</p>
+
+        <h3 id="keys">快捷键</h3>
+        <ul>
+          <li><span class="kbd">⌘N</span> 新建笔记　<span class="kbd">⌘P</span> 快速切换　<span class="kbd">⌘⇧F</span> 全库搜索</li>
+          <li><span class="kbd">⌘E</span> 编辑 / 阅读切换　<span class="kbd">⌘⇧E</span> 左侧栏　<span class="kbd">⌘⇧R</span> 右侧栏</li>
+          <li><span class="kbd">⌘⌥←→</span> 切标签　<span class="kbd">⌘W</span> 关闭当前标签</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <footer><div class="wrap foot"><span>© 2026 Fermon</span><div class="foot__links"><a href="#/">返回首页</a><a href="#/changelog">更新日志</a><a href="#/legal">隐私与许可</a></div></div></footer>
+</main>
+
+<!-- ===== 隐私与许可 ===== -->
+<main id="view-legal" class="view">
+  <div class="wrap page legal">
+    <h1>隐私与许可</h1>
+    <h3>你的数据在哪</h3>
+    <p>全都在你自己的磁盘上：笔记、附件、库内设置（<code>.fermon/</code>）、本地快照历史。应用没有账号系统，也不上传任何内容。</p>
+    <h3>会联网的两种情况</h3>
+    <ul>
+      <li>检查更新：启动后静默读一份版本清单，或你手动点「检查更新」。</li>
+      <li>你在笔记里主动插入的远程图片或网页视图。</li>
+    </ul>
+    <h3>第三方组件</h3>
+    <p>界面层使用 Vue 与 CodeMirror，外壳使用 Tauri（Rust），均以 MIT / Apache-2.0 等宽松许可分发，完整清单随安装包内的许可文件提供。</p>
+    <h3>签名与分发</h3>
+    <p>当前版本为 ad-hoc 签名、未做 Apple 公证，仅在内部测试范围分发。这意味着覆盖安装后系统会重新询问文件夹授权 —— 正式分发前会换成 Developer ID 签名与公证。</p>
+    <h3>更名说明</h3>
+    <p>本应用此前名为 Feron，与一家同名平台撞名，0.1.2 起统一更名为 Fermon。库内旧的 <code>.feron/</code> 设置目录会在首次访问时自动改名，数据不丢。</p>
+  </div>
+  <footer><div class="wrap foot"><span>© 2026 Fermon</span><div class="foot__links"><a href="#/">返回首页</a><a href="#/changelog">更新日志</a><a href="#/docs">文档</a></div></div></footer>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  var views = ['home','changelog','docs','legal'];
+  var navLinks = document.querySelectorAll('.nav__links a[href^="#/"]');
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  function toast(msg){
+    toastEl.textContent = msg;
+    toastEl.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ toastEl.classList.remove('on'); }, 3200);
+  }
+
+  function parse(){
+    var h = (location.hash || '#/');
+    var parts = h.replace(/^#\/?/, '').split('#');
+    var seg = parts[0].split('/')[0];
+    var name = views.indexOf(seg) >= 0 ? seg : 'home';
+    return { name: name, anchor: parts[1] || (parts[0].indexOf('/') > -1 ? '' : seg === 'home' ? '' : '') };
+  }
+
+  function render(){
+    var st = parse();
+    views.forEach(function(v){
+      document.getElementById('view-' + v).classList.toggle('on', v === st.name);
+    });
+    navLinks.forEach(function(a){
+      var t = a.getAttribute('href').replace(/^#\//,'').split('/')[0].split('#')[0];
+      a.classList.toggle('on', t === st.name);
+    });
+    window.scrollTo(0,0);
+    if (st.anchor) {
+      var el = document.getElementById(st.anchor);
+      if (el) setTimeout(function(){ el.scrollIntoView({behavior:'smooth', block:'start'}); }, 80);
+    }
+  }
+
+  document.addEventListener('click', function(e){
+    var dl = e.target.closest('[data-dl]');
+    if (dl) {
+      e.preventDefault();
+      toast('下载通道正在接通 —— 内部测试版请先在本机构建，或联系开发者取安装包');
+      return;
+    }
+    var go = e.target.closest('[data-goto]');
+    if (go) {
+      e.preventDefault();
+      var id = go.getAttribute('href').replace(/^#\//,'');
+      if (parse().name !== 'home') {
+        history.replaceState(null, '', '#/');
+        render();
+      }
+      var el = document.getElementById(id);
+      if (el) setTimeout(function(){ el.scrollIntoView({behavior:'smooth', block:'start'}); }, 90);
+      return;
+    }
+    var an = e.target.closest('.doc__nav a');
+    if (an) {
+      e.preventDefault();
+      var t = document.getElementById(an.getAttribute('href').replace('#',''));
+      if (t) t.scrollIntoView({behavior:'smooth', block:'start'});
+    }
+  });
+
+  window.addEventListener('hashchange', render);
+  render();
+})();
+</script>
+</body>
+</html>
