@@ -3,11 +3,35 @@
 [![CI](https://github.com/BinMist/fraqon/actions/workflows/ci.yml/badge.svg)](https://github.com/BinMist/fraqon/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-截图工具。纯 Rust 原生实现，不使用 WebView，全部界面自绘。
+**一台 macOS 上的截图工具，纯 Rust + Skia 自绘，没有 WebView、没有 Electron。**
+截图、标注、贴图、OCR、滚动长截图、录屏、剪贴板历史都在一个二进制里，安装包 3.2 MB。
 
-一台 macOS 上的截图、标注、贴图、OCR、滚动长截图、录屏与剪贴板工具，全程 Rust + Skia 自绘界面，没有 Electron、没有 WebView。
+要求 macOS 14+、Apple Silicon。目前是 Apple Development 稳定签名（未公证），首次打开需在 Finder 里右键选「打开」。
 
-要求 macOS 14+、Apple Silicon。Apple Development 稳定签名（未公证），首次打开需在 Finder 里右键选择「打开」。
+## 装它做什么
+
+| 能力 | 一句话 |
+| --- | --- |
+| 截图 | 区域 / 窗口 / 多窗口 / 延时 / 固定区域，上次选区 `⌥2` 一键复现 |
+| 标注 | 矩形、椭圆、箭头、画笔、荧光笔、马赛克、文字（可再编辑）、序号步骤、局部放大 |
+| 滚动长截图 | 框选区域固定，只在框内滚动，拼成一张长图 |
+| 贴图 | 截完 `⌥S` 钉在屏幕上，可拖、缩放、调透明度，连贴自动错开 |
+| OCR / 翻译 | 本地 Vision 识别，结果窗可连续识别、固定区域复用选区 |
+| 录屏 | 选区录制、暂停、麦克风、摄像头浮窗、点击高亮 |
+| 取色 | 屏幕取色，八种格式模板、多色彩空间 |
+| 剪贴板历史 | 图文混排历史、置顶、写回系统剪贴板 |
+
+## 三步装好
+
+1. 下 `Fraqon-<版本>-arm64.dmg` → 打开 → 把 Fraqon 拖进「应用程序」
+2. 首次打开：Finder 里右键 Fraqon →「打开」（未公证，双击会被拦一次）
+3. 授予「屏幕录制」与「辅助功能」权限，然后按 `⌥A` 截图
+
+默认热键：`⌥A` 区域截图、`⌥Q` 窗口截图、`⌥O` OCR、`⌥S` 贴图、`⌥W` 录屏、`⌥F` 贴图库。全部可在设置里改。
+
+## 为什么是自己写的
+
+同类工具要么闭源收费，要么用 Electron/WebView 套壳，覆盖层首帧和输入延迟都被拖慢。Fraqon 的覆盖层是自己拿 Skia 画到 `CALayer` 上（见 [ADR 0001](docs/adr/0001-rust-skia-cross-platform.md)）：全屏首帧中位 33–52 ms、p95 53–78 ms，预热唤醒 25.9 ms，指标与口径都写在 [`docs/BENCH.md`](docs/BENCH.md)。
 
 ## 开源与分发
 
