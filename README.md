@@ -3,6 +3,10 @@
 [![CI](https://github.com/BinMist/fraqon/actions/workflows/ci.yml/badge.svg)](https://github.com/BinMist/fraqon/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+**简体中文** · [English](README.en.md)
+
+![Fraqon 覆盖层：拖出选区、放大镜定位像素、底部标注工具栏](docs/assets/readme/overlay.png)
+
 **一台 macOS 上的截图工具，纯 Rust + Skia 自绘，没有 WebView、没有 Electron。**
 截图、标注、贴图、OCR、滚动长截图、录屏、剪贴板历史都在一个二进制里，安装包 3.2 MB。
 
@@ -21,7 +25,20 @@
 | 取色 | 屏幕取色，八种格式模板、多色彩空间 |
 | 剪贴板历史 | 图文混排历史、置顶、写回系统剪贴板 |
 
-## 三步装好
+![标注工具栏：矩形、椭圆、文字、箭头、画笔、荧光笔、马赛克、局部放大、步骤序号、撤销、拖动、导出、贴图、OCR、确认、取消](docs/assets/readme/toolbar.png)
+
+## 安装
+
+**方式一：Homebrew（推荐）**
+
+```bash
+brew trust binmist/fraqon                       # Homebrew 5 对第三方 tap 需要先信任
+brew install --cask binmist/fraqon/fraqon
+```
+
+cask 会自动去掉隔离属性，装完直接打开即可，不需要右键。更新用 `brew upgrade --cask fraqon`。
+
+**方式二：手动装**
 
 1. 下 `Fraqon-<版本>-arm64.dmg` → 打开 → 把 Fraqon 拖进「应用程序」
 2. 首次打开：Finder 里右键 Fraqon →「打开」（未公证，双击会被拦一次）
@@ -32,6 +49,8 @@
 ## 为什么是自己写的
 
 同类工具要么闭源收费，要么用 Electron/WebView 套壳，覆盖层首帧和输入延迟都被拖慢。Fraqon 的覆盖层是自己拿 Skia 画到 `CALayer` 上（见 [ADR 0001](docs/adr/0001-rust-skia-cross-platform.md)）：全屏首帧中位 33–52 ms、p95 53–78 ms，预热唤醒 25.9 ms，指标与口径都写在 [`docs/BENCH.md`](docs/BENCH.md)。
+
+![偏好设置 • 效果：带壳机型、面板材质、阴影、圆角，下方是成品预览](docs/assets/readme/settings-effects.png)
 
 ## 开源与分发
 
