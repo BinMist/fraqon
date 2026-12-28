@@ -446,6 +446,37 @@ impl Presenter {
         self.present_layer(&self.layer, &self.buffer);
     }
 
+    /// 底图缓冲的像素尺寸（物理像素）。
+    pub(crate) fn base_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// 直接把原生 CGImage 挂成底图层内容。
+    ///
+    /// 走这条路的整屏图底下是 IOSurface，合成器可以零拷贝取用；作为对照，
+    /// 走 `present()` 那条路是「Skia 把 24 MB 重画进 CPU 缓冲 + 主线程把位图
+    /// 传上 GPU」，真机上后者要 25–30 ms。
+    ///
+    /// # Safety 前提
+    /// `image` 必须是本次会话仍然有效的 `CGImageRef`；图层会 retain 它，
+    /// 调用方随后释放自己那份是安全的。
+    pub(crate) fn present_base_native(&self, image: *mut std::ffi::c_void) {
+        if image.is_null() {
+            return;
+        }
+        // SAFETY: 见函数文档；CGImageRef 与 AnyObject 布局一致，`contents`
+        // 接受 CF 对象引用。
+        let obj: &objc2::runtime::AnyObject =
+            unsafe { &*image.cast::<objc2::runtime::AnyObject>() };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: contents 是 CGImage 的合法位置，图层会 retain。
+        unsafe { self.layer.setContents(Some(obj)) };
+        let t_commit = std::time::Instant::now();
+        CATransaction::commit();
+        tracing::debug!("原生底图上屏：commit {} µs", t_commit.elapsed().as_micros());
+    }
+
     /// 提交装饰层。底图层内容保持不变，合成器把两层叠在一起。
     pub(crate) fn present_decor(&self) {
         let Some(layer) = self.decor_layer.as_ref() else {
@@ -511,10 +542,12 @@ impl Presenter {
     }
 
     fn present_layer_image(&self, layer: &CALayer, buffer: &[u32], width: u32, height: u32) {
+        let t_image = std::time::Instant::now();
         let Some(image) = self.layer_image(buffer, width, height) else {
             tracing::error!("补丁图层 CGImage 创建失败");
             return;
         };
+        let build = t_image.elapsed();
 
         // 图层默认带 0.25 s 的 contents 淡入动画，必须关掉，否则覆盖层会「闪一下」。
         CATransaction::begin();
@@ -527,7 +560,15 @@ impl Presenter {
                 .as_ref();
             layer.setContents(Some(obj));
         }
+        let t_commit = std::time::Instant::now();
         CATransaction::commit();
+        tracing::debug!(
+            "图层上屏 {}×{}：建图 {} µs，commit {} µs",
+            width,
+            height,
+            build.as_micros(),
+            t_commit.elapsed().as_micros()
+        );
     }
 
     /// 收尾：把图层内容清掉，别让已经销毁的窗口留一张整屏图。

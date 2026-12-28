@@ -264,6 +264,9 @@ pub(crate) enum AppEvent {
     PinZoom,
     /// 抓帧结果 + 用过的后端（首次抓帧时顺带创建，之后复用，省掉每次重新枚举显示器）。
     Frame(Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), String>),
+    /// 窗口模式：光标下那块窗口的独立抓图（与整屏抓帧并行跑的），
+    /// 带回窗口号好和帧到达时重新命中的窗口对齐。
+    WindowClean(Result<(u32, Frame), String>),
     /// 启动预热：后端已就绪且管线已跑过一次。
     Warm(Arc<fraqon_capture_mac::MacCapture>),
     /// 后台编好的 PNG，回主线程追加到剪贴板（`NSPasteboard` 只能在主线程动）。
@@ -696,6 +699,16 @@ struct App {
     /// 覆盖层是否走了「蒙版先上屏」路径（不等抓帧就 set_visible）。
     /// 只有这类会话的「可交互」时间才在帧到达后单独记一笔。
     shown_early: bool,
+    /// 本次会话抓到的整屏原生图（IOSurface 支撑）。底图能直接挂它上屏，
+    /// 省掉整屏光栅与位图上传；窗口模式替换了局部像素、或尺寸对不上时，
+    /// 退回 `scene.backdrop` 的缓冲路径。
+    base_native: Option<std::sync::Arc<fraqon_capture_mac::NativeFrameImage>>,
+    /// 底图被局部像素换过（窗口模式抓了干净窗口贴进来），原生图不再等于
+    /// 真正要显示的底图，必须走缓冲路径。
+    backdrop_patched: bool,
+    /// 窗口模式并行预抓的结果（窗口号 + 干净图）。窗口独立抓图要 75 ms，
+    /// 和整屏抓帧并行发起，等整屏帧回来时它通常已经就绪。
+    window_clean: Option<(u32, Frame)>,
     capture_in_flight: bool,
     capture_started: Option<Instant>,
     /// 常驻抓帧后端。首次抓到帧后由后台线程交回来，之后一直复用。
@@ -889,6 +902,9 @@ impl App {
             long_synth_until: None,
             interactive_logged: false,
             shown_early: false,
+            base_native: None,
+            backdrop_patched: false,
+            window_clean: None,
             capture_in_flight: false,
             capture_started: None,
             capture: None,
@@ -1391,6 +1407,9 @@ impl App {
         self.scene.theme = self.theme();
         self.interactive_logged = false;
         self.shown_early = false;
+        self.base_native = None;
+        self.backdrop_patched = false;
+        self.window_clean = None;
         self.window = Some(window);
         // 覆盖层在的时候，全局热键先摘掉：否则 ⌥1–4 会在改比例的同时又触发
         // 「预设区域 / 重复上次 / 长截图 / 多窗口」，热键分发被抢一次。
@@ -1451,11 +1470,22 @@ impl App {
     /// 前后层级无关；拿到的 PNG 再按同一坐标贴回底图，后续标注坐标完全不变。
     /// 任何一步失败都静默退回屏幕裁剪，不能让窗口截图整体失效。
     fn replace_window_backdrop(&mut self, id: u32, rect: Rect<Logical>) {
+        // 先看并行预抓的结果：`request_capture` 那一趟和整屏抓帧同时发出的，
+        // 通常整屏帧回来时它已经在手里，省掉 75 ms 的串行等待。
+        if let Some((clean_id, clean)) = self.window_clean.take() {
+            if clean_id == id {
+                tracing::debug!("用并行预抓的窗口图");
+                self.apply_window_backdrop(clean, rect);
+                return;
+            }
+            tracing::debug!("预抓窗口号 {clean_id} 与命中窗口 {id} 不一致，重新抓");
+        }
         let expected_w = (rect.size.width * self.scale).round() as usize;
         let expected_h = (rect.size.height * self.scale).round() as usize;
         if id == 0 || expected_w == 0 || expected_h == 0 {
             return;
         }
+        let t_grab = Instant::now();
         let clean = match fraqon_capture_mac::grab_window(
             id,
             fraqon_core::Size::new(expected_w as f64, expected_h as f64),
@@ -1467,6 +1497,14 @@ impl App {
                 return;
             }
         };
+        tracing::debug!("窗口独立抓图 {} µs", t_grab.elapsed().as_micros());
+        self.apply_window_backdrop(clean, rect);
+    }
+
+    /// 把已经拿到的干净窗口图按 `rect` 贴回屏幕底图。
+    fn apply_window_backdrop(&mut self, clean: Frame, rect: Rect<Logical>) {
+        let expected_w = (rect.size.width * self.scale).round() as usize;
+        let expected_h = (rect.size.height * self.scale).round() as usize;
         let (cw, ch) = (clean.size.width as usize, clean.size.height as usize);
         if cw.abs_diff(expected_w) > 2 || ch.abs_diff(expected_h) > 2 {
             tracing::warn!(
@@ -1486,11 +1524,22 @@ impl App {
             self.frame = Some(base);
             return;
         }
+        // 窗口图绝大多数像素是不透明的（只有圆角那几个像素带 alpha），
+        // 所以先按行判断：整行都不透明就用一次 memcpy 铺过去，别逐像素走
+        // 分支——2560×1704 下逐像素判断要二十多毫秒，整行拷贝不到 1 ms。
         let mut rgba = base.rgba.to_vec();
         // 窗口圆角处是透明像素：保留原屏幕像素，避免出现黑角。
         for y in 0..ch {
             let src_row = y * cw * 4;
             let dst_row = ((dy + y) * bw + dx) * 4;
+            let row_opaque = clean.rgba[src_row..src_row + cw * 4]
+                .chunks_exact(4)
+                .all(|px| px[3] == 255);
+            if row_opaque {
+                rgba[dst_row..dst_row + cw * 4]
+                    .copy_from_slice(&clean.rgba[src_row..src_row + cw * 4]);
+                continue;
+            }
             for x in 0..cw {
                 let s = src_row + x * 4;
                 let a = u32::from(clean.rgba[s + 3]);
@@ -1524,6 +1573,8 @@ impl App {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_backdrop(self.scene.backdrop.as_ref());
         }
+        // 底图像素已被替换成「干净窗口」，原生整屏图不再等于要显示的内容。
+        self.backdrop_patched = true;
         self.base_dirty = true;
         tracing::info!("窗口底图净化：{}×{} px", cw, ch);
     }
@@ -1676,6 +1727,28 @@ impl App {
         } else {
             Vec::new()
         };
+        // 窗口模式：窗口内容要单独抓一份（遮挡物不能进成品），这一趟要
+        // 75 ms 左右。以前是在整屏帧回来之后才串行发起，等于白等一趟；
+        // 现在和整屏抓帧并行跑，帧回来时通常已经就绪。
+        let window_job = if self.mode == CaptureMode::WindowUnderCursor {
+            self.window_hit_under_cursor().map(|hit| {
+                let px = fraqon_core::Size::new(
+                    (hit.rect.size.width * self.scale).round(),
+                    (hit.rect.size.height * self.scale).round(),
+                );
+                (hit.id, px, self.scale, proxy.clone())
+            })
+        } else {
+            None
+        };
+        if let Some((id, px, scale, proxy)) = window_job {
+            std::thread::spawn(move || {
+                let result = fraqon_capture_mac::grab_window(id, px, scale)
+                    .map(|frame| (id, frame))
+                    .map_err(|e| e.to_string());
+                let _ = proxy.send_event(AppEvent::WindowClean(result));
+            });
+        }
         std::thread::spawn(move || {
             let result = capture_once(warm, display, shows_cursor, exclude, extra)
                 .map_err(|e| e.to_string());
@@ -1712,14 +1785,23 @@ impl App {
                     frame.size.width,
                     frame.size.height
                 );
+                let t_frame_ready = Instant::now();
                 self.scene.backdrop = Some(Backdrop {
                     width: frame.size.width as u32,
                     height: frame.size.height as u32,
                     rgba: frame.rgba.clone(),
                 });
+                // 整屏原生图：底图可以直接挂它，省光栅与上传（见 paint）。
+                self.base_native = self
+                    .capture
+                    .as_ref()
+                    .and_then(|capture| capture.native_image());
+                self.backdrop_patched = false;
+                let t_backdrop = std::time::Instant::now();
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_backdrop(self.scene.backdrop.as_ref());
                 }
+                tracing::debug!("建底图 {} µs", t_backdrop.elapsed().as_micros());
                 self.base_dirty = true;
                 self.frame = Some(frame);
                 if let Some(rect) = self.reuse_ocr_rect.take() {
@@ -1777,19 +1859,28 @@ impl App {
                         cx - self.display_origin.0,
                         cy - self.display_origin.1,
                     );
+                    let t_pick = Instant::now();
                     self.refresh_pick(at);
+                    tracing::debug!("预取窗口 {} µs", t_pick.elapsed().as_micros());
                 }
                 // 遮罩建出来时一直没上屏，这里把冻结画面画进图层后再显示，
                 // 避免露出窗口自带的黑底，也避免透明窗口在抓帧期间穿透鼠标。
+                let t_paint = Instant::now();
                 self.paint();
+                let paint_cost = t_paint.elapsed();
+                tracing::debug!("帧后 paint {} µs", paint_cost.as_micros());
                 if let Some(window) = self.window.as_ref() {
                     // 显示和激活必须同时完成：只显示不激活，前台仍是下面那个
                     // App，鼠标移过去会继续触发它的 hover / 光标效果。窗口
                     // 不透明与否不影响 AppKit 的 NSTrackingArea，别指望
                     // setOpaque 能拦住底层的跟踪。
+                    let t_show = Instant::now();
                     window.set_visible(true);
+                    tracing::debug!("set_visible {} µs", t_show.elapsed().as_micros());
+                    let t_act = Instant::now();
                     activate_app();
                     focus_overlay(window);
+                    tracing::debug!("激活 {} µs", t_act.elapsed().as_micros());
                     // 激活可能让系统光标回到默认箭头，这里把准星重新设回来。
                     window.set_cursor(CursorIcon::Crosshair);
                     self.last_cursor = Some(CursorKind::Crosshair);
@@ -1801,7 +1892,11 @@ impl App {
                         && let Some(started) = self.trigger_at
                     {
                         self.interactive_logged = true;
-                        tracing::info!("可交互（触发 → {:?}）", started.elapsed());
+                        tracing::info!(
+                            "可交互（触发 → {:?}）· 帧到达后 {:?}",
+                            started.elapsed(),
+                            t_frame_ready.elapsed()
+                        );
                     }
                 }
                 if self.settings.sound {
@@ -1926,15 +2021,41 @@ impl App {
         else {
             return;
         };
+        // 原生整屏图（IOSurface 支撑）尺寸和底图缓冲一致、且底图没被局部
+        // 替换过时，直接挂给图层：省掉一次整屏光栅（7–13 ms）和一次 24 MB
+        // 位图上传（25–30 ms）。两处都必须对上，否则画面会错位或显示旧像素。
+        let (base_w, base_h) = presenter.base_size();
+        let native = self
+            .base_native
+            .as_ref()
+            .filter(|_| !self.backdrop_patched)
+            .map(|image| (image.as_ptr(), image.pixels()))
+            .filter(|(_, pixels)| *pixels == (base_w as usize, base_h as usize));
         let started = Instant::now();
         // 底图静态、装饰分层：拖动选区时只重绘上面那层透明缓冲。底图（冻结
         // 帧）只在帧到达/尺寸变化时重画一次，否则每次鼠标移动都要扫一遍整屏
         // 图像，3024×1964 下就是 40 ms 的手感延迟。
+        let drew_base = self.base_dirty;
         if self.base_dirty {
-            renderer.draw_base(presenter.buffer_mut(), &self.scene);
-            presenter.present();
+            if let Some((ptr, _)) = native {
+                let t_native = Instant::now();
+                presenter.present_base_native(ptr);
+                tracing::debug!("底图 原生直挂 {} µs", t_native.elapsed().as_micros());
+            } else {
+                let t_raster = Instant::now();
+                renderer.draw_base(presenter.buffer_mut(), &self.scene);
+                let raster = t_raster.elapsed();
+                let t_present = Instant::now();
+                presenter.present();
+                tracing::debug!(
+                    "底图 光栅 {} µs，上屏 {} µs",
+                    raster.as_micros(),
+                    t_present.elapsed().as_micros()
+                );
+            }
             self.base_dirty = false;
         }
+        let t_decor = Instant::now();
         if self.scrim_dirty {
             let scrim_start = Instant::now();
             renderer.draw_scrim_layer(presenter.decor_buffer_mut(), &self.scene);
@@ -1993,6 +2114,12 @@ impl App {
             (w, h),
         );
         tracing::trace!("光栅+呈现 {} µs", started.elapsed().as_micros());
+        if drew_base {
+            tracing::debug!(
+                "装饰层（蒙版+补丁+准星）{} µs",
+                t_decor.elapsed().as_micros()
+            );
+        }
 
         // 首帧可交互 = 蒙版已经上屏、用户能开始拉框。
         // 窗口还藏着（等抓帧）时不算，否则这条日志会比实际上屏早一百多毫秒。
@@ -6859,6 +6986,17 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Menu(MenuAction::Quit) => event_loop.exit(),
             AppEvent::Frame(result) => self.handle_frame(event_loop, result),
+            AppEvent::WindowClean(result) => match result {
+                Ok(clean) => {
+                    tracing::debug!(
+                        "并行窗口图就绪 {}×{}",
+                        clean.1.size.width,
+                        clean.1.size.height
+                    );
+                    self.window_clean = Some(clean);
+                }
+                Err(err) => tracing::debug!("并行窗口抓图失败：{err}"),
+            },
             AppEvent::Warm(capture) => {
                 tracing::info!("抓帧管线预热完成");
                 self.capture = Some(capture);

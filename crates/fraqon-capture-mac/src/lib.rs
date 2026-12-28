@@ -67,6 +67,9 @@ unsafe extern "C" {
     fn CGDataProviderCopyData(provider: *const std::ffi::c_void) -> *const std::ffi::c_void;
     fn CFDataGetBytePtr(data: *const std::ffi::c_void) -> *const u8;
     fn CFDataGetLength(data: *const std::ffi::c_void) -> isize;
+    // 上屏直连：把抓帧拿到的 CGImage 原样交给图层，省掉 CPU 转换与位图上传。
+    fn CGImageRetain(image: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn CGImageRelease(image: *mut std::ffi::c_void);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -243,6 +246,56 @@ struct CachedCapture {
 }
 
 /// macOS 捕获后端。构造即完成权限检查与显示器枚举。
+/// 一帧原生的 `CGImageRef`，供覆盖层把底图**直接**挂到图层上。
+///
+/// 抓帧回来的 CGImage 底下是 ScreenCaptureKit 的 IOSurface，把它当
+/// `CALayer.contents` 就是一次零拷贝交接；而走 `Frame::rgba` 那条路，主线程
+/// 还要再做三件重活：swizzle 成 RGBA、Skia 把整屏重画进缓冲、把 24 MB 位图
+/// 从主内存传上 GPU。真机实测后两件合计 30–45 ms，正好压在「帧到达 → 可交互」
+/// 这一段上。
+pub struct NativeFrameImage {
+    ptr: *mut std::ffi::c_void,
+}
+
+// SAFETY: CGImage 是不可变的 Core Foundation 对象，其像素背后是 IOSurface；
+// 只做「读出来交给合成器」，不涉共享可变状态。引用计数由 Drop 里的
+// `CGImageRelease` 管，跨线程移动/共享都安全。
+unsafe impl Send for NativeFrameImage {}
+unsafe impl Sync for NativeFrameImage {}
+
+impl NativeFrameImage {
+    /// SAFETY: `ptr` 必须是 +1 的 CGImageRef，所有权交给返回值。
+    unsafe fn from_owned(ptr: *mut std::ffi::c_void) -> Self {
+        Self { ptr }
+    }
+
+    /// 交给 Core Animation 的裸指针（调用方不得释放）。
+    pub fn as_ptr(&self) -> *mut std::ffi::c_void {
+        self.ptr
+    }
+
+    pub fn pixels(&self) -> (usize, usize) {
+        unsafe { (CGImageGetWidth(self.ptr), CGImageGetHeight(self.ptr)) }
+    }
+}
+
+impl Drop for NativeFrameImage {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { CGImageRelease(self.ptr) };
+        }
+    }
+}
+
+impl std::fmt::Debug for NativeFrameImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (w, h) = self.pixels();
+        f.debug_struct("NativeFrameImage")
+            .field("pixels", &format!("{w}×{h}"))
+            .finish()
+    }
+}
+
 pub struct MacCapture {
     displays: Vec<DisplayEntry>,
     /// 本进程自己的窗口（覆盖层、面板、贴图……）。抓帧时必须排掉：
@@ -261,6 +314,9 @@ pub struct MacCapture {
     ///    实测每次新建后 RSS 永久 +24 MB（正好一帧整屏）；复用后不再增长。
     /// 2. 建 filter/config 是抓帧固定成本的大头，复用直接省掉。
     cache: Mutex<HashMap<CaptureKey, CachedCapture>>,
+    /// 最近一次整屏抓帧的原生图像。只在 `grab_with_timing`（整屏）里写，
+    /// 窗口/选区抓帧不写，免得尺寸对不上被拿去当整屏底图。
+    last_image: Mutex<Option<std::sync::Arc<NativeFrameImage>>>,
 }
 
 impl std::fmt::Debug for MacCapture {
@@ -332,7 +388,14 @@ impl MacCapture {
             exclude_window: Mutex::new(None),
             exclude_extra: Mutex::new(Vec::new()),
             cache: Mutex::new(HashMap::new()),
+            last_image: Mutex::new(None),
         })
+    }
+
+    /// 最近一次整屏抓帧的原生图像。拿不到（还没抓过、或后端没给）时返回
+    /// `None`，调用方退回 `Frame::rgba` 上屏。
+    pub fn native_image(&self) -> Option<std::sync::Arc<NativeFrameImage>> {
+        self.last_image.lock().ok().and_then(|slot| slot.clone())
     }
 
     /// 当前是否截取鼠标指针。
@@ -464,16 +527,23 @@ impl MacCapture {
                 // 步长不能太细——5 ms 的写法会让枚举次数翻几倍，实测比 40 ms
                 // 更慢；这里取 20 ms 折中，等待上限仍是 ~500 ms。
                 if let Some(id) = expected {
+                    let t_wait = Instant::now();
+                    let mut polls = 0u32;
                     for _ in 0..25 {
                         if windows.iter().any(|window| window.window_id() == id) {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(20));
+                        polls += 1;
                         match pid_windows() {
                             Some(next) => windows = next,
                             None => break,
                         }
                     }
+                    tracing::debug!(
+                        "等覆盖层入列 {} ms（轮询 {polls} 次）",
+                        t_wait.elapsed().as_millis()
+                    );
                 }
                 let fingerprint = windows.iter().fold(0u64, |acc, window| {
                     acc.wrapping_mul(1_000_003)
@@ -579,6 +649,18 @@ impl MacCapture {
 
         if fresh {
             cache.insert(key, CachedCapture { filter, config });
+        }
+
+        // 整屏抓帧把原生 CGImage 也留一份：覆盖层拿它当底图可以直接挂到
+        // 图层上，省掉 CPU 光栅与 24 MB 位图上传（见 `NativeFrameImage`）。
+        // ROI 抓帧不留——那份图是裁过的，尺寸对不上整屏底图。
+        if roi.is_none() {
+            let ptr = image.as_ptr() as *mut std::ffi::c_void;
+            unsafe { CGImageRetain(ptr) };
+            let native = std::sync::Arc::new(unsafe { NativeFrameImage::from_owned(ptr) });
+            if let Ok(mut slot) = self.last_image.lock() {
+                *slot = Some(native);
+            }
         }
 
         // 尺寸以 `frame_from_image` 里 CGImage 的实际像素为准，不再用请求侧
@@ -771,6 +853,7 @@ mod tests {
             exclude_window: Mutex::new(None),
             exclude_extra: Mutex::new(Vec::new()),
             cache: Mutex::new(HashMap::new()),
+            last_image: Mutex::new(None),
         };
         assert_eq!(capture.display_count(), 0);
         assert!(matches!(

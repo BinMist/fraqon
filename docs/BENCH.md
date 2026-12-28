@@ -530,3 +530,57 @@ M2 初期看到「每截一次图 RSS 涨 24 MB」（`ps -o rss`），一路怀�
 
 - 「可交互」仍含帧到达后的 `Data::new_copy`（23.8 MB）+ Skia 建图 + `present` 约 45 ms，搬到后台线程还能再省几毫秒。
 - Skia Metal 后端（p95 余量问题）与 loupe/标注预览的每帧成本，等上面几项稳定后再碰。
+
+## 2026-12-28 · 底图原生直挂 + 窗口图并行（0.1.18）
+
+上一轮把「帧到达」压到 87–91 ms，但**帧到达 → 可交互**这一段还有 45–55 ms，全压在底图上屏上。拆开看，这段时间分三块：
+
+| 环节 | 耗时 | 为什么这么贵 |
+|---|---|---|
+| `set_backdrop` → `Data::new_copy` + `raster_from_data` | 0.7–1.2 ms | 24 MB 拷进 Skia 的 `Data` |
+| `draw_base`（Skia 把整屏底图画进缓冲） | 6.3–16.8 ms | `draw_image_rect` 带双线性滤波，等于整屏重采样 |
+| `present()`（建 CGImage + `CATransaction::commit`） | **20–31 ms** | `commit` 同步把 24 MB 位图传上 GPU（建图只要 10 µs，全卡在 commit） |
+
+### 1. 底图直接挂原生 `CGImage`
+
+抓帧回来的 CGImage 底下是 ScreenCaptureKit 的 IOSurface。把它原样当 `CALayer.contents`，合成器零拷贝取用，上面三块全消失：
+
+| 项 | 缓冲路径 | 原生直挂 |
+|---|---|---|
+| 底图上屏总计 | 33–45 ms | **2.3–4.5 ms**（热态 3 µs–3 ms） |
+| 帧到达 → 可交互（区域模式） | 45–55 ms | **4.6–8.4 ms** |
+
+落地点：`fraqon-capture-mac` 新增 `NativeFrameImage`（+1 持有的 `CGImageRef`，`Drop` 里 `CGImageRelease`），`MacCapture::last_image` 只在整屏抓帧时写（ROI 抓帧尺寸对不上整屏底图，不写）；`Presenter::present_base_native` 直接 `setContents`。
+
+两条必须守住的约束：
+
+- **尺寸必须等于底图缓冲像素**（`NativeFrameImage::pixels()` 与 `Presenter::base_size()` 逐字节比对），否则退回缓冲路径——不对就整屏错位。
+- **底图被局部像素换过就不能用原生图**（窗口模式贴了干净窗口进来）。`backdrop_patched` 标记这件事，`replace_window_backdrop` 里置位。
+
+iOSurface 不会被 SCK 回收复用：CGImage 持有它对 IOSurface 的引用，池子只能另开一块。
+
+### 2. 窗口模式：窗口图与整屏帧并行抓
+
+窗口模式一直有个串行等待：整屏帧回来之后才去抓「光标下那块窗口的干净内容」（75.5 ms），因为要等 `window_hit_under_cursor`。实际上命中窗口在触发那一刻就能算出来（`CGWindowListCopyWindowInfo` 只读几何），所以改成两条线程同时发：
+
+| 项 | 串行 | 并行 |
+|---|---|---|
+| 触发 → 可交互（窗口模式） | 236–242 ms | **181–196 ms** |
+| 帧到达 → 可交互 | 98–114 ms | **38–41 ms** |
+
+结果按窗口号对齐：`AppEvent::WindowClean` 带回窗口号，帧到达时重新命中的窗口号一致才采用，不一致就现抓（原路径完全保留）。
+
+顺手把「干净窗口贴回底图」的逐像素 alpha 判断改成**整行快路径**：整行不透明就一次 `memcpy`。窗口图只有圆角那几个像素带 alpha，所以 2560×1704 下省掉几百万次分支判断。
+
+### 现状（真实链路，真机 1512×982 @2x）
+
+| 模式 | 触发 → 可见 | 触发 → 帧到达 | 触发 → 可交互 |
+|---|---|---|---|
+| 区域（⌥A） | 13–24 ms | 107–149 ms | **126–150 ms** |
+| 窗口（⌥Q） | 15–23 ms | 131–136 ms | **181–196 ms** |
+
+剩下的全部在「帧到达」之前，也就是 SCK 那一趟（含 `SCShareableContent` 枚举 + `SCScreenshotManager` 抓 3024×1964）。要继续压只有两条路：覆盖层窗口对象常驻复用（连窗口登记都省），或改用常驻 SCStream 拿最新帧。
+
+### 显示正确性核对
+
+原生直挂会不会被合成器插值糊掉？用边缘梯度验：覆盖层截图的梯度 / 干净桌面梯度 = 0.548–0.564，与蒙版系数 0.553 一致，说明是 1:1 像素对映，没有额外重采样。
