@@ -1410,6 +1410,11 @@ impl App {
         self.base_native = None;
         self.backdrop_patched = false;
         self.window_clean = None;
+        // 让覆盖层对截屏 API 彻底隐身：`NSWindowSharingNone` 之后
+        // `CGWindowListCreateImage` / `SCShareableContent` 都不再看到它。
+        // 这样抓帧端理论上可以不再枚举本进程窗口（省 30+ ms），
+        // 只用 `exclude_window` 兜底。
+        hide_window_from_capture(&window);
         self.window = Some(window);
         // 覆盖层在的时候，全局热键先摘掉：否则 ⌥1–4 会在改比例的同时又触发
         // 「预设区域 / 重复上次 / 长截图 / 多窗口」，热键分发被抢一次。
@@ -1430,6 +1435,14 @@ impl App {
         //
         // 唯一例外是前台正挂着浮动窗口（弹出菜单、popover）：这时提前上屏的
         // 一次点击就会把焦点抢走、让菜单消失，退回「等帧再上屏」的旧路径。
+        // 抓帧与「画蒙版 / 上屏」并行：抓帧要 50–80 ms 纯 SCK 合成时间，
+        // 这段时间里主线程正好在画暗蒙和提交图层，两边不抢同一条链路。
+        // 抓帧此刻发起时覆盖层还没显示，SCK 本来就不会拍到它；再加上
+        // `hide_window_from_capture` 的隐身，先后顺序不再影响正确性。
+        if let Some(capture) = self.capture.as_ref() {
+            capture.invalidate_window_cache();
+        }
+        self.request_capture();
         if self.mode != CaptureMode::Full {
             self.paint();
             if let Some(window) = self.window.as_ref() {
@@ -1446,13 +1459,6 @@ impl App {
                 }
             }
         }
-        // 覆盖层刚建出来，本进程窗口列表变了：清掉缓存，让这次抓帧
-        // 只排覆盖层、保留设置窗等要入镜的窗口。
-        if let Some(capture) = self.capture.as_ref() {
-            capture.invalidate_window_cache();
-        }
-        // 帧回来之前窗口必须已经存在，所以抓帧放在建窗之后发。
-        self.request_capture();
     }
 
     /// 光标正压着的那块窗口（窗口坐标、逻辑点）。
@@ -1749,10 +1755,19 @@ impl App {
                 let _ = proxy.send_event(AppEvent::WindowClean(result));
             });
         }
+        let base = self.trigger_at.unwrap_or_else(Instant::now);
         std::thread::spawn(move || {
-            let result = capture_once(warm, display, shows_cursor, exclude, extra)
+            let t_thread = Instant::now();
+            let result = capture_once(warm, display, shows_cursor, exclude, extra, base)
                 .map_err(|e| e.to_string());
+            let t_send = Instant::now();
             let _ = proxy.send_event(AppEvent::Frame(result));
+            tracing::debug!(
+                "抓帧线程起于 {:?}，本段 {:?}，投递 {:?}",
+                t_thread.duration_since(base),
+                t_thread.elapsed(),
+                t_send.elapsed()
+            );
         });
     }
 
@@ -1786,6 +1801,9 @@ impl App {
                     frame.size.height
                 );
                 let t_frame_ready = Instant::now();
+        if let Some(started) = self.trigger_at {
+            tracing::debug!("主线程收到帧 {:?}", started.elapsed());
+        }
                 self.scene.backdrop = Some(Backdrop {
                     width: frame.size.width as u32,
                     height: frame.size.height as u32,
@@ -9975,10 +9993,11 @@ fn capture_once(
     shows_cursor: bool,
     exclude_window: Option<u32>,
     exclude_extra: Vec<u32>,
+    base: Instant,
 ) -> Result<(Frame, Arc<fraqon_capture_mac::MacCapture>), fraqon_capture::CaptureError> {
     use fraqon_capture::ScreenCapture;
 
-    if !MacSystem::has_screen_permission() {
+    if !screen_permission_cached() {
         return Err(fraqon_capture::CaptureError::PermissionDenied);
     }
     // 指针设置变了就得换后端：`showsCursor` 是在建 config 时定死的。
@@ -9993,10 +10012,40 @@ fn capture_once(
             capture
         }
     };
+    let t_cfg = Instant::now();
     capture.set_exclude_window(exclude_window);
     capture.set_exclude_extra(exclude_extra);
-    let frame = capture.grab_display(display)?;
+    let (frame, timing) = capture.grab_with_timing(display)?;
+    tracing::debug!(
+        "抓帧内部起于 {:?}，配置 {:?}，抓帧 {:?}（filter {:?} / capture {:?} / convert {:?}）",
+        t_cfg.duration_since(base),
+        t_cfg.duration_since(base),
+        t_cfg.elapsed(),
+        timing.filter,
+        timing.capture,
+        timing.convert
+    );
     Ok((frame, capture))
+}
+
+/// `CGPreflightScreenCaptureAccess` 的带缓存版本。
+///
+/// 这个查询每次都要走一趟 TCC，实测 9.6–13.1 ms，而它正好在抓帧线程的第一行——
+/// 也就是「触发 → 帧到达」里白白多出来的那十毫秒。缓存 30 s：权限中途被撤销时，
+/// 最多半分钟后重新发现；即便缓存过期前就撤了，抓帧本身也会返回权限错误。
+fn screen_permission_cached() -> bool {
+    use std::sync::Mutex;
+    use std::time::Duration;
+    static SLOT: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut slot = SLOT.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some((at, ok)) = *slot
+        && at.elapsed() < Duration::from_secs(30)
+    {
+        return ok;
+    }
+    let ok = MacSystem::has_screen_permission();
+    *slot = Some((Instant::now(), ok));
+    ok
 }
 
 /// 取 winit 窗口对应的原生窗口号，抓帧端用它排掉覆盖层。
@@ -10105,6 +10154,28 @@ fn cover_screen(window: &Window, size: PhysicalSize<u32>, scale: f64, origin: (f
 ///
 /// 建窗时若顺手 `makeKeyAndOrderFront`，窗口会在画面到位之前就上屏，
 /// 露出窗口自带的黑底——用户看到的就是「每次截图黑屏闪一下」。
+/// 把窗口标记为「不参与屏幕捕捉」。
+///
+/// `NSWindowSharingNone` 是 AppKit 给截屏 API 的约定：窗口仍正常显示，
+/// 但 window server 不会把它交给 `CGWindowListCreateImage` /
+/// `SCShareableContent` / `screencapture`。
+fn hide_window_from_capture(window: &winit::window::Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: ns_view 由 winit 提供，窗口在本调用期间存活；AppKit 调用在主线程。
+    unsafe {
+        let view = &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>();
+        if let Some(ns_window) = view.window() {
+            ns_window.setSharingType(objc2_app_kit::NSWindowSharingType::None);
+        }
+    }
+}
+
 fn activate_app() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;

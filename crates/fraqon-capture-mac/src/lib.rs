@@ -470,6 +470,22 @@ impl MacCapture {
 impl MacCapture {
     /// 列出本进程自己的窗口，顺带算个指纹。250 ms 内复用，别每次抓帧都重新枚举。
     fn own_windows(&self) -> (Vec<SCWindow>, u64) {
+        let extra = self
+            .exclude_extra
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_default();
+        // 快路径：没有「别人铺满整屏的蒙版」要排，就直接交空列表。
+        //
+        // 覆盖层自己不再需要排队：它被标成 `NSWindowSharingNone`，`SCShareableContent`
+        // 根本不会返回它（真机核对：成品里没有自身蒙版）。以前每次触发都要枚举一次
+        // 本进程窗口，那趟 `SCShareableContent::get()` 要 30+ ms，全算在「帧到达」里。
+        //
+        // `FRAQON_ENUM_OWN_WINDOWS=1` 可强制走旧路径排查（例如怀疑某系统版本
+        // 忽略了 sharingType）。
+        if extra.is_empty() && std::env::var_os("FRAQON_ENUM_OWN_WINDOWS").is_none() {
+            return (Vec::new(), 0);
+        }
         let mut slot = self.own.lock().unwrap();
         let stale = slot
             .0
