@@ -50,8 +50,6 @@
 - 更新清单：[updates.json](https://gitee.com/binsail/fraqon/raw/main/updates.json)
 - 发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)
 
-要求 macOS 14+、Apple Silicon。Apple Development 稳定签名（未公证），首次打开需在 Finder 里右键选择「打开」。
-
 **V1 只发 macOS**；Windows 放进 V2，但代码分层保留（业务 crate 不出现 `cfg(target_os)`），V2 是补平台实现而非重写。
 
 ## 状态
