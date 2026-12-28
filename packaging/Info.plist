@@ -22,6 +22,16 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<!-- 关掉 malloc 的大块缓存：默认它会把已释放的整屏位图页攥在 arena 里等复用，
+	     3024×1964 一张 23.7 MB，一次截图会话能攒下 150 MB 以上，而且
+	     malloc_zone_pressure_relief 在 macOS 26 上根本不回收（实测返回 0）。
+	     关掉之后空闲页立即还给内核，活动监视器里的「内存」不再停在高水位；
+	     代价只是下一轮会话的位图要重新触页（一次性、毫秒级）。 -->
+	<key>LSEnvironment</key>
+	<dict>
+		<key>MallocLargeCache</key>
+		<string>0</string>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>录屏时在右下角显示摄像头浮窗。</string>
 	<key>NSMicrophoneUsageDescription</key>

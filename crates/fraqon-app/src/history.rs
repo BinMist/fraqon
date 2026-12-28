@@ -178,8 +178,38 @@ impl History {
                 },
             });
         }
+        history.sweep_orphans();
         tracing::info!("剪贴板历史：{} 条", history.entries.len());
         history
+    }
+
+    /// 删掉目录里没有记录引用的 `clip-*` 文件。
+    ///
+    /// 历史里只有 60 条，但目录可能因为旧版本的「改时间戳不删旧文件」攒下成百上千个
+    /// 孤儿文件（实测 192 个里 182 个是孤儿、合计 290 MB）。启动时扫一遍，自愈。
+    fn sweep_orphans(&self) {
+        let Ok(read) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        let live: std::collections::HashSet<String> = self
+            .entries
+            .iter()
+            .filter_map(|entry| self.file_of(entry))
+            .filter_map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        let mut removed = 0usize;
+        for item in read.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("clip-") || live.contains(&name) {
+                continue;
+            }
+            if std::fs::remove_file(item.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            tracing::info!("剪贴板目录：清掉 {removed} 个没被引用的旧文件");
+        }
     }
 
     /// 轮询一次。返回新记下的那条（没有变化就是 `None`）。
@@ -298,16 +328,23 @@ impl History {
                 (data.as_bytes().to_vec(), true)
             }
         };
-        // 同一张图（同名文件、内容一致）已经在列表里就只提到最前。
+        // 同一张图（内容一致）已经在列表里就只提到最前。
+        //
+        // 提到最前会改 `at`，而落盘文件名是按 `at` 拼的 —— 不先把旧文件删掉，
+        // 每重复复制一次同一张图就在剪贴板目录里留一个孤儿文件（实测攒到 180 多个、290 MB）。
         if let Some(index) = self
             .entries
             .iter()
             .position(|old| old.kind == Kind::Image && old.bytes == bytes)
         {
             let mut old = self.entries.remove(index);
+            let stale = self.file_of(&old);
             old.at = now();
             self.entries.insert(0, old);
             self.save();
+            if let Some(stale) = stale {
+                let _ = std::fs::remove_file(stale);
+            }
             return true;
         }
         let thumb = thumbnail(&bytes);
