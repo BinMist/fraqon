@@ -237,6 +237,48 @@ pub(crate) fn full_screen_overlay_ids(screen_w: f64, screen_h: f64) -> Vec<u32> 
     out
 }
 
+/// 这些进程里是否有浮动窗口（弹出菜单、popover、浮动面板）正挂在屏幕上。
+///
+/// 决定覆盖层要不要「先上屏」：弹出菜单 / 气泡在前台 App 收到 `resign active`
+/// 时会立刻消失，抓帧就拍不到它们了。覆盖层提前上屏后，用户一次点击就会把
+/// 焦点抢过来。检测到这类窗口时退回「等帧回来再一次上屏」的旧路径，宁可慢些。
+///
+/// 判据取窗口层：从 `kCGFloatingWindowLevel (3)` 起算，到 utility (19) 之前为止——
+/// 再往上 Dock (20)、菜单栏 (24)、状态项 (25) 是常驻的，不算弹窗。
+///
+/// 只认传入进程（前台 App）自己的窗口：系统与其它常驻进程也会挂 3–19 层的
+/// 小窗口（输入法候选、屏幕录制指示器之类），按全屏扫描判会把每一轮都误判成
+/// 「有弹窗」而退回旧路径——实测就是这样，蒙版上屏一次都没走到。
+pub(crate) fn floating_popup_present(pids: &[i32]) -> bool {
+    let options =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(options, 0) else {
+        return false;
+    };
+    let array: *const c_void = std::ptr::from_ref::<objc2_core_foundation::CFArray>(&list).cast();
+    // SAFETY: 同 `window_rects`，只在本函数作用域内读字典。
+    unsafe {
+        let count = CFArrayGetCount(array);
+        for index in 0..count {
+            let dict = CFArrayGetValueAtIndex(array, index);
+            if dict.is_null() {
+                continue;
+            }
+            let Some(pid) = number(dict, kCGWindowOwnerPID).map(|pid| pid as i32) else {
+                continue;
+            };
+            if !pids.contains(&pid) {
+                continue;
+            }
+            let layer = number(dict, kCGWindowLayer).unwrap_or(0.0);
+            if (3.0..19.0).contains(&layer) && number(dict, kCGWindowAlpha).unwrap_or(1.0) > 0.1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 把全局矩形换算成覆盖层窗口坐标（减去显示器原点）。
 pub(crate) fn to_local(rect: Rect<Logical>, origin: (f64, f64)) -> Rect<Logical> {
     rect.translate(-origin.0, -origin.1)

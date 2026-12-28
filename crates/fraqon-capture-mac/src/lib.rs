@@ -59,6 +59,14 @@ unsafe extern "C" {
     fn CGDisplayCopyDisplayMode(display: u32) -> *mut std::ffi::c_void;
     fn CGDisplayModeGetPixelWidth(mode: *mut std::ffi::c_void) -> usize;
     fn CGDisplayModeGetPixelHeight(mode: *mut std::ffi::c_void) -> usize;
+    // 直接读 CGImage 的像素字节（绕开 CGBitmapContext 重绘，见 `frame_from_image`）。
+    fn CGImageGetBitsPerComponent(image: *mut std::ffi::c_void) -> usize;
+    fn CGImageGetBitsPerPixel(image: *mut std::ffi::c_void) -> usize;
+    fn CGImageGetBytesPerRow(image: *mut std::ffi::c_void) -> usize;
+    fn CGImageGetDataProvider(image: *mut std::ffi::c_void) -> *const std::ffi::c_void;
+    fn CGDataProviderCopyData(provider: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    fn CFDataGetBytePtr(data: *const std::ffi::c_void) -> *const u8;
+    fn CFDataGetLength(data: *const std::ffi::c_void) -> isize;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -122,6 +130,80 @@ struct DisplayEntry {
     info: DisplayInfo,
 }
 
+/// 把 SCK 交回来的 `CGImage` 转成紧凑 RGBA8 帧，能少拷一次就少拷一次。
+///
+/// 早先统一走 crate 的 `rgba_data()`：它内部建一个 `CGBitmapContext` 把整幅图
+/// **重绘**一遍。整屏 3024×1964 时这一段实测 24–35 ms，是「帧到达」里的第二
+/// 大块，仅次于 SCK 固定开销。
+///
+/// 实测（`examples/pixel_path_probe.rs`）SCK 的输出是 32 位 BGRA、行带 96 字节
+/// padding。这种布局不必重绘：取到字节后逐行「读 BGRA → 写紧凑 RGBA」，整屏只需
+/// 1.6 ms 量级（1x 下 0.4 ms）。位深不是 8/32、或 provider 不可读（例如 HDR 的
+/// 16 位输出）时退回 `rgba_data()` —— 宁可慢，不能出错图。
+fn frame_from_image(
+    image: &screencapturekit::screenshot_manager::CGImage,
+    scale: f64,
+) -> Result<Frame, CaptureError> {
+    let (w, h) = (image.width(), image.height());
+    if w == 0 || h == 0 {
+        return Err(CaptureError::Backend("抓帧尺寸为 0".into()));
+    }
+    let fast = unsafe {
+        if CGImageGetBitsPerComponent(image.as_ptr()) == 8
+            && CGImageGetBitsPerPixel(image.as_ptr()) == 32
+        {
+            let stride = CGImageGetBytesPerRow(image.as_ptr());
+            let provider = CGImageGetDataProvider(image.as_ptr());
+            if !provider.is_null() && stride >= w * 4 {
+                let data = CGDataProviderCopyData(provider);
+                if !data.is_null() {
+                    let ptr = CFDataGetBytePtr(data);
+                    let len = CFDataGetLength(data) as usize;
+                    if !ptr.is_null() && len >= stride * h {
+                        let mut out = vec![0u8; w * h * 4];
+                        for row in 0..h {
+                            let src = std::slice::from_raw_parts(ptr.add(row * stride), w * 4);
+                            let dst = std::slice::from_raw_parts_mut(
+                                out.as_mut_ptr().add(row * w * 4),
+                                w * 4,
+                            );
+                            // BGRA → RGBA：换每像素首尾两个字节，G/A 原地不动。
+                            for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                                d[0] = s[2];
+                                d[1] = s[1];
+                                d[2] = s[0];
+                                d[3] = s[3];
+                            }
+                        }
+                        CFRelease(data);
+                        Some(out)
+                    } else {
+                        CFRelease(data);
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let bytes = match fast {
+        Some(bytes) => bytes,
+        None => image
+            .rgba_data()
+            .map_err(|e| CaptureError::Backend(format!("CGImage 转 RGBA 失败：{e}")))?,
+    };
+    Ok(Frame {
+        size: Size::new(w as f64, h as f64),
+        scale,
+        rgba: Arc::from(bytes.into_boxed_slice()),
+    })
+}
+
 /// 按窗口号单独抓一张干净底图（不受其它窗口遮挡影响）。
 /// `pixels` 是期望的输出像素尺寸；`scale` 用于把 Frame 标记回逻辑坐标。
 pub fn grab_window(window_id: u32, pixels: Size, scale: f64) -> Result<Frame, CaptureError> {
@@ -142,14 +224,7 @@ pub fn grab_window(window_id: u32, pixels: Size, scale: f64) -> Result<Frame, Ca
         .with_shows_cursor(false);
     let image = SCScreenshotManager::capture_image(&filter, &config)
         .map_err(|e| CaptureError::Backend(format!("SCScreenshotManager 失败：{e}")))?;
-    let bytes = image
-        .rgba_data()
-        .map_err(|e| CaptureError::Backend(format!("CGImage 转 RGBA 失败：{e}")))?;
-    Ok(Frame {
-        size: pixels,
-        scale,
-        rgba: Arc::from(bytes.into_boxed_slice()),
-    })
+    frame_from_image(&image, scale)
 }
 
 /// 一次抓帧的参数指纹：显示器 + 选区（无选区为整屏）。
@@ -381,14 +456,19 @@ impl MacCapture {
                 )
             };
             if let Some(mut windows) = pid_windows() {
-                // 窗口号已知时等它出现在 SCK 列表里，最多 ~500ms；
-                // 枚举刷新通常在几十毫秒内完成，等不到也只是损失一点延迟。
+                // 窗口号已知时等它出现在 SCK 列表里，最多约 200 ms。
+                //
+                // 覆盖层现在在抓帧之前就已经 `set_visible(true)`（蒙版先上屏），
+                // 但 window server 把它登记进可共享列表有几十毫秒的延迟。
+                // 每次 `SCShareableContent::get()` 本身要 20–30 ms，所以轮询
+                // 步长不能太细——5 ms 的写法会让枚举次数翻几倍，实测比 40 ms
+                // 更慢；这里取 20 ms 折中，等待上限仍是 ~500 ms。
                 if let Some(id) = expected {
-                    for _ in 0..12 {
+                    for _ in 0..25 {
                         if windows.iter().any(|window| window.window_id() == id) {
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(40));
+                        std::thread::sleep(Duration::from_millis(20));
                         match pid_windows() {
                             Some(next) => windows = next,
                             None => break,
@@ -421,7 +501,7 @@ impl MacCapture {
         let (own, own_hash) = self.own_windows();
 
         let started = Instant::now();
-        let (key, source_rect, target) = match roi {
+        let (key, source_rect, _target) = match roi {
             Some(rect) => {
                 let clamped = rect
                     .intersection(&Rect::new(0.0, 0.0, info.points.width, info.points.height))
@@ -488,28 +568,22 @@ impl MacCapture {
         };
         timing.filter = started.elapsed();
 
-        let size = target;
-
         let started = Instant::now();
         let image = SCScreenshotManager::capture_image(&filter, &config)
             .map_err(|e| CaptureError::Backend(format!("SCScreenshotManager 失败：{e}")))?;
         timing.capture = started.elapsed();
 
         let started = Instant::now();
-        let bytes = image
-            .rgba_data()
-            .map_err(|e| CaptureError::Backend(format!("CGImage 转 RGBA 失败：{e}")))?;
+        let frame = frame_from_image(&image, info.scale)?;
         timing.convert = started.elapsed();
 
         if fresh {
             cache.insert(key, CachedCapture { filter, config });
         }
 
-        let frame = Frame {
-            size,
-            scale: info.scale,
-            rgba: Arc::from(bytes.into_boxed_slice()),
-        };
+        // 尺寸以 `frame_from_image` 里 CGImage 的实际像素为准，不再用请求侧
+        // 的 `target`：config 被 SCK 夹过（超出显示器范围）时两者会不一致，
+        // 上游拿对不上的尺寸算选区就会错位。
         Ok((frame, timing))
     }
 }

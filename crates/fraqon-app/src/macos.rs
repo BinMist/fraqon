@@ -693,6 +693,9 @@ struct App {
     long_synth_until: Option<Instant>,
     /// 已经打过「可交互」的日志，避免每次重绘都打。
     interactive_logged: bool,
+    /// 覆盖层是否走了「蒙版先上屏」路径（不等抓帧就 set_visible）。
+    /// 只有这类会话的「可交互」时间才在帧到达后单独记一笔。
+    shown_early: bool,
     capture_in_flight: bool,
     capture_started: Option<Instant>,
     /// 常驻抓帧后端。首次抓到帧后由后台线程交回来，之后一直复用。
@@ -885,6 +888,7 @@ impl App {
             long_wheel_accum: 0.0,
             long_synth_until: None,
             interactive_logged: false,
+            shown_early: false,
             capture_in_flight: false,
             capture_started: None,
             capture: None,
@@ -1386,23 +1390,42 @@ impl App {
         self.scene.scale = self.scale as f32;
         self.scene.theme = self.theme();
         self.interactive_logged = false;
+        self.shown_early = false;
         self.window = Some(window);
         // 覆盖层在的时候，全局热键先摘掉：否则 ⌥1–4 会在改比例的同时又触发
         // 「预设区域 / 重复上次 / 长截图 / 多窗口」，热键分发被抢一次。
         self.pause_capture_hotkeys();
 
-        // 先画进图层，但不要在上屏之前把窗口显示出来。
+        // 先画进图层，然后**立刻上屏**——不再等抓帧。
         //
-        // 抓帧要 100–250 ms。这段时间里窗口还是透明的，鼠标事件会穿透到下面
-        // 的 App，用户能看到别人的 hover / 光标效果在动——这正是「唤出截图后
-        // 鼠标移入其他软件还能操作它」的来源。等帧回来、冻结画面铺满后再
-        // 一次上屏并激活，透明穿透的窗口期就是零。
+        // 抓帧要 100–250 ms。以前这段空窗期窗口一直藏着，用户按完快捷键要
+        // 盯着旧桌面干等两百毫秒，体感就是「没响应」。现在建窗、画好暗蒙、
+        // 底图层留空（`draw_backdrop` 没有帧时什么都不画），马上 `set_visible`，
+        // 用户立刻看到整屏变暗，抓帧回来只把冻结画面补进底层。
         //
-        // 也不能为了这段空窗期先去 activate：前台 App 会在抓帧前收到 resign
-        // active，弹出菜单 / 气泡这类“点空白就关”的窗口会先消失，冻结帧里
-        // 根本拍不到它。
+        // 两件事必须继续守住：
+        // 1. **不提前 activate**：前台 App 收到 resign active 时，弹出菜单 /
+        //    气泡会先消失，冻结帧里就拍不到它们。激活仍放在帧回来之后。
+        // 2. **抓帧不能拍到自己**：`request_capture` 已经把这个窗口号显式交给
+        //    抓帧端排除（`set_exclude_window`），不依赖 SCK 的窗口枚举时序。
+        //
+        // 唯一例外是前台正挂着浮动窗口（弹出菜单、popover）：这时提前上屏的
+        // 一次点击就会把焦点抢走、让菜单消失，退回「等帧再上屏」的旧路径。
         if self.mode != CaptureMode::Full {
             self.paint();
+            if let Some(window) = self.window.as_ref() {
+                let front =
+                    Self::frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32);
+                if front.is_some_and(|pid| crate::snap::floating_popup_present(&[pid])) {
+                    tracing::info!("前台有浮动窗口，退回等帧上屏");
+                } else {
+                    window.set_visible(true);
+                    self.shown_early = true;
+                    if let Some(started) = self.trigger_at {
+                        tracing::info!("蒙版先上屏（触发 → {:?}）", started.elapsed());
+                    }
+                }
+            }
         }
         // 覆盖层刚建出来，本进程窗口列表变了：清掉缓存，让这次抓帧
         // 只排覆盖层、保留设置窗等要入镜的窗口。
@@ -1771,6 +1794,15 @@ impl App {
                     window.set_cursor(CursorIcon::Crosshair);
                     self.last_cursor = Some(CursorKind::Crosshair);
                     tracing::info!("窗口上屏并激活 visible={:?}", window.is_visible());
+                    // 蒙版先上屏的会话：真正的「可交互」是在这里（激活完成）才成立，
+                    // 单独记一笔，别和上面那条蒙版上屏的耗时混着看。
+                    if self.shown_early
+                        && !self.interactive_logged
+                        && let Some(started) = self.trigger_at
+                    {
+                        self.interactive_logged = true;
+                        tracing::info!("可交互（触发 → {:?}）", started.elapsed());
+                    }
                 }
                 if self.settings.sound {
                     crate::output::play_capture_sound();
@@ -1962,14 +1994,16 @@ impl App {
         );
         tracing::trace!("光栅+呈现 {} µs", started.elapsed().as_micros());
 
-        // 首帧可交互 = 蒙版已经上屏、用户能开始拉框，不等抓帧。
+        // 首帧可交互 = 蒙版已经上屏、用户能开始拉框。
         // 窗口还藏着（等抓帧）时不算，否则这条日志会比实际上屏早一百多毫秒。
+        // 「蒙版先上屏」的会话在这里不算数：窗口虽然可见，但还没激活、键盘
+        // 事件还进不来，可交互要等 activate 之后，由帧到达那条路径记录。
         let visible = self
             .window
             .as_ref()
             .map(|w| w.is_visible().is_some_and(|v| v))
             .unwrap_or(false);
-        if visible && !self.interactive_logged {
+        if visible && !self.interactive_logged && !self.shown_early {
             self.interactive_logged = true;
             if let Some(started) = self.trigger_at {
                 tracing::info!("覆盖层可交互（触发 → 首帧 {:?}）", started.elapsed());
