@@ -28,7 +28,7 @@ jobs:
     # 正常情况下 9~10 分钟跑完；超过 45 分钟基本就是 runner 排队/卡住，早点失败早重跑。
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install toolchain
         run: rustup toolchain install --profile minimal --component rustfmt,clippy
