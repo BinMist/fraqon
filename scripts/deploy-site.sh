@@ -19,14 +19,14 @@ DIR="${1:-site/pub}"
 cd "$ROOT"
 
 # 站点目录自检：入口与素材必须齐
-[ -f "$DIR/index.html" ] || { echo "✗ 缺少 $DIR/index.html" >&2; exit 1; }
+[ -f "$DIR/index.html" ] || { echo "✗ 缺少 ${DIR}/index.html" >&2; exit 1; }
 missing=0
 while read -r ref; do
-  [ -f "$DIR/$ref" ] || { echo "  ✗ 引用缺失：$ref" >&2; missing=1; }
+  [ -f "$DIR/$ref" ] || { echo "  ✗ 引用缺失：${ref}" >&2; missing=1; }
 done < <(grep -oE 'assets/[A-Za-z0-9_.-]+' "$DIR/index.html" | sort -u)
 [ "$missing" = 0 ] || exit 1
 
-echo "→ 发布 $DIR → Pages 项目 $PROJECT（分支 main）"
+echo "→ 发布 ${DIR} → Pages 项目 ${PROJECT} （分支 main）"
 wrangler pages deploy "$DIR" --project-name "$PROJECT" --branch main --commit-dirty=true
 
 echo "→ 生产域名：https://${PROJECT}.pages.dev/"
