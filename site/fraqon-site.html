@@ -144,9 +144,11 @@
   .dl__col{display:flex; flex-direction:column; gap:10px; min-width:150px}
 
   /* 工具栏横带 */
-  .toolbar-band{margin:40px 0 0}
-  .toolbar-band .shot{border-radius:12px}
-  .toolbar-band figcaption{margin:14px 0 0; font-size:13.5px; color:var(--ink-3); text-align:center}
+  .toolbar-band{margin:44px 0 0}
+  .toolbar-band .shot{border:0; border-radius:14px; padding:10px 14px; overflow:visible}
+  .toolbar-band .shot img{display:block; width:100%; height:auto}
+  .toolbar-band figcaption{margin:16px 0 0; font-size:13.5px; color:var(--ink-3); text-align:center}
+  .toolbar-band__zoom{display:block; cursor:zoom-in}
 
   /* 热键表 */
   .keys{display:grid; grid-template-columns:repeat(3,1fr); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:16px; overflow:hidden; margin-top:36px}
@@ -304,7 +306,9 @@
       </div>
       <figure class="toolbar-band">
         <div class="shot shot--flat">
-          <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/WGoMbfqG0oRyyZxAYFTcwhP3nsf" alt="Fraqon 标注工具栏全貌：矩形、椭圆、文字、箭头、画笔、荧光笔、马赛克、局部放大、步骤序号、撤销、重做、拖动、导出、贴图、OCR、确认、取消" />
+          <a class="toolbar-band__zoom" href="assets/toolbar.png" target="_blank" rel="noopener" title="点击查看原图大小">
+            <img src="assets/toolbar.png" width="1106" height="84" alt="Fraqon 标注工具栏全貌：拖动把手、光标、矩形、椭圆、文字、箭头、画笔、荧光笔、马赛克、局部放大、步骤序号、撤销、重做、拖动、导出、贴图、OCR、确认、取消" />
+          </a>
         </div>
         <figcaption>工具栏全貌 · 数字键 <span class="kbd">1</span>–<span class="kbd">9</span> 依次切工具，<span class="kbd">⌥</span>+数字临时改框选比例</figcaption>
       </figure>
