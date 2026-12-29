@@ -1449,7 +1449,11 @@ impl App {
         // `CGWindowListCreateImage` / `SCShareableContent` 都不再看到它。
         // 这样抓帧端理论上可以不再枚举本进程窗口（省 30+ ms），
         // 只用 `exclude_window` 兜底。
-        hide_window_from_capture(&window);
+        // 排查 / 出图开关：`FRAQON_SHOW_OVERLAY=1` 时不隐身，系统截图能拍到覆盖层
+        // 本身（做官网配图用）。正常运行一律隐身。
+        if std::env::var_os("FRAQON_SHOW_OVERLAY").is_none() {
+            hide_window_from_capture(&window);
+        }
         self.capture_window_id = Some(window.id());
         self.window = Some(window);
         // 覆盖层在的时候，全局热键先摘掉：否则 ⌥1–4 会在改比例的同时又触发

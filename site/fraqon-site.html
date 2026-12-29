@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Fraqon — 纯 Rust 自绘的 macOS 截图工具</title>
 <meta name="description" content="Fraqon 是一个用纯 Rust + Skia 自绘的 macOS 截图工具：没有 WebView、没有 Electron。截图、标注、贴图、OCR、滚动长截图、录屏、剪贴板历史全在一个 3.2 MB 的二进制里。" />
-<link rel="icon" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/NXKRbC3W6oIeT9xpR6ucIS1DnAg" />
+<link rel="icon" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/MhAqb18UQo5uB4xUSspcGJOwnDc" />
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap" />
 <style>
   :root{
@@ -58,7 +58,9 @@
   /* ---------- Hero ---------- */
   .hero{padding:80px 0 60px; position:relative; overflow:hidden}
   .hero::before{content:""; position:absolute; inset:-30% 42% 30% -18%; z-index:0; pointer-events:none; background:radial-gradient(56% 56% at 46% 46%, rgba(15,95,216,.11), transparent 70%), radial-gradient(48% 48% at 74% 62%, rgba(109,71,224,.07), transparent 72%)}
-  .hero__in{position:relative; z-index:1; display:grid; grid-template-columns:.94fr 1.2fr; gap:52px; align-items:center}
+  .hero__in{position:relative; z-index:1; display:grid; grid-template-columns:1fr; gap:44px}
+  .hero__text{max-width:44em}
+  .hero__shot{width:100%; border-radius:16px}
   .eyebrow{display:inline-flex; align-items:center; gap:8px; height:30px; padding:0 12px; border-radius:999px; background:var(--accent-soft); color:var(--accent-2); font-size:13px; font-weight:500}
   .eyebrow i{width:6px; height:6px; border-radius:50%; background:var(--accent); display:block}
   h1{font-size:clamp(34px, 3.7vw, 50px); line-height:1.18; letter-spacing:-.028em; margin:20px 0 0; font-weight:900}
@@ -213,7 +215,7 @@
 <header class="nav">
   <div class="wrap nav__in">
     <a class="brand" href="#/">
-      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/NXKRbC3W6oIeT9xpR6ucIS1DnAg" alt="Fraqon 图标" />
+      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/MhAqb18UQo5uB4xUSspcGJOwnDc" alt="Fraqon 图标" />
       <span>Fraqon</span>
     </a>
     <nav class="nav__links">
@@ -232,9 +234,9 @@
 
   <section class="hero">
     <div class="wrap hero__in">
-      <div>
-        <span class="eyebrow"><i></i>0.1.16 · 已开源</span>
-        <h1>按下 <em>⌥A</em>，<br>33 毫秒后就能拖框。</h1>
+      <div class="hero__text">
+        <span class="eyebrow"><i></i>0.1.20 · 已开源</span>
+        <h1>按下 <em>⌥A</em>，<br>框、标、钉。</h1>
         <p class="lede">Fraqon 是用纯 Rust + Skia 自绘的 macOS 截图工具 —— 没有 WebView，没有 Electron。截图、标注、贴图、OCR、滚动长截图、录屏、剪贴板历史，全部装在一个 3.2 MB 的二进制里。</p>
         <div class="cta">
           <a class="btn btn--primary" href="https://github.com/BinMist/fraqon/releases/latest" target="_blank" rel="noopener">下载 macOS 版</a>
@@ -242,9 +244,9 @@
         </div>
         <p class="cta__note">macOS 14 及以上 · Apple Silicon · 安装包 3.2 MB</p>
       </div>
-      <div>
+      <div class="hero__shot">
         <div class="shot">
-          <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UFolbtXBzoAYtpxQSgfchOvRnFg" alt="Fraqon 覆盖层：拖出选区、放大镜定位像素、底部标注工具栏" />
+          <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/SbHnbyBenoxTaIxbQWJc1eTCnGB" alt="Fraqon 覆盖层：屏幕压暗、拖出选区、选区下方贴着标注工具栏" />
         </div>
       </div>
     </div>
@@ -253,7 +255,7 @@
   <div class="strip">
     <div class="wrap strip__in">
       <div class="strip__cell"><h4>没有外壳</h4><p>纯 Rust + Skia，覆盖层自己画到 CALayer 上，不套 WebView。</p></div>
-      <div class="strip__cell"><h4>一帧内可交互</h4><p>全屏首帧中位 33–52 ms，先能拖框，底图随后到达。</p></div>
+      <div class="strip__cell"><h4>先能拖框</h4><p>蒙版 11–15 ms 上屏，抓到的帧 55–90 ms 随后补——不等它也能开始拉框。</p></div>
       <div class="strip__cell"><h4>3.2 MB</h4><p>一个二进制里塞进九项能力，没有运行时依赖。</p></div>
       <div class="strip__cell"><h4>MIT 开源</h4><p>源码在 GitHub 与 Gitee 同时发布，包字节一致。</p></div>
     </div>
@@ -270,7 +272,7 @@
         <div class="card">
           <span class="card__no">01 / 捕获</span>
           <h3>ScreenCaptureKit 直接调</h3>
-          <p>整屏 2x 单帧中位 83.9 ms。原定 40 ms 指标不成立，于是把口径改成「首屏可交互不依赖抓帧 + 帧就绪 ≤ 100 ms」，并写进基准文档。</p>
+          <p>整屏 2x 抓一帧 55–80 ms，这一段是 ScreenCaptureKit 的合成开销，压不动。于是口径改成「先让人能拖框，帧到了再补底图」，并写进基准文档。</p>
         </div>
         <div class="card">
           <span class="card__no">02 / 渲染</span>
@@ -295,7 +297,7 @@
       </div>
       <figure class="toolbar-band">
         <div class="shot shot--flat">
-          <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/HxAWbjFojop42oxyAXGcmg7knPh" alt="Fraqon 标注工具栏全貌：矩形、椭圆、文字、箭头、画笔、荧光笔、马赛克、局部放大、步骤序号、撤销、重做、拖动、导出、贴图、OCR、确认、取消" />
+          <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/WGoMbfqG0oRyyZxAYFTcwhP3nsf" alt="Fraqon 标注工具栏全貌：矩形、椭圆、文字、箭头、画笔、荧光笔、马赛克、局部放大、步骤序号、撤销、重做、拖动、导出、贴图、OCR、确认、取消" />
         </div>
         <figcaption>工具栏全貌 · 数字键 <span class="kbd">1</span>–<span class="kbd">9</span> 依次切工具，<span class="kbd">⌥</span>+数字临时改框选比例</figcaption>
       </figure>
@@ -369,14 +371,14 @@
         <p>口径写在 <code style="background:#1D2836;color:#A8B8D0">docs/BENCH.md</code>：同一台 Apple Silicon、同一套探针，改口径就改文档，不来回挑好看的那次。</p>
       </div>
       <div class="nums">
-        <div class="num"><b>33–52<i>ms</i></b><span>覆盖层首帧中位（p95 53–78 ms）</span></div>
-        <div class="num"><b>25.9<i>ms</i></b><span>预热窗口唤醒</span></div>
-        <div class="num"><b>83.9<i>ms</i></b><span>整屏 2x 单帧抓屏中位</span></div>
+        <div class="num"><b>11–15<i>ms</i></b><span>触发到蒙版上屏</span></div>
+        <div class="num"><b>78<i>ms</i></b><span>触发到能拖框（中位，区域模式）</span></div>
+        <div class="num"><b>0.5<i>ms</i></b><span>整屏像素转换（原来 5–13 ms）</span></div>
         <div class="num"><b>19<i>MB</i></b><span>会话结束后的常驻内存</span></div>
       </div>
       <ul class="feat" style="margin-top:36px; max-width:52em">
-        <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>先能用，再变清楚</b><br><span>蒙版与工具栏先上屏，冻结底图随后补绘 —— 不等抓帧就能开始拉框。</span></div></li>
-        <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>截几次也不会胀</b><br><span>0.1.16 关掉了 malloc 的大块缓存，空闲页立刻还给内核：待机 15 MB、会话瞬时约 260 MB、结束回落到 19 MB，连跑三轮仍是 19 MB。</span></div></li>
+        <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>先能用，再变清楚</b><br><span>蒙版与工具栏先上屏，抓帧直读 CGImage 像素、覆盖层窗口常驻复用 —— 热键到蒙版 11–15 ms，到能拖框不到 100 ms。</span></div></li>
+        <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>截几次也不会胀</b><br><span>关掉了 malloc 的大块缓存，空闲页立刻还给内核：待机 15 MB、会话瞬时约 260 MB、结束回落到 19 MB，连跑三轮仍是 19 MB。</span></div></li>
       </ul>
     </div>
   </section>
@@ -384,7 +386,7 @@
   <section id="finish">
     <div class="wrap split split--flip">
       <div class="split__media">
-        <div class="shot"><img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/QLYEbpUJ7ofoIjxAZn3cqVQanD7" alt="Fraqon 偏好设置·效果：带壳机型、面板材质、阴影、圆角与成品预览" /></div>
+        <div class="shot"><img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/SPzcbUInnogtqBxaAeAcAchRn4c" alt="Fraqon 偏好设置·效果：带壳机型、面板材质、阴影、圆角与成品预览" /></div>
       </div>
       <div class="split__body">
         <span class="kicker">成品</span>
@@ -443,14 +445,14 @@ brew install --cask binmist/fraqon/fraqon</code></pre>
         </div>
         <div>
           <pre class="pre"><code># 或者手动
-1. 下 Fraqon-0.1.16-arm64.dmg，拖进「应用程序」
+1. 下 Fraqon-0.1.20-arm64.dmg，拖进「应用程序」
 2. 首次打开：Finder 里右键 → 打开
 3. 授予「屏幕录制」「辅助功能」，按 ⌥A</code></pre>
           <p style="font-size:13.5px;color:var(--ink-3);margin:12px 0 0">国内下载走 Gitee，海外走 GitHub，两边包字节一致，可对 <code>.sha256</code>。</p>
         </div>
       </div>
       <div class="spec" style="margin-top:36px">
-        <div class="spec__row"><dt>当前版本</dt><dd><code>0.1.16</code> · 补丁版，修贴图关不掉 / 内存峰值 / 剪贴板缓存</dd></div>
+        <div class="spec__row"><dt>当前版本</dt><dd><code>0.1.20</code> · 性能版，蒙版先上屏 / 抓帧直读 / 覆盖层复用</dd></div>
         <div class="spec__row"><dt>系统要求</dt><dd>macOS 14 及以上，Apple Silicon（arm64）</dd></div>
         <div class="spec__row"><dt>安装包</dt><dd>zip 3.2 MB（自动更新用）· dmg 3.8 MB（首次安装用）</dd></div>
         <div class="spec__row"><dt>内存占用</dt><dd>待机 15 MB；会话瞬时约 260 MB；会话结束回落到 19 MB</dd></div>
@@ -466,7 +468,7 @@ brew install --cask binmist/fraqon/fraqon</code></pre>
     <div class="wrap">
       <div class="dl">
         <div>
-          <h3>下载 Fraqon 0.1.16</h3>
+          <h3>下载 Fraqon 0.1.20</h3>
           <p>装一次之后走应用内更新，不用再手动下载。截图、标注、贴图、OCR、长截图、录屏、剪贴板历史全都在里面。</p>
           <div class="dl__meta">
             <span>macOS 14+</span><i></i>
@@ -503,6 +505,15 @@ brew install --cask binmist/fraqon/fraqon</code></pre>
     <h1>更新日志</h1>
     <p class="lede">每个版本做了什么，按时间倒序。完整说明在仓库 <code>docs/releases/</code> 里。</p>
     <div style="margin-top:40px">
+      <article class="rel">
+        <div class="rel__v">0.1.20<span>2026-12-29</span></div>
+        <div class="rel__b"><ul>
+          <li><b>蒙版先上屏。</b>不再等抓帧：热键到屏幕变暗 11–15 ms，抓到的帧 55–90 ms 后补；触发到能拖框 75–99 ms（此前 84–150 ms）。</li>
+          <li><b>抓帧直读。</b>底图改挂原生 CGImage，整屏像素改成按需转换，0.4–0.6 ms（原来 5–13 ms）。</li>
+          <li><b>窗口模式免抓。</b>命中窗口没被任何更高层窗口压住时，不再单独抓一份干净窗口图，省掉帧后那 100 ms 上下。</li>
+          <li><b>覆盖层常驻复用。</b>会话结束不销毁窗口与图层，下一次落在同一块屏、同一缩放就直接复用，省掉冷启的 300 ms 级开销。</li>
+        </ul></div>
+      </article>
       <article class="rel">
         <div class="rel__v">0.1.16<span>2026-12-28</span></div>
         <div class="rel__b"><ul>
@@ -583,7 +594,7 @@ brew install --cask binmist/fraqon/fraqon</code></pre>
 brew install --cask binmist/fraqon/fraqon</code></pre>
         <p style="margin-top:14px"><b>手动</b></p>
         <ol>
-          <li>下载 <code>Fraqon-0.1.16-arm64.dmg</code>，打开后把 Fraqon 拖进「应用程序」。</li>
+          <li>下载 <code>Fraqon-0.1.20-arm64.dmg</code>，打开后把 Fraqon 拖进「应用程序」。</li>
           <li>首次打开被系统拦下时，在 Finder 里右键 Fraqon →「打开」。这是没做公证导致的，只影响第一次。</li>
         </ol>
 
