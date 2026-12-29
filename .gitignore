@@ -3,3 +3,6 @@
 .DS_Store
 *.dmg
 /dist
+
+# Cloudflare wrangler 本地状态
+.wrangler/

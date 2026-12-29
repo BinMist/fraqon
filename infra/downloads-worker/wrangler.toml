@@ -1,0 +1,20 @@
+name = "fraqon-dl"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+workers_dev = true
+
+# 安装包/更新包所在的 R2 bucket（免费额度：存储 10 GB，出站流量不计费）
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "fraqon-dl"
+
+# 部署后的默认地址（workers.dev 子域 fraqon）：
+#   https://fraqon-dl.fraqon.workers.dev/<key>
+# 域名到位后启用下面的 routes，把 https://dl.<domain> 指到同一个 Worker；
+# 旧的 workers.dev 链接继续可用，不会打断已发布的版本。
+# routes = [
+#   { pattern = "dl.fraqon.app/*", custom_domain = true }
+# ]
+
+[observability]
+enabled = true
