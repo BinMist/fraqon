@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Fraqon — 纯 Rust 自绘的 macOS 截图工具</title>
+<meta name="description" content="Fraqon 是一个用纯 Rust + Skia 自绘的 macOS 截图工具：没有 WebView、没有 Electron。截图、标注、贴图、OCR、滚动长截图、录屏、剪贴板历史全在一个 3.2 MB 的二进制里。" />
+<link rel="icon" type="image/png" sizes="64x64" href="assets/icon-64.png" />
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap" />
+<style>
+  :root{
+    --paper:#F2F5FA;
+    --paper-2:#E9EFF8;
+    --ink:#0D1219;
+    --ink-2:#59637A;
+    --ink-3:#8B94A6;
+    --line:#DEE5F1;
+    --line-2:#EAEFF7;
+    --accent:#0F5FD8;
+    --accent-2:#0B47A5;
+    --accent-soft:#E6EDFB;
+    --teal:#0AA398;
+    --violet:#6D47E0;
+    --amber:#DD6B1F;
+    --rose:#C93F78;
+    --dark:#0D1420;
+    --shadow:0 1px 2px rgba(13,26,52,.04), 0 12px 32px -12px rgba(13,26,52,.14);
+    --shadow-lg:0 2px 6px rgba(13,26,52,.05), 0 30px 70px -24px rgba(13,26,52,.26);
+    --sans:"Noto Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    --mono:"SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0; background:var(--paper); color:var(--ink); font-family:var(--sans); font-size:16px; line-height:1.7; -webkit-font-smoothing:antialiased}
+  a{color:inherit; text-decoration:none}
+  img{max-width:100%; display:block}
+  .wrap{width:min(1160px, calc(100% - 48px)); margin:0 auto}
+
+  /* ---------- 顶栏 ---------- */
+  .nav{position:sticky; top:0; z-index:50; background:rgba(242,245,250,.82); backdrop-filter:saturate(160%) blur(14px); -webkit-backdrop-filter:saturate(160%) blur(14px); border-bottom:1px solid var(--line-2)}
+  .nav__in{display:flex; align-items:center; gap:28px; height:64px}
+  .brand{display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:-.01em}
+  .brand img{width:28px; height:28px}
+  .brand span{font-size:17px}
+  .nav__links{display:flex; gap:26px; margin-left:auto; font-size:14.5px; color:var(--ink-2)}
+  .nav__links a{position:relative; padding:4px 0; transition:color .18s}
+  .nav__links a:hover{color:var(--ink)}
+  .nav__links a.on{color:var(--ink); font-weight:500}
+  .nav__links a.on::after{content:""; position:absolute; left:0; right:0; bottom:-2px; height:2px; background:var(--accent); border-radius:2px}
+  .btn{display:inline-flex; align-items:center; justify-content:center; gap:8px; height:44px; padding:0 22px; border-radius:12px; border:1px solid transparent; font-family:inherit; font-size:15px; font-weight:500; cursor:pointer; transition:transform .16s ease, box-shadow .2s ease, background .2s ease, border-color .2s}
+  .btn:active{transform:translateY(1px)}
+  .btn--primary{background:var(--accent); color:#fff; box-shadow:0 6px 18px -8px rgba(15,95,216,.45)}
+  .btn--primary:hover{background:#0D54C2; box-shadow:0 10px 26px -10px rgba(15,95,216,.5)}
+  .nav__gh{display:inline-flex; align-items:center; gap:7px; height:36px; padding:0 13px; border:1px solid var(--line); border-radius:10px; font-size:14px; color:var(--ink-2); transition:color .18s, border-color .18s, background .18s}
+  .nav__gh:hover{color:var(--ink); border-color:#CBD7E8; background:#fff}
+  .nav__gh svg{width:16px; height:16px; flex:none}
+  .btn--ghost{background:transparent; color:var(--ink); border-color:var(--line)}
+  .btn--ghost:hover{background:#fff; border-color:#CBD7E8}
+  .btn--sm{height:36px; padding:0 16px; font-size:14px; border-radius:10px}
+
+  /* ---------- Hero ---------- */
+  .hero{padding:80px 0 60px; position:relative; overflow:hidden}
+  .hero::before{content:""; position:absolute; inset:-30% 42% 30% -18%; z-index:0; pointer-events:none; background:radial-gradient(56% 56% at 46% 46%, rgba(15,95,216,.11), transparent 70%), radial-gradient(48% 48% at 74% 62%, rgba(109,71,224,.07), transparent 72%)}
+  .hero__in{position:relative; z-index:1; display:grid; grid-template-columns:1fr; gap:44px}
+  .hero__text{max-width:44em}
+  .hero__shot{width:100%; border-radius:16px}
+  .eyebrow{display:inline-flex; align-items:center; gap:8px; height:30px; padding:0 12px; border-radius:999px; background:var(--accent-soft); color:var(--accent-2); font-size:13px; font-weight:500}
+  .eyebrow i{width:6px; height:6px; border-radius:50%; background:var(--accent); display:block}
+  h1{font-size:clamp(34px, 3.7vw, 50px); line-height:1.18; letter-spacing:-.028em; margin:20px 0 0; font-weight:900}
+  h1 em{font-style:normal; color:var(--accent)}
+  .lede{margin:20px 0 0; font-size:17px; line-height:1.85; color:var(--ink-2); max-width:32em}
+  .cta{display:flex; align-items:center; gap:12px; margin-top:30px; flex-wrap:wrap}
+  .cta__note{font-size:13px; color:var(--ink-3); margin:14px 0 0}
+  .shot{border-radius:14px; overflow:hidden; background:#fff; border:1px solid var(--line); box-shadow:var(--shadow-lg)}
+  .shot img{width:100%}
+  .shot--flat{box-shadow:none}
+
+  /* ---------- 卖点条 ---------- */
+  .strip{border-top:1px solid var(--line-2); border-bottom:1px solid var(--line-2); background:var(--paper-2)}
+  .strip__in{display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:var(--line-2)}
+  .strip__cell{background:var(--paper-2); padding:26px 22px}
+  .strip__cell h4{margin:0 0 4px; font-size:14.5px; font-weight:700}
+  .strip__cell p{margin:0; font-size:13.5px; color:var(--ink-2); line-height:1.6}
+
+  /* ---------- 通用区块 ---------- */
+  section{padding:92px 0}
+  .sec-head{max-width:46em}
+  .kicker{font-size:13px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; color:var(--accent-2)}
+  h2{font-size:clamp(26px, 2.6vw, 36px); line-height:1.25; letter-spacing:-.02em; margin:12px 0 0; font-weight:800}
+  h2 + p{margin:14px 0 0; color:var(--ink-2); font-size:16.5px}
+  .split{display:grid; grid-template-columns:1fr 1fr; gap:60px; align-items:center}
+  .split--flip .split__media{order:2}
+  .split__body p{color:var(--ink-2)}
+  .feat{list-style:none; padding:0; margin:24px 0 0; display:grid; gap:16px}
+  .feat li{display:flex; gap:12px; align-items:flex-start; font-size:15px}
+  .feat svg{flex:0 0 20px; margin-top:4px; color:var(--teal)}
+  .feat b{font-weight:600}
+  .feat span{color:var(--ink-2)}
+
+  .cards{display:grid; grid-template-columns:repeat(3,1fr); gap:22px; margin-top:44px}
+  .card{border:1px solid var(--line); border-radius:18px; padding:26px 24px; background:#fff; box-shadow:var(--shadow)}
+  .card__no{font-family:var(--mono); font-size:12px; color:var(--violet); letter-spacing:.08em}
+  .card h3{margin:10px 0 8px; font-size:17.5px; letter-spacing:-.01em}
+  .card p{margin:0; font-size:14.5px; color:var(--ink-2); line-height:1.7}
+
+  /* 深色段 */
+  .dark{background:var(--dark); color:#E8EEF8}
+  .dark h2{color:#fff}
+  .dark .kicker{color:#7FB4FF}
+  .dark p{color:#9CA7BA}
+  .dark .feat span{color:#8A94A8}
+  .dark .feat svg{color:#4FD6CB}
+  .nums{display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:#1D2836; margin-top:44px; border-radius:16px; overflow:hidden; border:1px solid #1D2836}
+  .num{background:var(--dark); padding:26px 22px}
+  .num b{display:block; font-size:30px; font-weight:800; letter-spacing:-.02em; color:#fff; font-variant-numeric:tabular-nums}
+  .num b i{font-style:normal; font-size:14px; font-weight:500; color:#7FB4FF; margin-left:4px}
+  .num span{display:block; font-size:13px; color:#8892A6; margin-top:6px}
+
+  /* 兼容清单 */
+  .chips{display:flex; flex-wrap:wrap; gap:10px; margin-top:28px}
+  .chip{display:inline-flex; align-items:center; gap:8px; height:38px; padding:0 14px; border:1px solid var(--line); border-radius:10px; background:#fff; font-size:14px; color:var(--ink-2)}
+  .chip b{color:var(--ink); font-weight:600}
+
+  /* 状态标签 */
+  .tag{display:inline-block; padding:1px 7px; border-radius:6px; font-size:12px; font-weight:500; line-height:1.7}
+  .tag--warn{background:rgba(201,63,120,.08); color:var(--rose); border:1px solid rgba(201,63,120,.24)}
+
+  /* 规格 */
+  .spec{border:1px solid var(--line); border-radius:18px; overflow:hidden; background:#fff}
+  .spec__row{display:grid; grid-template-columns:180px 1fr; gap:20px; padding:16px 22px; border-top:1px solid var(--line-2); font-size:14.5px}
+  .spec__row:first-child{border-top:0}
+  .spec__row dt{color:var(--ink-3)}
+  .spec__row dd{margin:0; color:var(--ink)}
+  code{font-family:var(--mono); font-size:13px; background:var(--paper-2); padding:2px 7px; border-radius:6px; color:var(--ink)}
+  .pre{background:var(--dark); color:#D8E2F0; padding:18px 20px; border-radius:12px; overflow:auto; font-size:13px; line-height:1.75; margin:14px 0 0}
+  .pre code{background:none; padding:0; color:inherit; font-size:13px}
+
+  /* 下载卡 */
+  .dl{background:linear-gradient(180deg,#FFFFFF,#F6F9FE); border:1px solid var(--line); border-radius:24px; padding:44px; display:grid; grid-template-columns:1fr auto; gap:32px; align-items:center; box-shadow:var(--shadow)}
+  .dl h3{margin:0; font-size:22px; letter-spacing:-.01em}
+  .dl p{margin:8px 0 0; color:var(--ink-2); font-size:14.5px}
+  .dl__meta{display:flex; gap:18px; margin-top:18px; font-size:13px; color:var(--ink-3); flex-wrap:wrap; align-items:center}
+  .dl__meta i{width:4px; height:4px; background:#C2CDDF; border-radius:50%; display:block}
+  .dl__col{display:flex; flex-direction:column; gap:10px; min-width:150px}
+
+  /* 工具栏横带 */
+  .toolbar-band{margin:44px 0 0}
+  .toolbar-band .shot{border:0; border-radius:14px; padding:10px 14px; overflow:visible}
+  .toolbar-band .shot img{display:block; width:100%; height:auto}
+  .toolbar-band figcaption{margin:16px 0 0; font-size:13.5px; color:var(--ink-3); text-align:center}
+  .toolbar-band__zoom{display:block; cursor:zoom-in}
+
+  /* 热键表 */
+  .keys{display:grid; grid-template-columns:repeat(3,1fr); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:16px; overflow:hidden; margin-top:36px}
+  .key{background:#fff; display:flex; align-items:center; gap:12px; padding:14px 18px; font-size:14.5px; color:var(--ink-2)}
+  .key .kbd{flex:0 0 auto}
+  .kbd{display:inline-block; font-family:var(--mono); font-size:12px; border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:1px 6px; background:#fff; color:var(--ink)}
+
+  /* 页脚 */
+  footer{border-top:1px solid var(--line); padding:44px 0 60px; color:var(--ink-2); font-size:14px}
+  .foot{display:flex; gap:24px; align-items:center; flex-wrap:wrap}
+  .foot__links{margin-left:auto; display:flex; gap:22px}
+  .foot__links a:hover{color:var(--ink)}
+
+  /* ---------- 子视图 ---------- */
+  .view{display:none}
+  .view.on{display:block}
+  .page{padding:60px 0 92px}
+  .page h1{font-size:clamp(30px,3vw,42px); margin:0; letter-spacing:-.025em}
+  .doc{display:grid; grid-template-columns:210px 1fr; gap:56px; margin-top:44px}
+  .doc__nav{position:sticky; top:88px; align-self:start; display:grid; gap:4px; font-size:14px}
+  .doc__nav a{color:var(--ink-2); padding:7px 10px; border-radius:8px}
+  .doc__nav a:hover{background:var(--paper-2); color:var(--ink)}
+  .doc__body h3{font-size:19px; margin:36px 0 10px; letter-spacing:-.01em}
+  .doc__body h3:first-child{margin-top:0}
+  .doc__body p{color:var(--ink-2)}
+  .doc__body ol,.doc__body ul{color:var(--ink-2); padding-left:22px}
+  .doc__body li{margin:6px 0}
+
+  /* 更新日志 */
+  .rel{display:grid; grid-template-columns:190px 1fr; gap:36px; padding:32px 0; border-top:1px solid var(--line-2)}
+  .rel:first-of-type{border-top:0}
+  .rel__v{font-family:var(--mono); font-size:15px; font-weight:600}
+  .rel__v span{display:block; font-family:var(--sans); font-size:13px; color:var(--ink-3); font-weight:400; margin-top:4px}
+  .rel__b ul{margin:0; padding-left:20px; color:var(--ink-2); font-size:15px}
+  .rel__b li{margin:8px 0}
+  .rel__b b{color:var(--ink); font-weight:600}
+
+  /* 法务 */
+  .legal{max-width:820px; margin:0 auto}
+  .legal h3{font-size:18px; margin:34px 0 8px}
+  .legal h3:first-child{margin-top:36px}
+  .legal p,.legal ul{color:var(--ink-2)}
+  .legal li{margin:6px 0}
+
+  /* toast */
+  .toast{position:fixed; left:50%; bottom:34px; transform:translate(-50%, 16px); background:rgba(13,20,32,.96); color:#fff; padding:12px 18px; border-radius:12px; font-size:14px; box-shadow:0 18px 40px -18px rgba(0,0,0,.5); opacity:0; pointer-events:none; transition:all .28s cubic-bezier(.2,.8,.2,1); z-index:99; max-width:min(560px, calc(100% - 40px))}
+  .toast.on{opacity:1; transform:translate(-50%,0)}
+
+  @media (max-width:1060px){
+    .hero__in{grid-template-columns:1fr; gap:36px}
+    .split{grid-template-columns:1fr; gap:32px}
+    .split--flip .split__media{order:0}
+    .strip__in{grid-template-columns:repeat(2,1fr)}
+    .cards{grid-template-columns:1fr}
+    .nums{grid-template-columns:repeat(2,1fr)}
+    .keys{grid-template-columns:1fr}
+    .dl{grid-template-columns:1fr; padding:30px}
+    .doc{grid-template-columns:1fr; gap:20px}
+    .doc__nav{position:static; display:flex; flex-wrap:wrap; gap:2px; padding-bottom:12px; border-bottom:1px solid var(--line-2)}
+    .rel{grid-template-columns:1fr; gap:10px}
+    .spec__row{grid-template-columns:1fr; gap:4px}
+    .nav__links{display:none}
+    section{padding:64px 0}
+  }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav__in">
+    <a class="brand" href="#/">
+      <img src="assets/icon-128.png" alt="Fraqon 图标" width="125" height="125" />
+      <span>Fraqon</span>
+    </a>
+    <nav class="nav__links">
+      <a href="#/why" data-goto>为什么是它</a>
+      <a href="#/annotate" data-goto>标注</a>
+      <a href="#/speed" data-goto>速度</a>
+      <a href="#/changelog">更新日志</a>
+      <a href="#/docs">文档</a>
+    </nav>
+    <a class="nav__gh" href="https://github.com/BinMist/fraqon" target="_blank" rel="noopener" aria-label="Fraqon 源码仓库">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53 .63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span>
+    </a>
+    <a class="btn btn--primary btn--sm" href="https://github.com/BinMist/fraqon/releases/latest" target="_blank" rel="noopener">下载</a>
+  </div>
+</header>
+
+<!-- ===== 首页 ===== -->
+<main id="view-home" class="view on">
+
+  <section class="hero">
+    <div class="wrap hero__in">
+      <div class="hero__text">
+        <span class="eyebrow"><i></i>0.1.20 · 已开源</span>
+        <h1>按下 <em>⌥A</em>，<br>框、标、钉。</h1>
+        <p class="lede">Fraqon 是用纯 Rust + Skia 自绘的 macOS 截图工具 —— 没有 WebView，没有 Electron。截图、标注、贴图、OCR、滚动长截图、录屏、剪贴板历史，全部装在一个 3.2 MB 的二进制里。</p>
+        <div class="cta">
+          <a class="btn btn--primary" href="https://github.com/BinMist/fraqon/releases/latest" target="_blank" rel="noopener">下载 macOS 版</a>
+          <a class="btn btn--ghost" href="#/docs">安装说明</a>
+          <a class="btn btn--ghost" href="https://github.com/BinMist/fraqon" target="_blank" rel="noopener">源代码</a>
+        </div>
+        <p class="cta__note">macOS 14 及以上 · Apple Silicon · 安装包 3.2 MB</p>
+      </div>
+      <div class="hero__shot">
+        <div class="shot">
+          <img src="assets/hero-1280.png" alt="Fraqon 覆盖层：屏幕压暗、拖出选区、选区下方贴着标注工具栏" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="strip">
+    <div class="wrap strip__in">
+      <div class="strip__cell"><h4>没有外壳</h4><p>纯 Rust + Skia，覆盖层自己画到 CALayer 上，不套 WebView。</p></div>
+      <div class="strip__cell"><h4>先能拖框</h4><p>蒙版 11–15 ms 上屏，抓到的帧 55–90 ms 随后补——不等它也能开始拉框。</p></div>
+      <div class="strip__cell"><h4>3.2 MB</h4><p>一个二进制里塞进九项能力，没有运行时依赖。</p></div>
+      <div class="strip__cell"><h4>MIT 开源</h4><p>源码在 GitHub 与 Gitee 同时发布，包字节一致。</p></div>
+    </div>
+  </div>
+
+  <section id="why">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">设计原则</span>
+        <h2>不套壳，是因为套壳的地方都能摸到</h2>
+        <p>同类工具要么闭源收费，要么用 Electron / WebView 包一层系统接口。那一层会同时拖慢两件事：覆盖层第一帧，以及每一次输入的响应。</p>
+      </div>
+      <div class="cards">
+        <div class="card">
+          <span class="card__no">01 / 捕获</span>
+          <h3>ScreenCaptureKit 直接调</h3>
+          <p>整屏 2x 抓一帧 55–80 ms，这一段是 ScreenCaptureKit 的合成开销，压不动。于是口径改成「先让人能拖框，帧到了再补底图」，并写进基准文档。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">02 / 渲染</span>
+          <h3>覆盖层是自己画的</h3>
+          <p>选区、控制点、准星、放大镜、工具栏、标注，全部 Skia 画布；底图静态、装饰分层，拖动时只重绘变化的那块。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">03 / 收口</span>
+          <h3>一个二进制，九项能力</h3>
+          <p>截图、标注、长截图、贴图、OCR、翻译、录屏、取色、剪贴板历史之间没有进程边界，也没有插件下载。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="annotate" style="background:var(--paper-2); border-top:1px solid var(--line-2); border-bottom:1px solid var(--line-2)">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">标注</span>
+        <h2>框完就能标，不用换窗口</h2>
+        <p>画好选区，工具栏就贴在框边：八种标注工具、局部放大、步骤序号、撤销重做、拖动、导出、贴图、OCR、确认与取消，一条排完。工具条可以拖着走、位置会被记住。</p>
+      </div>
+      <figure class="toolbar-band">
+        <div class="shot shot--flat">
+          <a class="toolbar-band__zoom" href="assets/toolbar.png" target="_blank" rel="noopener" title="点击查看原图大小">
+            <img src="assets/toolbar.png" width="1106" height="84" alt="Fraqon 标注工具栏全貌：拖动把手、光标、矩形、椭圆、文字、箭头、画笔、荧光笔、马赛克、局部放大、步骤序号、撤销、重做、拖动、导出、贴图、OCR、确认、取消" />
+          </a>
+        </div>
+        <figcaption>工具栏全貌 · 数字键 <span class="kbd">1</span>–<span class="kbd">9</span> 依次切工具，<span class="kbd">⌥</span>+数字临时改框选比例</figcaption>
+      </figure>
+      <div class="cards">
+        <div class="card">
+          <span class="card__no">01 / 工具</span>
+          <h3>八种标注 + 两种辅助</h3>
+          <p>矩形、椭圆、箭头、画笔、荧光笔、马赛克、文字（可再编辑）、序号步骤；再加局部放大镜与 OCR。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">02 / 手感</span>
+          <h3>画完还能改</h3>
+          <p>标注对象可再选中、拖动、删掉、调线宽；矩形与椭圆支持填充与圆角，样式菜单可拖着常驻。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">03 / 选区</span>
+          <h3>框偏了直接拖着走</h3>
+          <p>整框可拖动，八个控制点缩放；点到已有框自动切回选择工具，框内仍能继续落笔。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="more">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">不只是截一张图</span>
+        <h2>截完之后的九件事，都在同一个热键里</h2>
+        <p>截图只是一个入口。旁边还站着一整排能力，全都不需要再开第二个应用。</p>
+      </div>
+      <div class="cards">
+        <div class="card">
+          <span class="card__no">长截图</span>
+          <h3>框选区域固定，只在框内滚</h3>
+          <p>选区不跟着页面跑，滚动由 Fraqon 驱动目标窗口，拼出来的长图只包含框里的内容。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">贴图</span>
+          <h3>⌥S 把截图钉在屏幕上</h3>
+          <p>可拖、可缩放、可调透明度；连按会按 24 pt 阶梯错开，不会叠成一张看不出来。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">识别</span>
+          <h3>OCR 与翻译走本地</h3>
+          <p>Vision 识别，支持连续识别与固定区域复用选区；结果窗能直接复制、再识别。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">录屏</span>
+          <h3>选区录制与摄像头浮窗</h3>
+          <p>暂停 / 继续走 <span class="kbd">⌥⇧P</span>，带点击高亮、麦克风与摄像头浮窗，录制后按设置裁剪压缩。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">取色</span>
+          <h3>屏幕取色，八种格式</h3>
+          <p>格式模板可自定义，多色彩空间换算，取完直接进剪贴板。</p>
+        </div>
+        <div class="card">
+          <span class="card__no">剪贴板</span>
+          <h3>图文混排历史</h3>
+          <p><span class="kbd">⌥⇧V</span> 唤起，可置顶、可写回系统剪贴板；磁盘缓存会自愈，不留孤儿文件。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="dark" id="speed">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">实测</span>
+        <h2>数字都在自己的机器上量过</h2>
+        <p>口径写在 <code style="background:#1D2836;color:#A8B8D0">docs/BENCH.md</code>：同一台 Apple Silicon、同一套探针，改口径就改文档，不来回挑好看的那次。</p>
+      </div>
+      <div class="nums">
+        <div class="num"><b>11–15<i>ms</i></b><span>触发到蒙版上屏</span></div>
+        <div class="num"><b>78<i>ms</i></b><span>触发到能拖框（中位，区域模式）</span></div>
+        <div class="num"><b>0.5<i>ms</i></b><span>整屏像素转换（原来 5–13 ms）</span></div>
+        <div class="num"><b>19<i>MB</i></b><span>会话结束后的常驻内存</span></div>
+      </div>
+      <ul class="feat" style="margin-top:36px; max-width:52em">
+        <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>先能用，再变清楚</b><br><span>蒙版与工具栏先上屏，抓帧直读 CGImage 像素、覆盖层窗口常驻复用 —— 热键到蒙版 11–15 ms，到能拖框不到 100 ms。</span></div></li>
+        <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>截几次也不会胀</b><br><span>关掉了 malloc 的大块缓存，空闲页立刻还给内核：待机 15 MB、会话瞬时约 260 MB、结束回落到 19 MB，连跑三轮仍是 19 MB。</span></div></li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="finish">
+    <div class="wrap split split--flip">
+      <div class="split__media">
+        <div class="shot"><img src="assets/settings.png" alt="Fraqon 偏好设置·效果：带壳机型、面板材质、阴影、圆角与成品预览" /></div>
+      </div>
+      <div class="split__body">
+        <span class="kicker">成品</span>
+        <h2>截图不该只是一张裸图</h2>
+        <p>带壳机型、面板毛玻璃材质、阴影大小与颜色、圆角半径都能调，右侧实时给成品预览；导出的 PNG / JPEG / TIFF / WebP 按设置直接落盘。</p>
+        <ul class="feat">
+          <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>⌥R 带壳截图</b><br><span>MacBook 造型一键套壳，适合贴文档和发社交平台。</span></div></li>
+          <li><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>⌥F 贴图库</b><br><span>贴过的图在缩略网格里排开，找回来、再钉一次都是一下。</span></div></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="keys-sec" style="padding-top:0">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">默认热键</span>
+        <h2>记不住也没关系，设置里全都能改</h2>
+        <p>下面是出厂键位。<span class="kbd">⌥P</span> 打开命令面板，输入「截图」两个字也能找到所有动作。</p>
+      </div>
+      <div class="keys">
+        <div class="key"><span class="kbd">⌥A</span>区域截图</div>
+        <div class="key"><span class="kbd">⌥Q</span>窗口截图</div>
+        <div class="key"><span class="kbd">⌥1</span>预设区域</div>
+        <div class="key"><span class="kbd">⌥2</span>重复上次区域</div>
+        <div class="key"><span class="kbd">⌥3</span>滚动长截图</div>
+        <div class="key"><span class="kbd">⌥4</span>多窗口</div>
+        <div class="key"><span class="kbd">⌥S</span>贴图</div>
+        <div class="key"><span class="kbd">⌥F</span>贴图库</div>
+        <div class="key"><span class="kbd">⌥O</span>OCR</div>
+        <div class="key"><span class="kbd">⌥T</span>翻译</div>
+        <div class="key"><span class="kbd">⌥W</span>录屏</div>
+        <div class="key"><span class="kbd">⌥⇧W</span>框选录屏</div>
+        <div class="key"><span class="kbd">⌥D</span>延时全屏</div>
+        <div class="key"><span class="kbd">⌥R</span>带壳截图</div>
+        <div class="key"><span class="kbd">⌥H</span>隐藏 / 显示贴图</div>
+        <div class="key"><span class="kbd">⌥⇧V</span>剪贴板历史</div>
+        <div class="key"><span class="kbd">⌥E</span>录音</div>
+        <div class="key"><span class="kbd">⌥P</span>命令面板</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" style="background:var(--paper-2); border-top:1px solid var(--line-2); border-bottom:1px solid var(--line-2)">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="kicker">安装</span>
+        <h2>两条命令，或者一个 dmg</h2>
+        <p>Homebrew 会顺带清掉隔离属性，装完直接打开；手动装第一次要右键「打开」（未公证）。</p>
+      </div>
+      <div class="split" style="margin-top:40px; align-items:start">
+        <div>
+          <pre class="pre"><code>brew trust binmist/fraqon
+brew install --cask binmist/fraqon/fraqon</code></pre>
+          <p style="font-size:13.5px;color:var(--ink-3);margin:12px 0 0">Homebrew 5 起，第三方 tap 需要先 <code>brew trust</code> 一次；之后 <code>brew upgrade --cask fraqon</code> 就能升级。</p>
+        </div>
+        <div>
+          <pre class="pre"><code># 或者手动
+1. 下 Fraqon-0.1.20-arm64.dmg，拖进「应用程序」
+2. 首次打开：Finder 里右键 → 打开
+3. 授予「屏幕录制」「辅助功能」，按 ⌥A</code></pre>
+          <p style="font-size:13.5px;color:var(--ink-3);margin:12px 0 0">国内下载走 Gitee，海外走 GitHub，两边包字节一致，可对 <code>.sha256</code>。</p>
+        </div>
+      </div>
+      <div class="spec" style="margin-top:36px">
+        <div class="spec__row"><dt>当前版本</dt><dd><code>0.1.20</code> · 性能版，蒙版先上屏 / 抓帧直读 / 覆盖层复用</dd></div>
+        <div class="spec__row"><dt>系统要求</dt><dd>macOS 14 及以上，Apple Silicon（arm64）</dd></div>
+        <div class="spec__row"><dt>安装包</dt><dd>zip 3.2 MB（自动更新用）· dmg 3.8 MB（首次安装用）</dd></div>
+        <div class="spec__row"><dt>内存占用</dt><dd>待机 15 MB；会话瞬时约 260 MB；会话结束回落到 19 MB</dd></div>
+        <div class="spec__row"><dt>签名</dt><dd>Apple Development 稳定签名，<span class="tag tag--warn">未公证</span> 首次打开需右键「打开」</dd></div>
+        <div class="spec__row"><dt>数据位置</dt><dd>截图、贴图库、剪贴板缓存在 <code>~/Library/Application Support/Fraqon</code>，不上传任何内容</dd></div>
+        <div class="spec__row"><dt>分发</dt><dd>GitHub Releases（海外）与 Gitee Releases（国内），自动更新读 <code>updates.json</code></dd></div>
+        <div class="spec__row"><dt>许可</dt><dd>MIT；源码同时发布在两个仓库</dd></div>
+      </div>
+    </div>
+  </section>
+
+  <section style="padding-top:0">
+    <div class="wrap">
+      <div class="dl">
+        <div>
+          <h3>下载 Fraqon 0.1.20</h3>
+          <p>装一次之后走应用内更新，不用再手动下载。截图、标注、贴图、OCR、长截图、录屏、剪贴板历史全都在里面。</p>
+          <div class="dl__meta">
+            <span>macOS 14+</span><i></i>
+            <span>Apple Silicon</span><i></i>
+            <span>3.2 MB</span><i></i>
+            <span>MIT</span>
+          </div>
+        </div>
+        <div class="dl__col">
+          <a class="btn btn--primary" href="https://github.com/BinMist/fraqon/releases/latest" target="_blank" rel="noopener">GitHub 下载</a>
+          <a class="btn btn--ghost btn--sm" href="https://gitee.com/binsail/fraqon/releases" target="_blank" rel="noopener">Gitee 下载</a>
+          <a class="btn btn--ghost btn--sm" href="#/docs">安装说明</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap foot">
+      <span>© 2026 Fraqon · 一个独立开发者做的</span>
+      <div class="foot__links">
+        <a href="https://github.com/BinMist/fraqon" target="_blank" rel="noopener">GitHub</a>
+        <a href="#/changelog">更新日志</a>
+        <a href="#/docs">文档</a>
+        <a href="#/legal">隐私与许可</a>
+      </div>
+    </div>
+  </footer>
+</main>
+
+<!-- ===== 更新日志 ===== -->
+<main id="view-changelog" class="view">
+  <div class="wrap page">
+    <h1>更新日志</h1>
+    <p class="lede">每个版本做了什么，按时间倒序。完整说明在仓库 <code>docs/releases/</code> 里。</p>
+    <div style="margin-top:40px">
+      <article class="rel">
+        <div class="rel__v">0.1.20<span>2026-12-29</span></div>
+        <div class="rel__b"><ul>
+          <li><b>蒙版先上屏。</b>不再等抓帧：热键到屏幕变暗 11–15 ms，抓到的帧 55–90 ms 后补；触发到能拖框 75–99 ms（此前 84–150 ms）。</li>
+          <li><b>抓帧直读。</b>底图改挂原生 CGImage，整屏像素改成按需转换，0.4–0.6 ms（原来 5–13 ms）。</li>
+          <li><b>窗口模式免抓。</b>命中窗口没被任何更高层窗口压住时，不再单独抓一份干净窗口图，省掉帧后那 100 ms 上下。</li>
+          <li><b>覆盖层常驻复用。</b>会话结束不销毁窗口与图层，下一次落在同一块屏、同一缩放就直接复用，省掉冷启的 300 ms 级开销。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.16<span>2026-12-28</span></div>
+        <div class="rel__b"><ul>
+          <li><b>贴图关不掉 / 首下点击被吞。</b>贴图窗底下的材质层把第一次点击回答成 NO，点 <code>×</code> 只是把应用带回前台。现在整棵视图树都装了「第一次点击照收」，单击、双击、<span class="kbd">Esc</span> 都能关。</li>
+          <li><b>连按贴图完全重合。</b>新贴图与上一张错开 24 pt，最多错六次。</li>
+          <li><b>内存停在会话峰值。</b>关掉 malloc 的大块缓存（<code>MallocLargeCache=0</code>），待机 15 MB、峰值约 260 MB、结束回落 19 MB，连跑三轮仍 19 MB，首帧无回归。</li>
+          <li><b>剪贴板目录泄漏。</b>同一张图重复入列不再留孤儿文件：重排前先删旧文件，启动时再扫一遍。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.15<span>2026-12-28</span></div>
+        <div class="rel__b"><ul>
+          <li><b>工具栏数字键整批失效。</b>系统热键吃掉 <code>⌥</code> 复位事件后，覆盖层状态一直停在「⌥ 按住」，数字键被当成改比例。现在每次会话开始都清一次修饰键状态。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.13<span>2026-12-23</span></div>
+        <div class="rel__b"><ul>
+          <li><b>选区支持整框拖动</b>，画好之后可以直接挪位置再截图。</li>
+          <li>标注工具条按数字键顺序重排，<code>1</code>–<code>9</code> 依次对应工具。</li>
+          <li>晾衣绳的滑入、删除与重排动画修好。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.10<span>2026-12-22</span></div>
+        <div class="rel__b"><ul>
+          <li><b>新安装页。</b>dmg 打开是 660×400 的安装窗口，左边应用、右边「应用程序」，中间拖入箭头；镜像带图标。</li>
+          <li>修掉一个每次启动都会弹系统授权的根因。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.8<span>2026-12-15</span></div>
+        <div class="rel__b"><ul>
+          <li>八个控制点缩放，角与边都能调；点到已有框自动切选择工具。</li>
+          <li>标注线改为纯色实心；矩形 / 椭圆支持填充与圆角，样式菜单可拖动常驻。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.5<span>2026-12-10</span></div>
+        <div class="rel__b"><ul>
+          <li>不再用 <code>CGPreflightScreenCaptureAccess</code> 直接拒绝抓帧，改向 ScreenCaptureKit 取显示器。</li>
+          <li>改用 Apple Development 稳定签名，屏幕录制等授权可跨版本保留。</li>
+        </ul></div>
+      </article>
+      <article class="rel">
+        <div class="rel__v">0.1.0<span>2026-12-08</span></div>
+        <div class="rel__b"><ul>
+          <li>首个公开版本：区域 / 窗口 / 预设区域 / 重复上次 / 延时全屏 / 滚动长截图 / 多窗口。</li>
+          <li>标注：矩形、椭圆、箭头、文字、画笔、荧光笔、马赛克；OCR、二维码、翻译。</li>
+          <li>输出：复制、保存、拖成文件、贴图、贴图库。</li>
+        </ul></div>
+      </article>
+    </div>
+  </div>
+  <footer><div class="wrap foot"><span>© 2026 Fraqon</span><div class="foot__links"><a href="#/">返回首页</a><a href="#/docs">文档</a><a href="#/legal">隐私与许可</a></div></div></footer>
+</main>
+
+<!-- ===== 文档 ===== -->
+<main id="view-docs" class="view">
+  <div class="wrap page">
+    <h1>文档</h1>
+    <p class="lede">从装好到截出第一张带标注的图，大约一分钟。</p>
+    <div class="doc">
+      <nav class="doc__nav">
+        <a href="#install">安装</a>
+        <a href="#perm">权限</a>
+        <a href="#first">截第一张</a>
+        <a href="#long">滚动长截图</a>
+        <a href="#pin">贴图</a>
+        <a href="#ocr">OCR 与翻译</a>
+        <a href="#keys">快捷键</a>
+        <a href="#build">从源码构建</a>
+      </nav>
+      <div class="doc__body">
+        <h3 id="install">安装</h3>
+        <p><b>Homebrew（推荐）</b></p>
+        <pre class="pre"><code>brew trust binmist/fraqon
+brew install --cask binmist/fraqon/fraqon</code></pre>
+        <p style="margin-top:14px"><b>手动</b></p>
+        <ol>
+          <li>下载 <code>Fraqon-0.1.20-arm64.dmg</code>，打开后把 Fraqon 拖进「应用程序」。</li>
+          <li>首次打开被系统拦下时，在 Finder 里右键 Fraqon →「打开」。这是没做公证导致的，只影响第一次。</li>
+        </ol>
+
+        <h3 id="perm">权限</h3>
+        <p>第一次按 <code>⌥A</code> 时会要求两项权限，都在「系统设置 → 隐私与安全性」里：</p>
+        <ul>
+          <li><b>屏幕录制</b> —— 抓帧用；不给的话覆盖层起不来。</li>
+          <li><b>辅助功能</b> —— 全局热键与窗口级输入；不给的话热键不响应。</li>
+        </ul>
+        <p>授权后建议退出应用重开一次，让 TCC 记账落到新进程上。</p>
+
+        <h3 id="first">截第一张</h3>
+        <ol>
+          <li>按 <code>⌥A</code>，屏幕变暗，拖出一个框。</li>
+          <li>框边上出现工具栏：画箭头、打字、马赛克随便标。</li>
+          <li><span class="kbd">Enter</span> 或点 ✓ 复制到剪贴板；<span class="kbd">Esc</span> 取消。</li>
+        </ol>
+
+        <h3 id="long">滚动长截图</h3>
+        <p>按 <code>⌥3</code> 进入长截图：框选区域固定，只在框内滚动，Fraqon 驱动目标窗口滚动并逐帧拼接。选区里的透明洞就是实时预览，滚完点 ✓ 出图。</p>
+
+        <h3 id="pin">贴图</h3>
+        <p>截完按 <code>⌥S</code> 把图钉在屏幕上。贴图可拖动、缩放、调透明度；连按会自动错开 24 pt。<code>⌥H</code> 一键隐藏 / 显示全部贴图，<code>⌥F</code> 打开贴图库。</p>
+
+        <h3 id="ocr">OCR 与翻译</h3>
+        <p><code>⌥O</code> 走本地 Vision 识别，结果窗可以连续识别，也可以绑定一个固定区域反复识别（比如盯着一块日志区）。<code>⌥T</code> 做翻译，同样本地处理。</p>
+
+        <h3 id="keys">快捷键</h3>
+        <ul>
+          <li><span class="kbd">⌥A</span> 区域　<span class="kbd">⌥Q</span> 窗口　<span class="kbd">⌥3</span> 长截图　<span class="kbd">⌥4</span> 多窗口</li>
+          <li><span class="kbd">⌥S</span> 贴图　<span class="kbd">⌥F</span> 贴图库　<span class="kbd">⌥H</span> 隐藏贴图</li>
+          <li><span class="kbd">⌥O</span> OCR　<span class="kbd">⌥T</span> 翻译　<span class="kbd">⌥W</span> 录屏　<span class="kbd">⌥⇧P</span> 暂停录屏</li>
+          <li><span class="kbd">⌥P</span> 命令面板　<span class="kbd">⌥⇧V</span> 剪贴板历史</li>
+        </ul>
+        <p>全部键位都能在「偏好设置 → 标注 / 贴图」里改，冲突会提示。</p>
+
+        <h3 id="build">从源码构建</h3>
+        <p>需要 macOS 14+（Apple Silicon）、Xcode Command Line Tools 与 Rust 1.90+。</p>
+        <pre class="pre"><code>git clone https://github.com/BinMist/fraqon.git
+cd fraqon
+./scripts/bundle.sh
+open dist/Fraqon.app</code></pre>
+        <p>所有构建和测试都要带 <code>--release</code>，否则 Skia 会走源码编译，单次十几分钟。开发期必须以 <code>.app</code> 形态运行：直接跑二进制时 TCC 记账不稳，会出现「有权限却抓帧被拒」的假故障。</p>
+      </div>
+    </div>
+  </div>
+  <footer><div class="wrap foot"><span>© 2026 Fraqon</span><div class="foot__links"><a href="#/">返回首页</a><a href="#/changelog">更新日志</a><a href="#/legal">隐私与许可</a></div></div></footer>
+</main>
+
+<!-- ===== 隐私与许可 ===== -->
+<main id="view-legal" class="view">
+  <div class="wrap page legal">
+    <h1>隐私与许可</h1>
+    <h3>你的数据在哪</h3>
+    <p>全都在你自己的磁盘上：截图、贴图库、剪贴板历史缓存在 <code>~/Library/Application Support/Fraqon</code>，偏好设置在同目录的偏好文件里。没有账号系统，不上传任何截图内容。</p>
+    <h3>会联网的两种情况</h3>
+    <ul>
+      <li>检查更新：启动后静默读一份版本清单（<code>updates.json</code>，托管在 Gitee）。</li>
+      <li>插件市场：只有你打开市场时才会去读索引文件。</li>
+    </ul>
+    <h3>权限</h3>
+    <p>应用需要「屏幕录制」与「辅助功能」两项系统权限，只用在本机：前者抓帧，后者注册全局热键、接收覆盖层输入。不用于其它用途。</p>
+    <h3>第三方组件</h3>
+    <p>窗口层用 <code>winit</code> / <code>objc2</code>，绘制用 <code>skia-safe</code>（Skia），捕获用系统 ScreenCaptureKit，OCR / 翻译 / 录音 / 摄像头调用系统框架。第三方 crate 均以 MIT / Apache-2.0 等宽松许可分发，完整清单随源码提供。</p>
+    <h3>签名与分发</h3>
+    <p>当前为 Apple Development 稳定签名、未做 Apple 公证，首次打开需要在 Finder 里右键「打开」。正式对更广范围分发前会换成 Developer ID 签名与公证。</p>
+    <h3>许可</h3>
+    <p>MIT，见仓库 <code>LICENSE</code>。源码在 <a href="https://github.com/BinMist/fraqon" target="_blank" rel="noopener" style="color:var(--accent-2)">GitHub</a> 与 <a href="https://gitee.com/binsail/fraqon" target="_blank" rel="noopener" style="color:var(--accent-2)">Gitee</a> 同步发布。</p>
+  </div>
+  <footer><div class="wrap foot"><span>© 2026 Fraqon</span><div class="foot__links"><a href="#/">返回首页</a><a href="#/changelog">更新日志</a><a href="#/docs">文档</a></div></div></footer>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  var views = ['home','changelog','docs','legal'];
+  var navLinks = document.querySelectorAll('.nav__links a[href^="#/"]');
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  function toast(msg){
+    toastEl.textContent = msg;
+    toastEl.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ toastEl.classList.remove('on'); }, 3200);
+  }
+
+  function parse(){
+    var h = (location.hash || '#/');
+    var parts = h.replace(/^#\/?/, '').split('#');
+    var seg = parts[0].split('/')[0];
+    var name = views.indexOf(seg) >= 0 ? seg : 'home';
+    return { name: name, anchor: parts[1] || '' };
+  }
+
+  function render(){
+    var st = parse();
+    views.forEach(function(v){
+      document.getElementById('view-' + v).classList.toggle('on', v === st.name);
+    });
+    navLinks.forEach(function(a){
+      var t = a.getAttribute('href').replace(/^#\//,'').split('/')[0].split('#')[0];
+      a.classList.toggle('on', t === st.name);
+    });
+    window.scrollTo(0,0);
+    if (st.anchor) {
+      var el = document.getElementById(st.anchor);
+      if (el) setTimeout(function(){ el.scrollIntoView({behavior:'smooth', block:'start'}); }, 80);
+    }
+  }
+
+  document.addEventListener('click', function(e){
+    var go = e.target.closest('[data-goto]');
+    if (go) {
+      e.preventDefault();
+      var id = go.getAttribute('href').replace(/^#\//,'');
+      if (parse().name !== 'home') {
+        history.replaceState(null, '', '#/');
+        render();
+      }
+      var el = document.getElementById(id);
+      if (el) setTimeout(function(){ el.scrollIntoView({behavior:'smooth', block:'start'}); }, 90);
+      return;
+    }
+    var an = e.target.closest('.doc__nav a');
+    if (an) {
+      e.preventDefault();
+      var t = document.getElementById(an.getAttribute('href').replace('#',''));
+      if (t) t.scrollIntoView({behavior:'smooth', block:'start'});
+    }
+  });
+
+  window.addEventListener('hashchange', render);
+  render();
+})();
+</script>
+</body>
+</html>
